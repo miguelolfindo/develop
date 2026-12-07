@@ -400,6 +400,36 @@ pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
     ok
 }
 
+/// A folder's sidecars as read from the disk, not yet taken into a `Store`.
+pub struct FolderRead {
+    pub dir: PathBuf,
+    /// Each photo with a sidecar: what it says, and whether it is an old-style one.
+    sidecars: Vec<(PathBuf, String, bool)>,
+    /// Every file in the folder.
+    files: HashSet<PathBuf>,
+}
+
+/// Read a folder's sidecars. Only reads the disk, so it can run on any thread.
+pub fn read_folder(dir: &Path) -> FolderRead {
+    let files: HashSet<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut sidecars = Vec::new();
+    for path in &files {
+        let extension = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let legacy = extension == LEGACY_SIDECAR_EXTENSION;
+        if extension != SIDECAR_EXTENSION && !legacy {
+            continue;
+        }
+        let photo = path.with_extension(""); // DSC01234.ARW.dvlp -> DSC01234.ARW
+        // An old-style sidecar is only used when there is no current one.
+        if legacy && files.contains(&sidecar_path(&photo)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        sidecars.push((photo, text, legacy));
+    }
+    FolderRead { dir: dir.to_path_buf(), sidecars, files }
+}
+
 impl Store {
     /// Whether this folder's sidecars have been read (its photos' settings are held here).
     pub fn has_folder(&self, dir: &Path) -> bool {
@@ -439,25 +469,24 @@ impl Store {
 
     fn load_folder_inner(&mut self, dir: &Path) {
         crate::freeze::step(format!("reading the .dvlp files in {}", dir.display()));
-        self.folders.insert(dir.to_path_buf());
-        for entry in std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()) {
-            let path = entry.path();
-            let extension = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let legacy = extension == LEGACY_SIDECAR_EXTENSION;
-            if extension != SIDECAR_EXTENSION && !legacy {
-                continue;
-            }
-            let photo = path.with_extension(""); // DSC01234.ARW.dvlp -> DSC01234.ARW
-            // An old-style sidecar is only used when there is no current one; it is then
-            // written out as `.dvlp` (and removed) on the next save.
+        let read = read_folder(dir);
+        self.take_folder(read);
+    }
+
+    /// Take in a folder's sidecars read by `read_folder` (on another thread: reading a big
+    /// folder on a network drive takes seconds). Nothing happens if the folder was read here
+    /// meanwhile: what this store holds for it may be newer.
+    pub fn take_folder(&mut self, read: FolderRead) {
+        if self.folders.contains(&read.dir) {
+            return;
+        }
+        let dir = read.dir;
+        self.folders.insert(dir.clone());
+        for (photo, text, legacy) in read.sidecars {
+            // An old-style sidecar is written out as `.dvlp` (and removed) on the next save.
             if legacy {
-                if sidecar_path(&photo).exists() {
-                    continue;
-                }
                 self.touch(&photo);
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            if !legacy {
+            } else {
                 self.known.insert(photo.clone(), text.clone());
             }
             self.take_sidecar(&photo, parse_sidecar(&text));
@@ -467,7 +496,7 @@ impl Store {
                 self.changed = Some(Instant::now());
             }
         }
-        let to_move: Vec<PathBuf> = self.central.iter().filter(|p| p.parent() == Some(dir) && p.is_file()).cloned().collect();
+        let to_move: Vec<PathBuf> = self.central.iter().filter(|p| p.parent() == Some(dir.as_path()) && read.files.contains(*p)).cloned().collect();
         for photo in to_move {
             self.touch(&photo);
         }

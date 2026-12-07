@@ -1,18 +1,70 @@
-## Develop 0.5.3
+## Develop 0.5.4
 
-A small update with two export fixes.
+Faces and search on big libraries: much faster, no more freezes, and safer ways to fix who is
+who. Tested on a library of 191,000 photos on a network drive.
+
+### New
+- **Search suggestions:** as you type in the search box, the people and keywords in your library
+  that fit come up, with how many photos have each. Pick one (arrows and Enter, or click) and it
+  goes in quotes, finding only that exact name: typing *talia cruz* as words also found every
+  other Talia and every other Cruz.
+- **To check,** on a named person's page: the faces that look about as much like someone else
+  (a sister, a cousin), or not much like them at all, most doubtful first, each saying who else it
+  looks like. Take out the wrong ones, then **✓ The rest are Talia** confirms the others, and they
+  don't come up to check again.
+- **Find more of Talia,** on a named person's page, replaces **Regroup**. It looks for faces not
+  named yet that clearly match this person (or only the photos you picked, for one age of a
+  child), and shows what it found, least sure first, for you to drop the wrong ones before
+  anything is added. Dropped faces are remembered as not them. **Undo** under People puts back
+  the last faces added.
+- **Select all** (or Ctrl+A) on a person's page, and taking out or moving many photos at once.
+- **← Back to Talia's photos:** after double-clicking a photo on a person's page, a button in the
+  top bar takes you back to their page, where you were.
+
+### Changed
+- **Regroup is gone.** On a big library it could move thousands of faces to the wrong person
+  (sisters were mixed up), all at once and with no way back. Find more does the same job a person
+  at a time, with stricter matching, and you see everything before it is added.
+
+### Faster
+- **Library search** runs in the background: on a big network library it froze the window for up
+  to two minutes. Reading the results' edits happens in the background too.
+- **A person's page** opens and scrolls quickly with thousands of photos: the face cards are kept
+  on your computer after the first time, and the ones on screen load first. It no longer keeps a
+  processor core busy while open.
+- **Picking many photos** on a person's page no longer freezes the window while their keywords are
+  read from a network drive ("Reading the keywords of N folders…").
+- **Library checks** no longer read photos again when only their `.dvlp` file changed (after
+  naming someone in thousands of photos, the next check took over 20 minutes).
+- **Develop sits idle** when nothing is happening: it used to keep using processor time while
+  open.
 
 ### Fixed
-- **Show in folder** after an export opened your Documents folder instead of the one you exported
-  to, whenever the folder's name or path had a space in it. It now opens the right folder, with
-  the exported photo selected. Show in File Explorer on photos and faces is fixed the same way.
-- The **Export…** button in the Export dialog was easy to miss. It is now the large orange
-  button at the bottom, like the one in the Inspector.
+- **Faces shown on the wrong photo.** Different photos with the same file name and size (cameras
+  start numbering again after 9999) could share faces, so one photo showed another's faces and
+  names. Each photo is now told apart by its date too. Your existing faces and names are carried
+  over; the few photos that can't be told apart are read again and keep their names.
+- **"Finding faces" never finished** when the library had photos Develop can't make a picture of
+  (some very old raw files, large layered TIFFs from an editor): they were tried again on every
+  check. They are now looked at once.
+- **Copies of a photo in two folders** made its faces move back and forth between them on every
+  check.
+
+### Good to know
+- **A large library on a network drive over Wi-Fi is not recommended.** It works, but reading the
+  library, finding faces and opening photos are much slower than over a cable. Use a cable when
+  you can, at least while Develop first reads a big library.
+- The first library check after updating carries your faces over to the new way photos are told
+  apart; on a big library it takes a little longer than usual.
+- **Every computer sharing a library should update to 0.5.4,** so they tell photos apart the
+  same way.
+- Faces in very old raw files (Canon CRW and CR2 from the 2000s) are found from the small picture
+  stored inside them, so their close-ups look blurry.
 
 ### Installing
-- **Windows:** run `develop_0.5.3_x64-setup.exe`, or update from inside Develop. It installs
+- **Windows:** run `develop_0.5.4_x64-setup.exe`, or update from inside Develop. It installs
   over an earlier version and keeps your settings, library and sidecar files.
-- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.5.3_aarch64.dmg`, see below.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.5.4_aarch64.dmg`, see below.
 - Coming from 0.4.1 or earlier: the first time it opens, it moves the library into its new form.
   The old files are left as they were, so an older Develop still works.
 - Coming from 0.5.1 or earlier: see what came in 0.5.2 below (masks, perspective correction,
@@ -53,6 +105,16 @@ Then open the app again.
 ```
 codesign --force --deep --sign - /Applications/Develop.app
 ```
+
+---
+
+## What came in Develop 0.5.3
+
+- **Show in folder** after an export opened your Documents folder instead of the one you exported
+  to, whenever the folder's name or path had a space in it. It now opens the right folder, with
+  the exported photo selected. Show in File Explorer on photos and faces is fixed the same way.
+- The **Export…** button in the Export dialog was easy to miss. It is now the large orange
+  button at the bottom, like the one in the Inspector.
 
 ---
 

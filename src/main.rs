@@ -61,6 +61,28 @@ use raw::DecodedImage;
 /// look like them, possible matches, and every other name.
 type PersonViewData = (Vec<people::Face>, Option<people::Face>, Option<String>, Vec<String>, Vec<(people::Face, f32)>, Vec<String>, Vec<f32>);
 
+/// The faces of a person that may not be them (see `people::recheck`).
+struct PersonCheck {
+    id: u32,
+    generation: u64,
+    doubts: Vec<people::Doubt>,
+    job: Option<std::sync::mpsc::Receiver<Vec<people::Doubt>>>,
+}
+
+/// "Find more" on a person's page: the faces found that look like them, for the user to check
+/// before they are added (wrong ones dropped), and the search still running.
+struct PersonFind {
+    id: u32,
+    /// What was looked for ("Erin", "the 3 picked").
+    what: String,
+    job: Option<std::sync::mpsc::Receiver<Vec<people::Found>>>,
+    found: Vec<people::Found>,
+    /// Faces the user said are not them (by key and face).
+    dropped: std::collections::HashSet<(String, u8)>,
+    /// Faces picked, to drop several at once.
+    picked: std::collections::HashSet<(String, u8)>,
+}
+
 /// Which of a person's photos the person page shows, in what order.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum PersonShow {
@@ -71,6 +93,8 @@ enum PersonShow {
     LeastAlike,
     /// Only those well below the rest (see UNLIKE).
     Unlike,
+    /// Only those that may be someone else (see `people::recheck`), most doubtful first.
+    Check,
 }
 
 /// Faces this unlike a person's average face are shown under "Least like …": in a real library
@@ -357,14 +381,199 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // `--regroup-moves <out.tsv>`: the faces Regroup would move (key, face, from, to by file
+    // ids), without saving anything; `--undo-regroup <moves.tsv>` puts such faces back.
+    if args.len() >= 3 && args[1] == "--regroup-moves" {
+        let p = people::People::load();
+        let plan = people::regroup_plan(p.regroup_input());
+        let mut text = String::new();
+        let mut count = 0;
+        for (key, n, from, to) in plan.moves() {
+            if let (Some(f), Some(t)) = (p.uid_of(from), p.uid_of(to)) {
+                text += &format!("{key}\t{n}\t{f}\t{t}\n");
+                count += 1;
+            }
+        }
+        std::fs::write(&args[2], text).expect("writing the moves");
+        println!("{count} moves written");
+        return Ok(());
+    }
+    if args.len() >= 3 && args[1] == "--undo-regroup" {
+        let text = std::fs::read_to_string(&args[2]).expect("reading the moves");
+        let moves = people::read_moves(&text);
+        let mut p = people::People::load();
+        let (back, touched) = p.undo_moves(&moves);
+        p.save();
+        println!("{} moves read; {back} faces put back, in {} photos", moves.len(), touched.len());
+        // The photos' people lines, as they were (the library's search follows on its next pass).
+        let names = p.names_for(&touched);
+        use rayon::prelude::*;
+        let written = names.par_iter().filter(|(photo, names)| settings::write_people_line(photo, names)).count();
+        println!("{written} of {} photos' people lines written", names.len());
+        return Ok(());
+    }
+    // `--recheck-report`: how many faces the recheck flags for each named person, and how long it takes.
+    if args.len() >= 2 && args[1] == "--recheck-report" {
+        let p = people::People::load();
+        let mut named: Vec<(u32, String, usize)> = p.list().into_iter().filter_map(|(id, n, ..)| n.map(|n| (id, n, p.faces.iter().filter(|f| f.person == id).count()))).collect();
+        named.sort_by(|a, b| b.2.cmp(&a.2));
+        for (id, name, count) in named.into_iter().take(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8)) {
+            let started = std::time::Instant::now();
+            let doubts = p.recheck_input(id).map(people::recheck).unwrap_or_default();
+            let mut like: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            for d in &doubts {
+                *like.entry(d.like.as_ref().map_or("unlike".to_owned(), |(n, _)| n.clone())).or_default() += 1;
+            }
+            let mut like: Vec<(String, usize)> = like.into_iter().collect();
+            like.sort_by(|a, b| b.1.cmp(&a.1));
+            like.truncate(3);
+            println!("{name} ({count} faces): {} to check, {:.1} s; {like:?}", doubts.len(), started.elapsed().as_secs_f32());
+        }
+        return Ok(());
+    }
+    // `--find-report [n]`: how many faces "Find more" finds for the n people with most faces, and how long it takes.
+    if args.len() >= 2 && args[1] == "--find-report" {
+        let p = people::People::load();
+        let mut named: Vec<(u32, String, usize)> = p.list().into_iter().filter_map(|(id, n, ..)| n.map(|n| (id, n, p.faces.iter().filter(|f| f.person == id).count()))).collect();
+        named.sort_by(|a, b| b.2.cmp(&a.2));
+        for (id, name, count) in named.into_iter().take(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8)) {
+            let started = std::time::Instant::now();
+            let found = p.find_input(id, &Default::default()).map(people::find_like).unwrap_or_default();
+            let low = found.iter().filter(|f| f.score < 0.7).count();
+            println!("{name} ({count} faces): {} found ({low} below 70% alike), {:.1} s", found.len(), started.elapsed().as_secs_f32());
+        }
+        return Ok(());
+    }
+    // `--face-check <photo> <out-folder> [x,y,w,h ...]`: the faces found in a photo now, and the
+    // given face areas drawn on the preview faces are found in and on the bigger one cards use.
+    if args.len() >= 4 && args[1] == "--face-check" {
+        let photo = PathBuf::from(&args[2]);
+        let out = PathBuf::from(&args[3]);
+        let _ = std::fs::create_dir_all(&out);
+        let mut report = String::new();
+        let areas: Vec<[f32; 4]> = args[4..].iter().filter_map(|a| {
+            let v: Vec<f32> = a.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+        }).collect();
+        for side in [480u32, 600, 1600, 4000] {
+            let Some(pic) = filmstrip::preview(&photo, side) else { report += &format!("preview {side}: none\n"); continue };
+            report += &format!("preview {side}: {}x{}\n", pic.width(), pic.height());
+            if side == 1600 {
+                for (n, a, _) in people::find_faces_in(&pic, "check") {
+                    report += &format!("  found now: {n} {:.4},{:.4},{:.4},{:.4}\n", a[0], a[1], a[2], a[3]);
+                }
+            }
+            let mut img = image::DynamicImage::ImageRgb8(pic).to_rgb8();
+            let (w, h) = (img.width() as f32, img.height() as f32);
+            for a in &areas {
+                let (x0, y0, x1, y1) = ((a[0] * w) as i32, (a[1] * h) as i32, ((a[0] + a[2]) * w) as i32, ((a[1] + a[3]) * h) as i32);
+                for t in 0..4 {
+                    for x in x0..=x1 {
+                        for y in [y0 + t, y1 - t] {
+                            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+                                img.put_pixel(x as u32, y as u32, image::Rgb([255, 40, 40]));
+                            }
+                        }
+                    }
+                    for y in y0..=y1 {
+                        for x in [x0 + t, x1 - t] {
+                            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+                                img.put_pixel(x as u32, y as u32, image::Rgb([255, 40, 40]));
+                            }
+                        }
+                    }
+                }
+            }
+            let small = image::imageops::resize(&img, 1200, (1200.0 * h / w) as u32, image::imageops::FilterType::Triangle);
+            let _ = small.save(out.join(format!("preview-{side}.jpg")));
+        }
+        let _ = std::fs::write(out.join("report.txt"), report);
+        return Ok(());
+    }
+    // `--unread-report <library-index.tsv> <out>`: the photos a library pass would read again
+    // (faces or content not known), and whether a preview of each can be made. Saves nothing.
+    if args.len() >= 4 && args[1] == "--unread-report" {
+        let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
+        let listed: Vec<(PathBuf, String)> = text
+            .lines()
+            .filter_map(|l| {
+                let mut c = l.split('\t');
+                let path = PathBuf::from(c.next()?);
+                let size: u64 = c.next()?.parse().ok()?;
+                let time: u64 = c.next()?.parse().ok()?;
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((path, people::key_of(&name, size, time)))
+            })
+            .collect();
+        let pairs: Vec<(&std::path::Path, &str)> = listed.iter().map(|(p, k)| (p.as_path(), k.as_str())).collect();
+        let mut pe = people::People::load();
+        let (faces_known, _) = pe.known_all(pairs.iter().copied(), |_| true);
+        let mut pics = clip::Pictures::load();
+        pics.rekey(&pairs, |_| true);
+        let set: std::collections::HashSet<&std::path::Path> = listed.iter().map(|(p, _)| p.as_path()).collect();
+        let mut out = String::new();
+        let (mut nf, mut nc) = (0, 0);
+        for (((path, k), f), _) in listed.iter().zip(&faces_known).zip(0..) {
+            let c = pics.known(path, k, |p| set.contains(p));
+            if *f && c {
+                continue;
+            }
+            nf += !*f as usize;
+            nc += !c as usize;
+            let t = std::time::Instant::now();
+            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let pic = filmstrip::preview(path, 1600);
+            out += &format!("{}\tfaces {}\tcontent {}\t{} MB\tpreview {}\t{:.1} s\n", path.display(), if *f { "known" } else { "NEW" }, if c { "known" } else { "NEW" }, size / 1_000_000, pic.map_or("FAILED".to_owned(), |p| format!("{}x{}", p.width(), p.height())), t.elapsed().as_secs_f32());
+            let _ = std::fs::write(&args[3], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
+        }
+        let _ = std::fs::write(&args[3], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
+        return Ok(());
+    }
+    // `--view-bench <name>`: how long the person view's work takes for one person (for measuring).
+    if args.len() >= 3 && args[1] == "--view-bench" {
+        let mut p = people::People::load();
+        let id = p.list().into_iter().find(|(_, n, ..)| n.as_deref() == Some(args[2].as_str())).map(|(id, ..)| id).unwrap_or(0);
+        let t = std::time::Instant::now();
+        let lap = |what: &str| println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let g = p.shown_generation();
+        lap(&format!("summary (generation {g})"));
+        let faces = p.faces_of(id);
+        lap(&format!("faces_of ({} faces)", faces.len()));
+        let _ = p.likeness(id, &faces);
+        lap("likeness");
+        let _ = p.similar_named(id);
+        lap("similar_named");
+        let m = p.maybe(id);
+        lap(&format!("maybe ({})", m.len()));
+        let _: Vec<_> = p.list();
+        lap("list");
+        let input = p.recheck_input(id);
+        lap("recheck_input");
+        let doubts = input.map(people::recheck).unwrap_or_default();
+        lap(&format!("recheck ({})", doubts.len()));
+        let in_set: std::collections::HashSet<&std::path::Path> = faces.iter().map(|f| f.photo.as_path()).collect();
+        let n = doubts.iter().filter(|d| in_set.contains(d.photo.as_path())).count();
+        lap(&format!("doubts filter, per frame ({n})"));
+        let print = p.faces[0].print.clone();
+        p.add_faces(std::path::Path::new("bench.jpg"), "bench|1|t1", vec![(0, [0.0; 4], print)]);
+        lap("add_faces (one face)");
+        let g2 = p.shown_generation();
+        lap(&format!("summary after a new face (generation {g2})"));
+        if args.get(3).map(String::as_str) == Some("save") {
+            p.save();
+            lap("save");
+        }
+        return Ok(());
+    }
     // `--regroup-report`: what Regroup would move in the library, without saving anything.
     if args.len() >= 2 && args[1] == "--regroup-report" {
         let mut p = people::People::load();
         let before: std::collections::HashMap<String, usize> = p.list().into_iter().filter_map(|(id, n, ..)| n.map(|n| (n, p.faces.iter().filter(|f| f.person == id).count()))).collect();
         let groups = p.list().len();
         let was: Vec<u32> = p.faces.iter().map(|f| f.person).collect();
+        let loaded = started().elapsed();
         let (moved, touched, skipped) = p.regroup();
-        println!("faces {}, groups shown {groups}; regroup moves {moved} faces in {} photos; skipped {skipped:?}", p.faces.len(), touched.len());
+        println!("faces {}, groups shown {groups}; regroup moves {moved} faces in {} photos; skipped {skipped:?}; loaded in {:.1} s, regrouped in {:.1} s", p.faces.len(), touched.len(), loaded.as_secs_f32(), (started().elapsed() - loaded).as_secs_f32());
         // Every face that moved, and every face already named, for a contact sheet.
         if let Some(out) = args.get(2) {
             let mut lines = String::new();
@@ -666,6 +875,12 @@ fn justified(width: f32, count: usize, wish: f32, gap: f32) -> f32 {
 /// One photo card in the People view: the photo with the face outlined, a caption under it and
 /// a corner button. Returns the card's response and whether the corner button was clicked.
 #[allow(clippy::too_many_arguments)]
+/// A small spinner in the middle of a card whose picture is still being made.
+fn loading_mark(ui: &mut egui::Ui, inner: egui::Rect) {
+    let spot = egui::Rect::from_center_size(inner.center(), egui::Vec2::splat(18.0));
+    egui::Spinner::new().size(18.0).color(theme::FADED).paint_at(ui, spot);
+}
+
 fn person_card(ui: &mut egui::Ui, pictures: &mut pictures::Pictures, photo: &Path, area: [f32; 4], card: f32, picked: bool, dimmed: bool, button: CardButton, caption: &str, id: egui::Id, face_only: bool) -> (egui::Response, bool) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(card, card + 18.0), egui::Sense::click_and_drag());
     let tile = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(card));
@@ -690,10 +905,10 @@ fn person_card(ui: &mut egui::Ui, pictures: &mut pictures::Pictures, photo: &Pat
             Some(t) => {
                 egui::Image::new(&t).rounding(4.0).tint(tint).paint_at(ui, inner);
             }
-            None => {
-                painter.text(inner.center(), egui::Align2::CENTER_CENTER, "…", theme::font(14.0), theme::FADED);
-            }
+            None => loading_mark(ui, inner),
         }
+    } else if pictures.thumb_pending(photo) {
+        loading_mark(ui, inner);
     } else if let Some(t) = pictures.thumb(photo) {
         let size = t.size_vec2();
         let scale = (inner.width() / size.x).min(inner.height() / size.y);
@@ -1072,6 +1287,9 @@ struct App {
     /// The person shown in the main pane (the People view), its pictures, and the People list's
     /// filter and whether it shows everyone.
     person_view: Option<u32>,
+    /// A photo opened from a person's page: whose page to go back to, and the filmstrip results it
+    /// came with (once other photos are shown, the way back goes).
+    person_return: Option<(u32, String, u64)>,
     people_pictures: pictures::Pictures,
     people_filter: String,
     people_show_all: bool,
@@ -1087,12 +1305,27 @@ struct App {
     /// The person page's faces, possible matches and names, for the people library as it was
     /// (its generation) and that person: worked out once, not on every frame.
     person_view_data: Option<(u64, u32, std::rc::Rc<PersonViewData>)>,
+    /// The recheck of the person shown: for which person and people data, the doubtful faces
+    /// found, and the check still running (in the background).
+    person_check: Option<PersonCheck>,
+    person_find: Option<PersonFind>,
     /// `--person N`: open that person once the library has been read.
     person_at_start: Option<usize>,
     /// Face pictures the People list may still read from disk this frame.
     face_loads_left: usize,
     /// Writes people's names into `.dvlp` files of folders not open, in the background.
     names_writer: Option<std::sync::mpsc::Sender<(PathBuf, Vec<String>)>>,
+    /// Reads the `.dvlp` files of the folders of library search results, in the background (a
+    /// search can span hundreds of folders on a network drive), and the folders asked for.
+    folder_reader: Option<(mpsc::Sender<PathBuf>, mpsc::Receiver<settings::FolderRead>)>,
+    folders_asked: std::collections::HashSet<PathBuf>,
+    /// Folders whose edits other parts of the window want read (photos picked on a person's
+    /// page): read in the background like the results' folders.
+    folders_wanted: Vec<PathBuf>,
+    /// The library search running in the background.
+    search_job: Option<mpsc::Receiver<library::Found>>,
+    /// The search results whose folders were last sent to be read (`results_serial`).
+    result_dirs_serial: u64,
     /// The person page: all their photos, least alike first, or only the unlike ones.
     person_show: PersonShow,
     /// The person page's cards: the face up close, or the whole photo with the face boxed.
@@ -1107,8 +1340,10 @@ struct App {
     /// A shared library folder the user asked to stop sharing (the question showing).
     unshare_ask: Option<PathBuf>,
     share_result: Option<(String, bool)>,
-    /// What the last Regroup did, shown for a few seconds.
+    /// What the last Find more or Undo did, shown for a few seconds.
     regroup_note: Option<(String, std::time::Instant)>,
+    /// The last faces added (Find more) are kept, so it can be undone.
+    regroup_undo: bool,
     /// Closing while faces are being read: the question is showing, or the user said quit.
     quit_asked: bool,
     quit_ok: bool,
@@ -1377,11 +1612,13 @@ impl App {
             face_textures: std::collections::HashMap::new(),
             exif_shown: None,
             person_view: None,
+            person_return: None,
             people_pictures: pictures::Pictures::new(egui_ctx),
             people_filter: String::new(),
             people_show_all: false,
             drop_hint: None,
             regroup_note: None,
+            regroup_undo: people::People::regroup_undo_kept(),
             share_ask: None,
             unshare_ask: None,
             share_result: None,
@@ -1391,9 +1628,16 @@ impl App {
             move_progress: (0, 0, String::new()),
             move_check: None,
             person_view_data: None,
+            person_check: None,
+            person_find: None,
             person_at_start: None,
             face_loads_left: 0,
             names_writer: None,
+            folder_reader: None,
+            folders_asked: Default::default(),
+            folders_wanted: Vec::new(),
+            search_job: None,
+            result_dirs_serial: 0,
             person_show: PersonShow::All,
             person_cards_face: false,
             starting: None,
@@ -5707,6 +5951,19 @@ impl App {
                 self.show_left = !faces;
                 self.left_tab = LeftTab::FacesMetadata;
             }
+            // A photo opened from a person's page: the way back to it (where it was scrolled to).
+            if self.person_view.is_some() || self.person_return.as_ref().is_some_and(|(.., serial)| *serial != self.filmstrip.results_serial()) {
+                self.person_return = None;
+            }
+            if let Some((id, name, _)) = self.person_return.clone() {
+                ui.add_space(12.0);
+                let first = name.split_whitespace().next().unwrap_or("them").to_owned();
+                let back = ui::button(ui, &format!("\u{2190} Back to {first}'s photos"), egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text(format!("Back to {name}'s page, where you were")).clicked();
+                if back {
+                    self.person_view = Some(id);
+                    self.person_return = None;
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let inspector = self.show_right;
                 if tab(ui, "Inspector", inspector, "The editing controls  ]") {
@@ -6090,6 +6347,69 @@ impl App {
         }
     }
 
+    /// Read the `.dvlp` files of the folders the showing search results are in (their ratings,
+    /// keywords and edits), a few folders at a time in the background: a search can span
+    /// hundreds of folders on a network drive, which took a minute and more when read here.
+    /// A photo opened or tagged meanwhile has its folder read at once, as before.
+    fn read_result_folders(&mut self, ctx: &egui::Context) {
+        let serial = self.filmstrip.results_serial();
+        let mut dirs: Vec<PathBuf> = std::mem::take(&mut self.folders_wanted);
+        if serial != self.result_dirs_serial {
+            self.result_dirs_serial = serial;
+            dirs.extend(self.filmstrip.result_dirs());
+        }
+        dirs.sort();
+        dirs.dedup();
+        dirs.retain(|d| !self.store.has_folder(d) && !self.folders_asked.contains(d));
+        {
+            if !dirs.is_empty() {
+                let (tx, _) = self.folder_reader.get_or_insert_with(|| {
+                    let (job_tx, job_rx) = mpsc::channel::<PathBuf>();
+                    let (done_tx, done_rx) = mpsc::channel();
+                    let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+                    // A few at once hides the network's delay without flooding it.
+                    for _ in 0..4 {
+                        let (job_rx, done_tx, ctx) = (job_rx.clone(), done_tx.clone(), ctx.clone());
+                        std::thread::spawn(move || loop {
+                            let job = job_rx.lock().map(|rx| rx.recv());
+                            let Ok(Ok(dir)) = job else { return };
+                            if done_tx.send(settings::read_folder(&dir)).is_err() {
+                                return;
+                            }
+                            ctx.request_repaint();
+                        });
+                    }
+                    (job_tx, done_rx)
+                });
+                for d in dirs {
+                    if tx.send(d.clone()).is_ok() {
+                        self.folders_asked.insert(d);
+                    }
+                }
+            }
+        }
+        if let Some((_, rx)) = &self.folder_reader {
+            let arrived: Vec<settings::FolderRead> = rx.try_iter().collect();
+            for read in arrived {
+                self.folders_asked.remove(&read.dir);
+                self.store.take_folder(read);
+            }
+        }
+    }
+
+    /// What the filmstrip says is going on in the background.
+    fn filmstrip_busy(&self) -> Option<String> {
+        if self.search_job.is_some() {
+            let query = self.filmstrip.search_text();
+            return Some(format!("Searching the library for \u{201c}{query}\u{201d}\u{2026}"));
+        }
+        match self.folders_asked.len() {
+            0 => None,
+            1 => Some("Reading the edits of 1 folder\u{2026}".to_owned()),
+            n => Some(format!("Reading the edits of {n} folders\u{2026}")),
+        }
+    }
+
     /// Write the people's names Develop knows for `photo` into its `.dvlp`.
     fn apply_names(&mut self, photo: &Path, names: Vec<String>) {
         if let Some(dir) = photo.parent() {
@@ -6153,7 +6473,12 @@ impl App {
             return None;
         }
         self.face_loads_left -= 1;
-        let t = image::open(&file).ok().map(|i| {
+        // Saved before keys held the modified time (0.5.3 and earlier): under the old key.
+        let from = match face {
+            Some((k, n)) if !file.is_file() => people::face_thumb(people::base(k), *n).unwrap_or_else(|| file.clone()),
+            _ => file.clone(),
+        };
+        let t = image::open(&from).ok().map(|i| {
             let rgb = i.to_rgb8();
             ctx.load_texture(file.display().to_string(), egui::ColorImage::from_rgb([rgb.width() as usize, rgb.height() as usize], rgb.as_raw()), egui::TextureOptions::LINEAR)
         });
@@ -6167,19 +6492,18 @@ impl App {
     fn people_list(&mut self, ui: &mut egui::Ui) {
         freeze::step("people list");
         self.people_pictures.poll(ui.ctx());
-        let list = freeze::lock(&self.library.people, "the people data").map(|p| p.list()).unwrap_or_default();
+        let list = freeze::lock(&self.library.people, "the people data").map(|p| p.list_shared()).unwrap_or_default();
         if list.is_empty() {
             return;
         }
         let named = list.iter().filter(|(_, n, ..)| n.is_some()).count();
-        let mut regroup = false;
+        let mut undo = false;
         ui.horizontal(|ui| {
             ui.label(ui::dim(&format!("{named} named, {} to name", list.len() - named), 11.0));
-            if named > 0 {
+            if self.regroup_undo {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let tip = "Check the faces not named yet against the people you have named, and move the clear matches to them. Borderline faces stay for you to confirm under Possible matches; photos you took out of someone's set are never put back.";
-                    if ui::button(ui, "Regroup", egui::vec2(0.0, 20.0), ui::Look::bordered(), theme::font(11.5), None).on_hover_text(tip).clicked() {
-                        regroup = true;
+                    if ui::button(ui, "Undo", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text("Put the faces last added with Find more back where they were").clicked() {
+                        undo = true;
                     }
                 });
             }
@@ -6191,7 +6515,7 @@ impl App {
             }
         }
         ui.add_space(4.0);
-        ui.add(egui::TextEdit::singleline(&mut self.people_filter).hint_text("Find a person").desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut self.people_filter).id_source("people_filter").hint_text("Find a person").desired_width(f32::INFINITY));
         ui.add_space(6.0);
         let filter = self.people_filter.trim().to_lowercase();
         let shown: Vec<_> = list
@@ -6321,28 +6645,22 @@ impl App {
         if let Some(id) = open {
             self.open_person(id);
         }
-        if regroup {
+        if undo {
             let result = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let r = p.regroup();
+                freeze::step("undoing Regroup");
+                let r = p.undo_last_regroup();
                 p.save();
                 r
             });
-            let (moved, touched, skipped) = result.unwrap_or_default();
-            let photos = touched.len();
+            let (back, touched) = result.unwrap_or_default();
+            self.regroup_undo = false;
             self.refresh_names(touched);
-            let mut note = match moved {
-                0 => "No clear matches to move. Check Possible matches in each person.".to_owned(),
-                _ => format!("Moved {moved} face{} into named people ({photos} photo{}).", if moved == 1 { "" } else { "s" }, if photos == 1 { "" } else { "s" }),
-            };
-            if !skipped.is_empty() {
-                note.push_str(&format!(" Not added to {}: their photos vary too much to match reliably. Open them and take out photos that aren't them (backs of heads, other people).", skipped.join(", ")));
-            }
-            self.regroup_note = Some((note, std::time::Instant::now()));
+            self.regroup_note = Some((format!("Put {back} face{} back where they were.", if back == 1 { "" } else { "s" }), std::time::Instant::now()));
         }
         if let Some((items, to)) = dropped {
             let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
                 freeze::step(format!("moving {} photos to a person", items.len()));
-                let t: Vec<PathBuf> = items.iter().flat_map(|(from, photo)| p.move_photo(*from, photo, to)).collect();
+                let t = p.move_photos(&items, to);
                 p.save();
                 t
             });
@@ -6401,6 +6719,65 @@ impl App {
             self.person_view = None;
             return;
         }
+        // Recheck their faces in the background (seconds for a set of thousands), again each
+        // time the people change; the last answer stays shown meanwhile.
+        let generation = self.person_view_data.as_ref().map_or(0, |(g, ..)| *g);
+        if name.is_some() && self.person_check.as_ref().map_or(true, |c| c.id != id || c.generation != generation) {
+            let input = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.recheck_input(id));
+            let job = input.map(|input| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let doubts = people::recheck(input);
+                    timing(&format!("recheck: {} doubtful", doubts.len()), started);
+                    let _ = tx.send(doubts);
+                    ctx.request_repaint();
+                });
+                rx
+            });
+            let doubts = self.person_check.take().filter(|c| c.id == id).map(|c| c.doubts).unwrap_or_default();
+            self.person_check = Some(PersonCheck { id, generation, doubts, job });
+        }
+        if let Some(check) = self.person_check.as_mut() {
+            match check.job.as_ref().map(|j| j.try_recv()) {
+                Some(Ok(doubts)) => {
+                    check.doubts = doubts;
+                    check.job = None;
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => check.job = None,
+                _ => {}
+            }
+        }
+        // The set's photos, for looking up (checking each against the whole set took a quarter
+        // of a second per frame for a set of 15,000 with 700 to check).
+        let in_set: std::collections::HashSet<&Path> = if self.person_check.as_ref().is_some_and(|c| !c.doubts.is_empty()) || !self.person_selected.is_empty() {
+            faces.iter().map(|f| f.photo.as_path()).collect()
+        } else {
+            Default::default()
+        };
+        let (doubts, checking): (Vec<people::Doubt>, bool) = match self.person_check.as_ref().filter(|c| c.id == id) {
+            Some(c) => (c.doubts.iter().filter(|d| in_set.contains(d.photo.as_path())).cloned().collect(), c.job.is_some()),
+            None => (Vec::new(), false),
+        };
+        if doubts.is_empty() && !checking && self.person_show == PersonShow::Check {
+            self.person_show = PersonShow::All;
+        }
+        if self.person_find.as_ref().is_some_and(|f| f.id != id) {
+            self.person_find = None;
+        }
+        if let Some(find) = self.person_find.as_mut() {
+            match find.job.as_ref().map(|j| j.try_recv()) {
+                Some(Ok(found)) => {
+                    find.found = found;
+                    find.job = None;
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => find.job = None,
+                _ => {}
+            }
+        }
+        let reviewing = self.person_find.is_some();
+        let mut find = false;
         if self.person_rename.as_ref().map(|(i, _)| *i) != Some(id) {
             self.person_rename = Some((id, name.clone().unwrap_or_default()));
             self.rename_focus = name.is_none();
@@ -6408,7 +6785,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let (mut back, mut rename, mut remove, mut open): (bool, Option<String>, Vec<PathBuf>, Option<PathBuf>) = (false, None, Vec::new(), None);
         // Only photos still in the set stay picked.
-        self.person_selected.retain(|p| faces.iter().any(|f| &f.photo == p));
+        self.person_selected.retain(|p| in_set.contains(p.as_path()));
         self.maybe_selected.retain(|p| maybe.iter().any(|(f, _)| &f.photo == p));
         let mut click: Option<(usize, egui::Modifiers)> = None;
         let mut drag_start: Option<usize> = None;
@@ -6426,6 +6803,19 @@ impl App {
             let title = name.clone().unwrap_or_else(|| "Who is this?".to_owned());
             ui.label(egui::RichText::new(title).font(theme::bold(16.0)).color(theme::TEXT_BRIGHT));
             ui.label(ui::dim(&format!("{} photo{}", faces.len(), if faces.len() == 1 { "" } else { "s" }), 12.0));
+            if name.is_some() && !reviewing {
+                ui.add_space(10.0);
+                let first = who.split_whitespace().next().unwrap_or("them").to_owned();
+                let picked = self.person_selected.len();
+                let (label, tip) = if picked > 0 {
+                    (format!("Find more like the {picked} picked"), format!("Look through the faces not named yet for ones like the photos you picked (one age of {first}, say). You check what is found before it is added."))
+                } else {
+                    (format!("Find more of {first}"), format!("Look through the faces not named yet for clear matches to {first}. You check what is found, and drop the wrong ones, before it is added. Pick some photos first to look for faces like those only."))
+                };
+                if ui::button(ui, &label, egui::vec2(0.0, 24.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text(tip).clicked() {
+                    find = true;
+                }
+            }
             // Named on another computer (a shared library): say where.
             if let Some((computer, _)) = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.named_on(id)).filter(|(c, _)| *c != crate::store::computer()) {
                 ui.label(egui::RichText::new(format!("named on {computer}")).font(theme::font(11.5)).color(theme::TEAL));
@@ -6553,7 +6943,29 @@ impl App {
         if unlike == 0 && self.person_show == PersonShow::Unlike {
             self.person_show = PersonShow::All;
         }
-        if faces.len() > 1 {
+        let mut confirm_sure: Option<std::collections::HashSet<PathBuf>> = None;
+        let mut select_all = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) && ui.ctx().memory(|m| m.focused().is_none());
+        if find {
+            let picked: std::collections::HashSet<PathBuf> = self.person_selected.iter().cloned().collect();
+            let what = if picked.is_empty() { who.split_whitespace().next().unwrap_or("them").to_owned() } else { format!("the {} picked", picked.len()) };
+            let input = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.find_input(id, &picked));
+            let job = input.map(|input| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let found = people::find_like(input);
+                    timing(&format!("find more: {} found", found.len()), started);
+                    let _ = tx.send(found);
+                    ctx.request_repaint();
+                });
+                rx
+            });
+            self.person_find = Some(PersonFind { id, what, job, found: Vec::new(), dropped: Default::default(), picked: Default::default() });
+        }
+        if self.person_find.is_some() {
+            self.find_review_ui(ui, id, &who);
+        } else if faces.len() > 1 {
             ui.horizontal(|ui| {
                 ui.label(ui::dim("Show", 11.5));
                 ui.add_space(4.0);
@@ -6562,15 +6974,46 @@ impl App {
                     (PersonShow::All, format!("All {}", faces.len()), "Every photo in this set".to_owned()),
                     (PersonShow::LeastAlike, "Least alike first".to_owned(), format!("The faces least like {first}'s usual face first: other people and things that aren't faces come up early. Pick them and take them out.")),
                     (PersonShow::Unlike, format!("Least like {first} ({unlike})"), format!("Only the faces well below the rest in likeness to {first}. Usually other people, things that aren't faces, or {first} as a small child: check before taking them out.")),
+                    (
+                        PersonShow::Check,
+                        if doubts.is_empty() { "Checking faces…".to_owned() } else { format!("To check ({})", doubts.len()) },
+                        format!("Each face checked against {first}'s photos from other days and everyone else you named: those that look about as much like someone else (a brother or sister, a cousin), or not much like {first} at all. Most doubtful first. Pick the wrong ones (Select all, then Ctrl-click the right ones) and take them out, or drag them onto the right person."),
+                    ),
                 ];
                 for (show, label, tip) in choices {
                     if show == PersonShow::Unlike && unlike == 0 {
+                        continue;
+                    }
+                    if show == PersonShow::Check && doubts.is_empty() {
+                        if checking {
+                            ui.label(ui::dim(&label, 11.5));
+                            ui.add(egui::Spinner::new().size(11.0).color(theme::ACCENT));
+                        }
                         continue;
                     }
                     let look = if self.person_show == show { ui::Look::teal() } else { ui::Look::bordered() };
                     if ui::button(ui, &label, egui::vec2(0.0, 22.0), look, theme::font(11.5), None).on_hover_text(tip).clicked() {
                         self.person_show = show;
                         self.person_selected.clear();
+                    }
+                }
+                ui.add_space(8.0);
+                if ui::button(ui, "Select all", egui::vec2(0.0, 22.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text("Pick every photo shown (Ctrl+A); Ctrl-click to leave some out").clicked() {
+                    select_all = true;
+                }
+                // Checking: say the faces left (or the ones picked) are right, so they leave the
+                // check for good.
+                if self.person_show == PersonShow::Check && !doubts.is_empty() {
+                    ui.add_space(8.0);
+                    let shown: std::collections::HashSet<PathBuf> = doubts.iter().map(|d| d.photo.clone()).collect();
+                    let picked: std::collections::HashSet<PathBuf> = self.person_selected.iter().filter(|p| shown.contains(*p)).cloned().collect();
+                    let (label, tip, which) = if picked.is_empty() {
+                        (format!("\u{2713} The rest are {first}"), format!("All {} faces left here are {first}: they won't come up to check again. (Take the wrong ones out with \u{d7} first.)", shown.len()), shown)
+                    } else {
+                        (format!("\u{2713} These {} are {first}", picked.len()), format!("The picked faces are {first}: they won't come up to check again"), picked)
+                    };
+                    if ui::button(ui, &label, egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(11.5), None).on_hover_text(tip).clicked() {
+                        confirm_sure = Some(which);
                     }
                 }
                 // Each card: the whole photo, or the face up close.
@@ -6588,11 +7031,20 @@ impl App {
         }
         let faces: Vec<&people::Face> = if self.person_show == PersonShow::All {
             faces.iter().collect()
+        } else if self.person_show == PersonShow::Check {
+            let by_photo: std::collections::HashMap<&Path, &people::Face> = faces.iter().map(|f| (f.photo.as_path(), f)).collect();
+            doubts.iter().filter_map(|d| by_photo.get(d.photo.as_path()).copied()).collect()
         } else {
             let mut order: Vec<(f32, &people::Face)> = likeness.iter().copied().zip(faces.iter()).filter(|(s, _)| self.person_show == PersonShow::LeastAlike || *s < UNLIKE).collect();
             order.sort_by(|a, b| a.0.total_cmp(&b.0));
             order.into_iter().map(|(_, f)| f).collect()
         };
+        if select_all {
+            self.person_selected = faces.iter().map(|f| f.photo.clone()).collect();
+        }
+        // In the check, each card says who else it looks like.
+        let doubt_of: std::collections::HashMap<&Path, &people::Doubt> = if self.person_show == PersonShow::Check { doubts.iter().map(|d| (d.photo.as_path(), d)).collect() } else { Default::default() };
+        if !reviewing && self.person_find.is_none() {
         egui::ScrollArea::vertical().id_source("person_photos").auto_shrink([false, false]).show(ui, |ui| {
             const GAP: f32 = 10.0;
             // Their photos: rows filling the width, the face outlined.
@@ -6615,7 +7067,13 @@ impl App {
                     let pictures = &mut self.people_pictures;
                     let dimmed = dragged.as_ref().is_some_and(|d| d.items.iter().any(|(_, p)| p == &face.photo));
                     let picked = self.person_selected.contains(&face.photo);
-                    let caption = face.photo.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let mut caption = face.photo.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if let Some(d) = doubt_of.get(face.photo.as_path()) {
+                        caption = match &d.like {
+                            Some((other, _)) => format!("{other}?"),
+                            None => "unlike".to_owned(),
+                        };
+                    }
                     ui.allocate_ui_at_rect(cell, |ui| {
                         let (response, corner) = person_card(ui, pictures, &face.photo, face.area, card, picked, dimmed, CardButton::Remove, &caption, card_id, self.person_cards_face);
                         if response.drag_started() {
@@ -6687,6 +7145,7 @@ impl App {
                 }
             });
         });
+        }
         // The photos in order, for picking and dragging (only made when needed).
         let photos: Vec<PathBuf> = if click.is_some() || drag_start.is_some() { faces.iter().map(|f| f.photo.clone()).collect() } else { Vec::new() };
         let maybe_photos: Vec<PathBuf> = if maybe_click.is_some() || maybe_drag.is_some() { maybe.iter().map(|(f, _)| f.photo.clone()).collect() } else { Vec::new() };
@@ -6757,7 +7216,7 @@ impl App {
         }
         if !confirm.is_empty() {
             let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let t: Vec<PathBuf> = confirm.iter().flat_map(|(from, photo)| p.move_photo(*from, photo, id)).collect();
+                let t = p.move_photos(&confirm, id);
                 p.save();
                 t
             });
@@ -6786,9 +7245,23 @@ impl App {
             }
             self.person_rename = None;
         }
+        if let Some(sure) = confirm_sure {
+            let count = freeze::lock(&self.library.people, "the people data").map(|mut p| {
+                let n = p.confirm(id, &sure);
+                p.save();
+                n
+            });
+            // Out of the check now (the recheck leaves them out from now on).
+            if let Some(check) = self.person_check.as_mut().filter(|c| c.id == id) {
+                check.doubts.retain(|d| !sure.contains(&d.photo));
+            }
+            self.person_selected.clear();
+            let n = count.unwrap_or(0);
+            self.regroup_note = Some((format!("{n} face{} confirmed as {who}.", if n == 1 { "" } else { "s" }), std::time::Instant::now()));
+        }
         if !remove.is_empty() {
             let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let t: Vec<PathBuf> = remove.iter().flat_map(|photo| p.not_this_person(id, photo)).collect();
+                let t = p.not_this_person_many(id, &remove.iter().cloned().collect());
                 p.save();
                 t
             });
@@ -6805,8 +7278,117 @@ impl App {
             let photos = self.library.photos_of(id);
             let label = name.clone().unwrap_or_else(|| "Unnamed".to_owned());
             self.filmstrip.show_results(photos, format!("People: {label}"));
+            self.person_return = Some((id, label, self.filmstrip.results_serial()));
             self.person_view = None;
             self.start_loading(photo, &ctx);
+        }
+    }
+
+    /// "Find more": the faces found for person `id`, least sure first, for the user to drop the
+    /// wrong ones (× on a card, or pick several) before adding the rest. Dropped faces are noted
+    /// as not them, so they are not found again; Undo (under People) takes back what was added.
+    fn find_review_ui(&mut self, ui: &mut egui::Ui, id: u32, who: &str) {
+        let first = who.split_whitespace().next().unwrap_or("them").to_owned();
+        let Some(find) = self.person_find.as_mut() else { return };
+        let searching = find.job.is_some();
+        let shown: Vec<&people::Found> = find.found.iter().filter(|f| !find.dropped.contains(&(f.key.clone(), f.n))).collect();
+        let (mut add, mut cancel, mut drop_picked) = (false, false, false);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if searching {
+                ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+                ui.label(egui::RichText::new(format!("Looking through the faces not named yet for {}…", find.what)).font(theme::font(12.5)).color(theme::TEXT_BRIGHT));
+            } else if find.found.is_empty() {
+                ui.label(egui::RichText::new(format!("No clear matches to {} among the faces not named yet.", find.what)).font(theme::font(12.5)).color(theme::TEXT_BRIGHT));
+            } else {
+                ui.label(egui::RichText::new(format!("Found {} faces like {}", shown.len(), find.what)).font(theme::bold(13.0)).color(theme::TEXT_BRIGHT));
+                if !find.dropped.is_empty() {
+                    ui.label(ui::dim(&format!("({} dropped)", find.dropped.len()), 12.0));
+                }
+                if !shown.is_empty() && ui::button(ui, &format!("Add {} to {first}", shown.len()), egui::vec2(0.0, 24.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text(format!("Put these faces with {first}'s (Undo under People takes them back)")).clicked() {
+                    add = true;
+                }
+                let picked = find.picked.len();
+                if picked > 0 && ui::button(ui, &format!("Not {first}: drop {picked}"), egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text(format!("Leave the picked faces out; they won't be found for {first} again (Delete)")).clicked() {
+                    drop_picked = true;
+                }
+            }
+            if ui::button(ui, if find.found.is_empty() && !searching { "Back" } else { "Cancel" }, egui::vec2(0.0, 24.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Add nothing; back to their photos").clicked() {
+                cancel = true;
+            }
+        });
+        if !shown.is_empty() {
+            ui.add_space(4.0);
+            ui.label(ui::dim(&format!("Least sure first. Click × on a face that isn't {first}, or click several and drop them together. The rest are added when you click Add."), 11.5));
+        }
+        ui.add_space(10.0);
+        let mut toggle: Option<(String, u8)> = None;
+        let mut drop_one: Option<(String, u8)> = None;
+        let pictures = &mut self.people_pictures;
+        let face_only = self.person_cards_face;
+        egui::ScrollArea::vertical().id_source("person_find").auto_shrink([false, false]).show(ui, |ui| {
+            const GAP: f32 = 10.0;
+            let card = justified(ui.available_width(), shown.len(), 150.0, GAP);
+            let columns = (((ui.available_width() + GAP) / (card + GAP)).floor() as usize).max(1);
+            let pitch = egui::vec2(card + GAP, card + 18.0 + 12.0);
+            let rows = shown.len().div_ceil(columns);
+            let (grid, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), (rows as f32 * pitch.y - 12.0).max(0.0)), egui::Sense::hover());
+            let clip = ui.clip_rect();
+            for (index, f) in shown.iter().enumerate() {
+                let cell = egui::Rect::from_min_size(grid.min + egui::vec2((index % columns) as f32 * pitch.x, (index / columns) as f32 * pitch.y), egui::vec2(card, card + 18.0));
+                if !cell.intersects(clip) {
+                    continue;
+                }
+                let face = (f.key.clone(), f.n);
+                let picked = find.picked.contains(&face);
+                let caption = format!("{:.0}% alike", f.score * 100.0);
+                ui.allocate_ui_at_rect(cell, |ui| {
+                    let (response, corner) = person_card(ui, pictures, &f.photo, f.area, card, picked, false, CardButton::Remove, &caption, egui::Id::new(("find-face", id, &f.key, f.n)), face_only);
+                    if corner {
+                        drop_one = Some(face.clone());
+                    } else if response.clicked() {
+                        toggle = Some(face.clone());
+                    }
+                    response.on_hover_text(format!("{}\nClick to pick; × if it isn't {first}", f.photo.display()));
+                });
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !find.picked.is_empty() {
+            drop_picked = true;
+        }
+        if let Some(face) = toggle {
+            if !find.picked.remove(&face) {
+                find.picked.insert(face);
+            }
+        }
+        if let Some(face) = drop_one {
+            find.picked.remove(&face);
+            find.dropped.insert(face);
+        }
+        if drop_picked {
+            let picked = std::mem::take(&mut find.picked);
+            find.dropped.extend(picked);
+        }
+        if cancel {
+            self.person_find = None;
+            return;
+        }
+        if add {
+            let find = self.person_find.take().expect("shown above");
+            let (dropped, keep): (Vec<people::Found>, Vec<people::Found>) = find.found.into_iter().partition(|f| find.dropped.contains(&(f.key.clone(), f.n)));
+            let result = freeze::lock(&self.library.people, "the people data").map(|mut p| {
+                freeze::step(format!("adding {} found faces", keep.len()));
+                let r = p.add_found(id, &keep, &dropped);
+                p.save();
+                r
+            });
+            let (moved, touched, record) = result.unwrap_or_default();
+            if moved > 0 {
+                people::People::save_regroup_undo(&record);
+                self.regroup_undo = true;
+            }
+            self.refresh_names(touched);
+            self.regroup_note = Some((format!("Added {moved} face{} to {first}. Undo puts them back.", if moved == 1 { "" } else { "s" }), std::time::Instant::now()));
         }
     }
 
@@ -6858,6 +7440,18 @@ impl App {
             ui.label(ui::dim("Open or select a photo to add keywords.", 12.0));
             return;
         }
+        // Their keywords show (and can be changed) once their folders' edits are read.
+        let mut unread: Vec<&Path> = targets.iter().filter_map(|t| t.parent()).filter(|d| !self.store.has_folder(d)).collect();
+        unread.sort();
+        unread.dedup();
+        if !unread.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(11.0).color(theme::ACCENT));
+                ui.label(ui::dim(&format!("Reading the keywords of {} folder{}\u{2026}", unread.len(), if unread.len() == 1 { "" } else { "s" }), 11.5));
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        }
 
         // Every keyword among the targets, with how many of them have it.
         let mut words: Vec<(String, usize)> = Vec::new();
@@ -6893,7 +7487,7 @@ impl App {
         ui.add_space(4.0);
         let hint = if targets.len() > 1 { format!("Add to the {} selected photos", targets.len()) } else { "Add a keyword".to_owned() };
         let add_people = targets.len() == 1;
-        let response = ui.add(egui::TextEdit::singleline(&mut self.keyword_draft).hint_text(hint).desired_width(f32::INFINITY));
+        let response = ui.add(egui::TextEdit::singleline(&mut self.keyword_draft).id_source("keyword_draft").hint_text(hint).desired_width(f32::INFINITY));
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let new: Vec<String> = self.keyword_draft.split(',').map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect();
             if !new.is_empty() {
@@ -6918,9 +7512,13 @@ impl App {
     fn keyword_targets(&mut self) -> Vec<PathBuf> {
         if self.person_view.is_some() && !self.person_selected.is_empty() {
             let picked: Vec<PathBuf> = self.person_selected.iter().cloned().collect();
-            // Their folders' settings (keywords, people) may not be read yet.
+            // Their folders' settings (keywords, people) may not be read yet: read in the
+            // background (after Select all, hundreds of folders on a network drive held the
+            // window for minutes when read here).
             for dir in picked.iter().filter_map(|p| p.parent()) {
-                self.store.load_folder(dir);
+                if !self.store.has_folder(dir) && !self.folders_asked.contains(dir) && !self.folders_wanted.iter().any(|d| d == dir) {
+                    self.folders_wanted.push(dir.to_path_buf());
+                }
             }
             return picked;
         }
@@ -7900,15 +8498,31 @@ impl App {
             if !due.is_empty() {
                 self.apply_names_many(due);
             }
+            // The search runs in the background (seconds on a big library); only the latest
+            // one asked for is shown.
             if let Some(query) = self.filmstrip.library_query() {
-                let (hits, by_words) = self.library.search(&query, self.filmstrip.min_stars());
-                let by_content = hits.len() - by_words;
-                let how = match (by_words, by_content) {
-                    (_, 0) => String::new(),
-                    (0, n) => format!(" ({n} by content)"),
-                    (w, n) => format!(" ({w} by keyword, {n} by content)"),
-                };
-                self.filmstrip.show_results(hits, format!("Library: \u{201c}{query}\u{201d}{how}"));
+                self.search_job = Some(self.library.search_later(query, self.filmstrip.min_stars(), ctx));
+            }
+            let found = self.search_job.as_ref().and_then(|rx| rx.try_recv().ok());
+            if let Some(found) = found {
+                self.search_job = None;
+                if found.min_stars != self.filmstrip.min_stars() {
+                    // The star filter changed while it ran: search again with the new one.
+                    self.filmstrip.requery();
+                } else if self.filmstrip.wants_results_for(&found.query) {
+                    let by_content = found.photos.len() - found.by_words;
+                    let how = match (found.by_words, by_content) {
+                        (_, 0) => String::new(),
+                        (0, n) => format!(" ({n} by content)"),
+                        (w, n) => format!(" ({w} by keyword, {n} by content)"),
+                    };
+                    // The same photos again (the index was checked again and nothing changed):
+                    // the thumbnails already made are kept.
+                    if !self.filmstrip.shows_exactly(&found.photos) {
+                        self.filmstrip.show_results(found.photos, format!("Library: \u{201c}{}\u{201d}{how}", found.query));
+                        self.filmstrip.know_dates(&found.dates);
+                    }
+                }
             }
         }
         // Read the settings saved beside the photos of the folder on show (once per folder),
@@ -7916,9 +8530,8 @@ impl App {
         if self.remember {
             if let Some(dir) = self.filmstrip.dir().map(Path::to_path_buf) {
                 self.store.load_folder(&dir);
-                for d in self.filmstrip.result_dirs() {
-                    self.store.load_folder(&d);
-                }
+                self.read_result_folders(ctx);
+                self.filmstrip.busy = self.filmstrip_busy();
                 if self.folder_watch.as_ref().map(|w| w.dir()) != Some(dir.as_path()) {
                     let t = std::time::Instant::now();
                     self.folder_watch = watch::FolderWatch::new(&dir, ctx);
@@ -7979,6 +8592,9 @@ impl App {
         let people_view = browsing && self.person_view.is_some();
         let grid = browsing && (self.filmstrip.grid() || people_view);
         let strip_height = if self.layout.strip_height > 0.0 { self.layout.strip_height } else { filmstrip::PANEL_HEIGHT };
+        // Names and keywords for what is being typed in the search box.
+        let typing = self.filmstrip.search_typing().map(str::to_owned);
+        self.filmstrip.suggestions = typing.map(|q| self.library.suggest(&q, ctx)).unwrap_or_default();
         freeze::step("filmstrip");
         let strip = egui::TopBottomPanel::bottom("filmstrip")
             .resizable(true)

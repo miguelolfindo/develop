@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 
 use eframe::egui;
 
@@ -142,6 +142,29 @@ struct Job {
 
 type Done = (u64, usize, Option<String>, Option<egui::ColorImage>);
 
+/// Thumbnails waiting for a worker, each with the frame it was asked in, in the order asked:
+/// the newest frame's are made first, top card first (see pictures::next), so after a long
+/// scroll what is on screen comes before what was scrolled past.
+#[derive(Default)]
+struct JobQueue {
+    waiting: Vec<(u64, Job)>,
+    closed: bool,
+}
+
+impl Drop for Filmstrip {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.jobs;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+        }
+        wake.notify_all();
+    }
+}
+
+/// A thumbnail asked for but not drawn for this long (its card was scrolled away) is dropped if
+/// not started, and asked for again if its card comes back.
+const STALE: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// Version cards are a little narrower than photo cards and sit this far apart inside their
 /// photo's group.
 const VERSION_CARD: f32 = 80.0;
@@ -152,8 +175,13 @@ pub struct Filmstrip {
     items: Vec<Item>,
     /// Bumped whenever the folder changes, so results for the old folder are dropped.
     generation: Arc<AtomicU64>,
-    jobs: Sender<Job>,
+    jobs: Arc<(Mutex<JobQueue>, Condvar)>,
     done: Receiver<Done>,
+    /// Counts frames (`poll` runs once a frame), to tag each thumbnail asked for.
+    frame: u64,
+    /// Thumbnails asked for and not made yet (photo index, version key), with when their card
+    /// was last drawn.
+    asked: std::collections::HashMap<(usize, Option<String>), std::time::Instant>,
     /// File name last highlighted; when it changes the strip scrolls to the new one.
     shown_current: Option<std::ffi::OsString>,
     /// Photos picked with Ctrl-click or Shift-click (indices into `items`).
@@ -162,12 +190,25 @@ pub struct Filmstrip {
     min_stars: u8,
     /// Search: every word must appear in the file name, a keyword or a person's name.
     search: String,
+    /// Names and keywords matching what is being typed in the search box (set by the caller each
+    /// frame from `search_typing`), the one picked with the arrow keys, and where they were last
+    /// shown: a click on one takes the focus off the box before it lands, so the list stays up
+    /// while the pointer is over it.
+    pub suggestions: Vec<crate::library::Suggestion>,
+    suggest_index: Option<usize>,
+    search_focused: bool,
+    popup_rect: Option<egui::Rect>,
     /// Search the whole library instead of the folder.
     library_scope: bool,
     /// The search last sent to the library (see `library_query`).
     query_sent: Option<String>,
     /// Showing library search results (photos from many folders) instead of `dir`.
     results: bool,
+    /// Bumped each time other results are shown.
+    results_serial: u64,
+    /// Work going on in the background that the strip should say is happening ("Searching the
+    /// library…"), shown with a spinner so a slow step never looks like a hang.
+    pub busy: Option<String>,
     /// What the results are ("Library: “dinner”", "People: Talia").
     results_label: String,
     sort: Sort,
@@ -194,6 +235,12 @@ impl Filmstrip {
         self.grid
     }
 
+    /// What is being typed in the search box, while suggestions for it should show.
+    pub fn search_typing(&self) -> Option<&str> {
+        // `popup_rect` is kept only while the pointer is over the list.
+        (self.search_focused || self.popup_rect.is_some()).then_some(self.search.as_str()).filter(|s| !s.trim().is_empty())
+    }
+
     pub fn set_grid(&mut self, on: bool) {
         if self.grid != on {
             self.grid = on;
@@ -204,21 +251,31 @@ impl Filmstrip {
     }
 
     pub fn new(ctx: &egui::Context) -> Self {
-        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let jobs: Arc<(Mutex<JobQueue>, Condvar)> = Arc::default();
         let (done_tx, done) = mpsc::channel::<Done>();
-        let job_rx = Arc::new(Mutex::new(job_rx));
         let generation = Arc::new(AtomicU64::new(0));
         for _ in 0..WORKERS {
-            let job_rx = job_rx.clone();
+            let queue = jobs.clone();
             let done_tx = done_tx.clone();
             let generation = generation.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || loop {
-                let job = match job_rx.lock() {
-                    Ok(rx) => rx.recv(),
-                    Err(_) => return,
+                let job = {
+                    let (lock, wake) = &*queue;
+                    let Ok(mut q) = lock.lock() else { return };
+                    loop {
+                        if q.closed {
+                            return;
+                        }
+                        if let Some(job) = crate::pictures::next(&mut q.waiting) {
+                            break job;
+                        }
+                        q = match wake.wait(q) {
+                            Ok(q) => q,
+                            Err(_) => return,
+                        };
+                    }
                 };
-                let Ok(job) = job else { return };
                 if job.generation != generation.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -234,7 +291,7 @@ impl Filmstrip {
                 ctx.request_repaint();
             });
         }
-        Self { dir: None, items: Vec::new(), generation, jobs, done, shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), library_scope: false, query_sent: None, results: false, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, dates_job: None, dates_wanted: false }
+        Self { dir: None, items: Vec::new(), generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, dates_job: None, dates_wanted: false }
     }
 
     /// Start with this search (`--search` on the command line).
@@ -286,6 +343,21 @@ impl Filmstrip {
         (!q.is_empty()).then_some(q)
     }
 
+    /// Whether a library search for `query` should still be shown (it is still the one typed,
+    /// and the library is still being searched).
+    pub fn wants_results_for(&self, query: &str) -> bool {
+        self.library_scope && self.query_sent.as_deref() == Some(query) && self.search.trim() == query
+    }
+
+    /// Whether exactly these photos are showing as results (in any order).
+    pub fn shows_exactly(&self, photos: &[PathBuf]) -> bool {
+        if !self.results || self.items.len() != photos.len() {
+            return false;
+        }
+        let showing: std::collections::HashSet<&Path> = self.items.iter().map(|i| i.path.as_path()).collect();
+        photos.iter().all(|p| showing.contains(p.as_path()))
+    }
+
     /// Ask for the library search again (the index changed).
     pub fn requery(&mut self) {
         self.query_sent = None;
@@ -309,18 +381,18 @@ impl Filmstrip {
     /// Show library search results, or a person's photos, under `label`.
     pub fn show_results(&mut self, paths: Vec<PathBuf>, label: String) {
         self.results = true;
+        self.results_serial += 1;
         self.results_label = label;
         // Stays until the scope is switched back to the folder or the search changes.
         self.library_scope = true;
         self.query_sent = Some(self.search.trim().to_owned());
+        // No look at the files themselves: results can be thousands of photos on a network
+        // drive, and asking each one's size and time took over a minute. Their capture dates
+        // come from the library's index (`know_dates`); size and time are only used to
+        // remember a folder's own dates, which results never do.
         self.items = paths
             .into_iter()
-            .map(|path| {
-                let meta = std::fs::metadata(&path).ok();
-                let size = meta.as_ref().map_or(0, |m| m.len());
-                let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-                Item { name: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ext: extension_of(&path), date: None, size, modified, path, thumb: Thumb::None }
-            })
+            .map(|path| Item { name: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ext: extension_of(&path), date: None, size: 0, modified: 0, path, thumb: Thumb::None })
             .collect();
         self.selected.clear();
         self.arrange();
@@ -331,10 +403,24 @@ impl Filmstrip {
         if !self.results {
             return Vec::new();
         }
+        self.result_dirs_unchecked()
+    }
+
+    /// Which results are showing: changes each time other results are shown (0: none yet).
+    pub fn results_serial(&self) -> u64 {
+        if self.results { self.results_serial } else { 0 }
+    }
+
+    fn result_dirs_unchecked(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = self.items.iter().filter_map(|i| i.path.parent().map(Path::to_path_buf)).collect();
         dirs.sort();
         dirs.dedup();
         dirs
+    }
+
+    /// What is typed in the search box.
+    pub fn search_text(&self) -> &str {
+        self.search.trim()
     }
 
     /// The folder being shown.
@@ -462,6 +548,10 @@ impl Filmstrip {
         }
         // Thumbnail jobs in flight name photos by position, which has just changed.
         self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut q) = self.jobs.0.lock() {
+            q.waiting.retain(|(_, job)| job.version.is_some());
+        }
+        self.asked.retain(|(_, version), _| version.is_some());
         for item in &mut self.items {
             if matches!(item.thumb, Thumb::Pending) {
                 item.thumb = Thumb::None;
@@ -506,8 +596,17 @@ impl Filmstrip {
         if self.dates_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        self.frame += 1;
+        if self.drop_scrolled_past() {
+            // Cards still on screen ask again when drawn (a frame with nothing else to do
+            // would otherwise never come).
+            ctx.request_repaint();
+        }
         let generation = self.generation.load(Ordering::Relaxed);
         while let Ok((job_generation, index, version, image)) = self.done.try_recv() {
+            if job_generation == generation || version.is_some() {
+                self.asked.remove(&(index, version.clone()));
+            }
             if let Some(key) = version {
                 let thumb = match image {
                     Some(image) => Thumb::Ready(ctx.load_texture(format!("version {key}"), image, egui::TextureOptions::LINEAR)),
@@ -528,6 +627,69 @@ impl Filmstrip {
                 };
             }
         }
+    }
+
+    /// Ask a worker for a thumbnail (made in the order of `JobQueue`).
+    /// (On the fields, so a card can ask while it holds its photo.)
+    fn ask(jobs: &(Mutex<JobQueue>, Condvar), asked: &mut std::collections::HashMap<(usize, Option<String>), std::time::Instant>, frame: u64, job: Job) {
+        let (lock, wake) = jobs;
+        if let Ok(mut q) = lock.lock() {
+            asked.insert((job.index, job.version.clone()), std::time::Instant::now());
+            q.waiting.push((frame, job));
+            wake.notify_one();
+        }
+    }
+
+    /// A card still waiting for its thumbnail was drawn: it is still wanted.
+    fn still_wanted(asked: &mut std::collections::HashMap<(usize, Option<String>), std::time::Instant>, index: usize, version: Option<&str>) {
+        if let Some(t) = asked.get_mut(&(index, version.map(str::to_owned))) {
+            *t = std::time::Instant::now();
+        }
+    }
+
+    /// Thumbnails asked for whose cards were scrolled away: dropped if not started yet, and
+    /// asked for again if the card comes back (a long scroll through thousands of photos
+    /// otherwise left every card passed on the way to be made before those on screen).
+    fn drop_scrolled_past(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if !self.asked.values().any(|t| now.duration_since(*t) > STALE) {
+            return false;
+        }
+        let Ok(mut q) = self.jobs.0.lock() else { return false };
+        let asked = &mut self.asked;
+        let mut dropped = Vec::new();
+        q.waiting.retain(|(_, job)| {
+            let k = (job.index, job.version.clone());
+            let stale = asked.get(&k).is_some_and(|t| now.duration_since(*t) > STALE);
+            if stale {
+                asked.remove(&k);
+                dropped.push(k);
+            }
+            !stale
+        });
+        drop(q);
+        let dropped_any = !dropped.is_empty();
+        for (index, version) in dropped {
+            match version {
+                Some(key) => {
+                    self.version_thumbs.remove(&key);
+                }
+                None => {
+                    if let Some(item) = self.items.get_mut(index) {
+                        if matches!(item.thumb, Thumb::Pending) {
+                            item.thumb = Thumb::None;
+                        }
+                    }
+                }
+            }
+        }
+        // Being made already: let them finish.
+        for t in self.asked.values_mut() {
+            if now.duration_since(*t) > STALE {
+                *t = now;
+            }
+        }
+        dropped_any
     }
 
     /// Replace a photo's thumbnail with a rendering of its current edit.
@@ -690,8 +852,89 @@ impl Filmstrip {
                 if !self.search.is_empty() && ui::button(ui, "×", egui::vec2(22.0, 22.0), Look::ghost(), theme::font(13.0), None).on_hover_text("Clear the search").clicked() {
                     self.search.clear();
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search keywords, people, file names").desired_width(190.0))
-                    .on_hover_text("Shows the photos whose keywords, people or file name contain every word you type");
+                // A fixed id: the × above appears with the first letter typed, and an id counted
+                // from the widgets before it would change then, dropping the typing focus.
+                let search_id = egui::Id::new("filmstrip_search");
+                let focused = ui.memory(|m| m.has_focus(search_id));
+                let mut picked = None;
+                if focused && !self.suggestions.is_empty() {
+                    // Arrow keys move through the suggestions; Enter or Tab takes the one marked
+                    // (before the box sees the key).
+                    let count = self.suggestions.len();
+                    ui.input_mut(|i| {
+                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            self.suggest_index = Some(self.suggest_index.map_or(0, |n| (n + 1) % count));
+                        }
+                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            self.suggest_index = Some(self.suggest_index.map_or(count - 1, |n| (n + count - 1) % count));
+                        }
+                        if let Some(n) = self.suggest_index.filter(|&n| n < count) {
+                            if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
+                                picked = Some(n);
+                            }
+                        }
+                        if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                            self.suggestions.clear();
+                        }
+                    });
+                }
+                let before = self.search.clone();
+                let field = ui
+                    .add(egui::TextEdit::singleline(&mut self.search).id(search_id).hint_text("Search keywords, people, file names").desired_width(190.0))
+                    .on_hover_text("Shows the photos whose keywords, people or file name contain every word you type. Pick a name from the list to search for exactly that person or keyword.");
+                if self.search != before {
+                    self.suggest_index = None;
+                }
+                self.search_focused = field.has_focus();
+                // The list opens under the box in the grid (the box is at the top), above it in
+                // the strip at the bottom of the window.
+                let upward = field.rect.center().y > ui.ctx().screen_rect().center().y;
+                let (pivot, at) = if upward {
+                    (egui::Align2::LEFT_BOTTOM, egui::pos2(field.rect.left(), field.rect.top() - 2.0))
+                } else {
+                    (egui::Align2::LEFT_TOP, egui::pos2(field.rect.left(), field.rect.bottom() + 2.0))
+                };
+                if !self.suggestions.is_empty() && (self.search_focused || picked.is_some() || self.popup_rect.is_some()) {
+                    let area = egui::Area::new(search_id.with("suggestions")).order(egui::Order::Foreground).pivot(pivot).fixed_pos(at).show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(field.rect.width().max(220.0));
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            for (n, s) in self.suggestions.iter().enumerate() {
+                                let marked = self.suggest_index == Some(n);
+                                let row = ui
+                                    .horizontal(|ui| {
+                                        let name = egui::RichText::new(&s.tag.text).font(theme::font(12.5));
+                                        let clicked = ui.selectable_label(marked, if s.tag.person { name.strong() } else { name }).clicked();
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let what = if s.tag.person { "person" } else { "keyword" };
+                                            ui.label(egui::RichText::new(format!("{}  ·  {what}", s.tag.photos)).font(theme::font(11.0)).color(theme::FADED));
+                                        });
+                                        clicked
+                                    })
+                                    .inner;
+                                if row {
+                                    picked = Some(n);
+                                }
+                            }
+                        });
+                    });
+                    let over_popup = ui.ctx().pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p));
+                    self.popup_rect = over_popup.then_some(area.response.rect);
+                } else {
+                    self.popup_rect = None;
+                }
+                if let Some(s) = picked.and_then(|n| self.suggestions.get(n)) {
+                    self.search = crate::library::pick(&self.search, s);
+                    self.suggest_index = None;
+                    self.popup_rect = None;
+                    self.suggestions.clear();
+                    ui.memory_mut(|m| m.request_focus(search_id));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+                        let end = egui::text::CCursor::new(self.search.chars().count());
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.store(ui.ctx(), search_id);
+                    }
+                }
                 let scope = if self.library_scope { "Library" } else { "This folder" };
                 if ui::button(ui, scope, egui::vec2(0.0, 22.0), if self.library_scope { Look::teal() } else { Look::bordered() }, theme::font(11.5), None)
                     .on_hover_text("Search this folder, or every folder in the library (add folders to the library in the left panel)")
@@ -710,6 +953,13 @@ impl Filmstrip {
                     if ui::button(ui, "Grid", egui::vec2(0.0, 22.0), look, theme::font(11.5), Some(Icon::Grid)).on_hover_text(tip).clicked() {
                         let on = !self.grid;
                         self.set_grid(on);
+                    }
+                    // Work in the background (a library search, edits being read): said first,
+                    // with a spinner, so a wait never looks like a hang.
+                    if let Some(busy) = &self.busy {
+                        ui.add(egui::Spinner::new().size(12.0).color(theme::TEAL));
+                        ui.label(egui::RichText::new(busy).font(theme::font(12.0)).color(theme::TEAL));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
                     let text = match self.results {
                         true => format!("{}  •  {place}", self.results_label),
@@ -844,7 +1094,10 @@ impl Filmstrip {
             if matches!(item.thumb, Thumb::None) {
                 let cache = if is_edited { crate::settings::thumb_file(&item.path) } else { None };
                 let job = Job { generation: d.generation, index, path: item.path.clone(), cache, version: None };
-                item.thumb = if self.jobs.send(job).is_ok() { Thumb::Pending } else { Thumb::Failed };
+                item.thumb = Thumb::Pending;
+                Self::ask(&self.jobs, &mut self.asked, self.frame, job);
+            } else if matches!(item.thumb, Thumb::Pending) {
+                Self::still_wanted(&mut self.asked, index, None);
             }
             let painter = ui.painter().with_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
             // The card: a well with a hairline, amber when it is the open photo.
@@ -979,11 +1232,15 @@ impl Filmstrip {
                     let state = match file {
                         Some(file) => {
                             let job = Job { generation: d.generation, index, path: photo.clone(), cache: Some(file), version: Some(key.clone()) };
-                            if self.jobs.send(job).is_ok() { Thumb::Pending } else { Thumb::Failed }
+                            Self::ask(&self.jobs, &mut self.asked, self.frame, job);
+                            Thumb::Pending
                         }
                         None => Thumb::Failed,
                     };
                     self.version_thumbs.insert(key.clone(), state);
+                }
+                if matches!(self.version_thumbs.get(&key), Some(Thumb::Pending)) {
+                    Self::still_wanted(&mut self.asked, index, Some(&key));
                 }
                 let texture = match self.version_thumbs.get(&key) {
                     Some(Thumb::Ready(t)) => Some((t.clone(), true)),
@@ -1060,16 +1317,16 @@ pub enum Action {
     DeleteVersion(PathBuf, usize),
 }
 
-/// Whether every word of `search` appears (ignoring case) in the photo's file name, one of its
-/// keywords or one of its people's names. An empty search matches everything.
+/// Whether the photo has every part of `search` in its file name, keywords or people (see
+/// library::has_all). An empty search matches everything.
 pub fn matches_search(search: &str, path: &Path, store: &Store) -> bool {
-    let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
-    if words.is_empty() {
+    let terms = crate::library::terms(search);
+    if terms.is_empty() {
         return true;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let tags: Vec<String> = store.keywords(path).iter().chain(store.people(path)).map(|w| w.to_lowercase()).collect();
-    words.iter().all(|w| name.contains(w.as_str()) || tags.iter().any(|t| t.contains(w.as_str())))
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tags: Vec<&String> = store.keywords(path).iter().chain(store.people(path)).collect();
+    crate::library::has_all(&terms, &name, &tags)
 }
 
 pub fn stars(count: u8) -> String {

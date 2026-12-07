@@ -126,8 +126,10 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Library and people:** add folders to the library; Develop recognises faces across it and
   groups them into people you name. A People view shows each person's photos with their face
   outlined (as whole photos or face close-ups), lets you fix mistakes by dragging, offers possible
-  matches to confirm, and shows the least alike faces first to find wrong ones. **Regroup** moves
-  unnamed faces that clearly match someone you named. **Faces** (F) on the open photo outlines
+  matches to confirm, and shows the least alike faces first to find wrong ones. **To check** lists
+  the faces that may be someone else (a sister, a cousin) for you to take out or confirm, and
+  **Find more** finds unnamed faces that clearly match someone you named, for you to check before
+  they are added (with Undo). Search suggests names and keywords as you type. **Faces** (F) on the open photo outlines
   each face with its name; click one to name it or correct it. Finding faces can be paused. Names go
   into the photos' `.dvlp` files; face fingerprints stay on your computer.
 - **Shared library:** **Share this library…** lets several computers (PCs and Macs) use one
@@ -145,7 +147,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   NAS boxes on your network and the folders they share; add one by address
   (`\\computer\share` on Windows, `smb://computer/share` on macOS). Windows asks for a
   password when a computer needs one; on macOS, shares are mounted through Finder and
-  your Keychain. Big network folders open at once.
+  your Keychain. Big network folders open at once. A large library on a network drive works best
+  over a cable: over Wi-Fi it works, but reading it and finding faces are much slower.
 - **Non-destructive:** edits are saved in a small `.dvlp` sidecar file next to each photo;
   the original is never changed. Changes made by another program (an AI assistant, or a
   second copy of Develop) show at once in the open folder, and Undo goes back.

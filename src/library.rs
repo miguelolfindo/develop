@@ -84,6 +84,33 @@ struct Shared {
     /// Photos whose people's names in their `.dvlp` differ from what the faces say (to be
     /// written by the app, which owns the sidecars).
     names_due: Vec<(PathBuf, Vec<String>)>,
+    /// Counts changes to the entries' people and keywords (for the search suggestions).
+    revision: u64,
+}
+
+/// A name or keyword for the search suggestions, with how many photos have it.
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub text: String,
+    pub photos: usize,
+    pub person: bool,
+}
+
+/// A suggestion for what is being typed in the search box: picking it puts `text` in quotes in
+/// place of the last `replaces` words typed.
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    pub tag: Tag,
+    pub replaces: usize,
+}
+
+/// The names and keywords of the library, counted (in the background) for the revision of the
+/// entries they were counted from.
+#[derive(Default)]
+struct Tags {
+    revision: Option<u64>,
+    list: Arc<Vec<Tag>>,
+    job: Option<std::sync::mpsc::Receiver<(u64, Vec<Tag>)>>,
 }
 
 pub struct Library {
@@ -99,6 +126,7 @@ pub struct Library {
     changes: (std::sync::mpsc::Sender<crate::store::Change>, std::sync::mpsc::Receiver<crate::store::Change>),
     watched: Vec<PathBuf>,
     pub changed_elsewhere: Option<Instant>,
+    tags: Mutex<Tags>,
 }
 
 fn seconds(t: std::io::Result<SystemTime>) -> u64 {
@@ -146,32 +174,171 @@ pub fn index_paths() -> HashMap<String, PathBuf> {
     out
 }
 
+/// A photo found in a library folder, with what its folder's listing says about it and its
+/// sidecar: its content key (see people::key) and its stamp (see `stamp`).
+struct Listed {
+    path: PathBuf,
+    key: String,
+    stamp: (u64, u64, u64),
+}
+
 /// Every photo under `dir`; folders that could not be read go into `failed`.
-fn photos_under(dir: &Path, out: &mut Vec<PathBuf>, failed: &mut Vec<PathBuf>) {
+///
+/// Sizes and times come with the folder's listing (on Windows at no cost; asking each file
+/// separately meant three trips to a network drive per photo, 600,000 for a library of
+/// 200,000 photos, on every pass).
+fn photos_under(dir: &Path, out: &mut Vec<Listed>, failed: &mut Vec<PathBuf>) {
     let Ok(read) = std::fs::read_dir(dir) else {
         failed.push(dir.to_path_buf());
         return;
     };
+    let mut photos: Vec<(PathBuf, u64, u64)> = Vec::new();
+    let mut sidecars: HashMap<std::ffi::OsString, u64> = HashMap::new();
     for entry in read.flatten() {
         let path = entry.path();
         let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
         match entry.file_type() {
             Ok(t) if t.is_dir() && !hidden => photos_under(&path, out, failed),
-            Ok(t) if t.is_file() && crate::filmstrip::is_supported(&path) => out.push(path),
+            Ok(t) if t.is_file() => {
+                let meta = entry.metadata().ok();
+                let (size, time) = meta.map(|m| (m.len(), seconds(m.modified()))).unwrap_or((0, 0));
+                if crate::filmstrip::is_supported(&path) {
+                    photos.push((path, size, time));
+                } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case(crate::settings::SIDECAR_EXTENSION)) {
+                    if let Some(name) = path.file_name() {
+                        sidecars.insert(name.to_os_string(), time);
+                    }
+                }
+            }
             _ => {}
         }
     }
+    for (path, size, time) in photos {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let side = crate::settings::sidecar_path(&path).file_name().and_then(|n| sidecars.get(n)).copied().unwrap_or(0);
+        out.push(Listed { key: crate::people::key_of(&name, size, time), stamp: (size, time, side), path });
+    }
 }
 
-/// Whether every word of `query` is in the entry's file name, keywords or people (ignoring case).
-pub fn matches(query: &str, e: &Entry) -> bool {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    if words.is_empty() {
+/// One part of a search: a name or keyword picked from the suggestions (written in quotes),
+/// or a word typed.
+#[derive(Debug, PartialEq)]
+pub enum Term {
+    /// Must be one of the photo's people or keywords, whole (ignoring case).
+    Exact(String),
+    /// Must start a word of one of its people or keywords, or be part of its file name.
+    Word(String),
+}
+
+/// The parts of a search: "quoted names" and words.
+pub fn terms(query: &str) -> Vec<Term> {
+    let mut out = Vec::new();
+    for (i, part) in query.split('"').enumerate() {
+        if i % 2 == 1 {
+            let phrase = part.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            if !phrase.is_empty() {
+                out.push(Term::Exact(phrase));
+            }
+        } else {
+            out.extend(part.split_whitespace().map(|w| Term::Word(w.to_lowercase())));
+        }
+    }
+    out
+}
+
+/// Whether a photo with this file name and these people and keywords has every part of a
+/// search. A typed word matches from the start of a word ("tal" finds Talia, "talia" does not
+/// find Natalia or Italian); a picked name matches only that name.
+pub fn has_all(terms: &[Term], file_name: &str, tags: &[&String]) -> bool {
+    if terms.is_empty() {
         return false;
     }
-    let name = e.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let tags: Vec<String> = e.keywords.iter().chain(&e.people).map(|w| w.to_lowercase()).collect();
-    words.iter().all(|w| name.contains(w.as_str()) || tags.iter().any(|t| t.contains(w.as_str())))
+    let name = file_name.to_lowercase();
+    let tags: Vec<String> = tags.iter().map(|t| t.to_lowercase()).collect();
+    terms.iter().all(|t| match t {
+        Term::Exact(phrase) => tags.iter().any(|tag| tag.split_whitespace().collect::<Vec<_>>().join(" ") == *phrase),
+        Term::Word(w) => name.contains(w.as_str()) || tags.iter().any(|tag| tag.split(|c: char| c.is_whitespace() || c == '-').any(|part| part.starts_with(w.as_str()))),
+    })
+}
+
+/// Whether the entry has every part of `query` (see `has_all`).
+pub fn matches(query: &str, e: &Entry) -> bool {
+    let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tags: Vec<&String> = e.keywords.iter().chain(&e.people).collect();
+    has_all(&terms(query), &name, &tags)
+}
+
+/// What a library search found: the photos (those matching by words first, oldest first, then
+/// those whose content fits, best first), how many matched by words, the query and star filter
+/// it was for, and each photo's capture date where the index knows it.
+pub struct Found {
+    pub query: String,
+    pub min_stars: u8,
+    pub photos: Vec<PathBuf>,
+    pub by_words: usize,
+    pub dates: HashMap<PathBuf, String>,
+    /// Every word was part of a person's name: only photos with all of them were looked for.
+    pub people_only: bool,
+}
+
+/// The search itself. Each lock is held only as long as needed, so the window (which takes the
+/// index lock on most frames) is never held up by the content search.
+fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, query: &str, min_stars: u8) -> Found {
+    let mut found = Found { query: query.to_owned(), min_stars, photos: Vec::new(), by_words: 0, dates: HashMap::new(), people_only: false };
+    // Photos the star filter leaves out (only worked out when there is a filter).
+    let mut too_few_stars: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    {
+        let Ok(s) = crate::freeze::lock(shared, "the library index") else { return found };
+        let mut hits: Vec<&Entry> = s.entries.values().filter(|e| e.rating >= min_stars && matches(query, e)).collect();
+        hits.sort_by(|a, b| a.taken.cmp(&b.taken).then_with(|| a.path.cmp(&b.path)));
+        found.photos = hits.iter().map(|e| e.path.clone()).collect();
+        found.dates = hits.iter().filter(|e| !e.taken.is_empty()).map(|e| (e.path.clone(), e.taken.clone())).collect();
+        // A search for people ("Talia Kaye": every word part of someone's name) shows only the
+        // photos with all of them, without photos that merely look like the words.
+        let terms = terms(query);
+        found.people_only = !hits.is_empty()
+            && terms.iter().all(|t| {
+                hits.iter().any(|e| {
+                    e.people.iter().any(|p| {
+                        let p = p.to_lowercase();
+                        match t {
+                            Term::Exact(phrase) => p == *phrase,
+                            Term::Word(w) => p.split_whitespace().any(|part| part.starts_with(w.as_str())),
+                        }
+                    })
+                })
+            });
+        if min_stars > 0 {
+            too_few_stars = s.entries.values().filter(|e| e.rating < min_stars).map(|e| e.path.clone()).collect();
+        }
+    }
+    found.by_words = found.photos.len();
+    if crate::clip::available() && !found.people_only {
+        if let Ok(phrase) = crate::clip::text_embedding(&query.replace('"', " ")) {
+            let ranked = pictures.lock().map(|p| p.rank_where(&phrase, |photo| !too_few_stars.contains(photo))).unwrap_or_default();
+            // (A set, not a look through the list each time: a name can match 15,000 photos.)
+            let mut have: std::collections::HashSet<PathBuf> = found.photos.iter().cloned().collect();
+            for (p, _) in ranked {
+                if have.insert(p.clone()) {
+                    found.photos.push(p);
+                }
+            }
+        }
+    }
+    // Content matches: only photos in the library's index (with their dates).
+    if found.photos.len() > found.by_words {
+        if let Ok(s) = crate::freeze::lock(shared, "the library index") {
+            let by_content = found.photos.split_off(found.by_words);
+            for p in by_content {
+                let Some(e) = s.entries.get(&p) else { continue };
+                if !e.taken.is_empty() {
+                    found.dates.insert(p.clone(), e.taken.clone());
+                }
+                found.photos.push(p);
+            }
+        }
+    }
+    found
 }
 
 impl Library {
@@ -181,7 +348,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None }
+        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default() }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -218,7 +385,7 @@ impl Library {
         let pictures = crate::clip::Pictures::load();
         report(1.0, "done");
         crate::timing("start: content (search) read", t);
-        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default() }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -429,36 +596,44 @@ impl Library {
             // Folders that could not be read (a network drive asleep, a disk unplugged): their
             // photos are kept as they are, not forgotten.
             let mut unreachable = Vec::new();
+            let t = Instant::now();
             for folder in &folders {
                 photos_under(folder, &mut photos, &mut unreachable);
             }
+            crate::timing(&format!("library pass: {} photos listed", photos.len()), t);
             // Which photos are new (faces or content not read yet): counted first, for progress.
-            let keyed: Vec<(PathBuf, String)> = photos.into_iter().map(|p| {
-                let k = crate::people::key(&p);
-                (p, k)
-            }).collect();
-            let new = keyed
-                .iter()
-                .filter(|(p, k)| !people.lock().map(|mut x| x.known(p, k)).unwrap_or(true) || (use_clip && !pictures.lock().map(|mut x| x.known(p, k)).unwrap_or(true)))
-                .count();
+            // (Each lock taken once for all the photos, not once per photo: the window needs
+            // them too, and 200,000 turns at them kept it waiting.)
+            let t = Instant::now();
+            // Keys noted in a folder that could not be read this time are left as they are.
+            let readable = |folder: &Path| !unreachable.iter().any(|u| folder.starts_with(u));
+            let pairs: Vec<(&Path, &str)> = photos.iter().map(|l| (l.path.as_path(), l.key.as_str())).collect();
+            let (faces_known, moved) = people.lock().map(|mut x| x.known_all(pairs.iter().copied(), readable)).unwrap_or_else(|_| (vec![true; photos.len()], 0));
+            crate::timing(&format!("library pass: faces known (people lock held; {moved} photos found elsewhere than noted)"), t);
+            let t = Instant::now();
+            let listed: std::collections::HashSet<&Path> = photos.iter().map(|l| l.path.as_path()).collect();
+            let clip_known: Vec<bool> = if use_clip { pictures.lock().map(|mut x| { x.rekey(&pairs, readable); x }).map(|mut x| photos.iter().map(|l| x.known(&l.path, &l.key, |p| listed.contains(p))).collect()).unwrap_or_else(|_| vec![true; photos.len()]) } else { vec![true; photos.len()] };
+            drop(listed);
+            drop(pairs);
+            crate::timing("library pass: content known", t);
+            let new = faces_known.iter().zip(&clip_known).filter(|(f, c)| !**f || !**c).count();
             if let Ok(mut s) = shared.lock() {
-                s.found = keyed.len();
+                s.found = photos.len();
                 s.to_read = new;
                 s.read_started = Some(Instant::now());
             }
             let mut read = 0;
             let mut saved = Instant::now();
             let known: HashMap<PathBuf, Entry> = shared.lock().map(|s| s.entries.clone()).unwrap_or_default();
-            let mut fresh = HashMap::with_capacity(keyed.len());
+            let mut fresh = HashMap::with_capacity(photos.len());
             let mut keys = std::collections::HashSet::new();
             // In a shared library, a folder is read by one computer at a time (see store::claim).
             let places = crate::store::places();
             let mut claims: HashMap<PathBuf, (bool, Instant)> = HashMap::new();
-            for (n, (photo, k)) in keyed.into_iter().enumerate() {
+            for (n, ((listed, faces_known), clip_known)) in photos.into_iter().zip(faces_known).zip(clip_known).enumerate() {
+                let Listed { path: photo, key: k, stamp: st } = listed;
                 // Faces: found once per photo content (moving a photo keeps them).
                 keys.insert(k.clone());
-                let faces_known = people.lock().map(|mut p| p.known(&photo, &k)).unwrap_or(true);
-                let clip_known = !use_clip || pictures.lock().map(|mut p| p.known(&photo, &k)).unwrap_or(true);
                 let dir = photo.parent().map(Path::to_path_buf).unwrap_or_default();
                 let mine = if faces_known && clip_known {
                     true
@@ -499,10 +674,22 @@ impl Library {
                         }
                     }
                     if !clip_known {
-                        if let Some(Ok(e)) = pic.as_ref().map(crate::clip::image_embedding) {
-                            if let Ok(mut p) = pictures.lock() {
-                                p.insert(&photo, &k, e);
+                        match pic.as_ref().map(crate::clip::image_embedding) {
+                            Some(Ok(e)) => {
+                                if let Ok(mut p) = pictures.lock() {
+                                    p.insert(&photo, &k, e);
+                                }
                             }
+                            // No preview to read (a format Develop can't open): noted, so it
+                            // isn't read again on every pass (246 such photos in one library
+                            // kept "Finding faces" going for good).
+                            None => {
+                                if let Ok(mut p) = pictures.lock() {
+                                    p.insert_unreadable(&photo, &k);
+                                }
+                            }
+                            // CLIP itself failed: tried again next time.
+                            Some(Err(_)) => {}
                         }
                     }
                     read += 1;
@@ -512,18 +699,27 @@ impl Library {
                     ctx.request_repaint();
                     // Keep what is done, so quitting part-way loses little.
                     if saved.elapsed() >= SAVE_EVERY {
+                        let t = Instant::now();
                         if let Ok(mut p) = people.lock() {
                             p.save();
                         }
+                        crate::timing("library pass: faces saved (people lock held)", t);
                         if let Ok(mut p) = pictures.lock() {
                             p.save();
                         }
                         saved = Instant::now();
                     }
                 }
-                let st = stamp(&photo);
                 let entry = match known.get(&photo) {
                     Some(e) if e.stamp == st => e.clone(),
+                    // Only its .dvlp changed (a name or keyword written): the photo itself is the
+                    // same, so its capture date stands (reading it means opening the photo, over
+                    // the network for most libraries; a name given to 20,000 photos made the next
+                    // pass take most of an hour).
+                    Some(e) if (e.stamp.0, e.stamp.1) == (st.0, st.1) && !e.taken.is_empty() => {
+                        let (rating, keywords, people) = crate::settings::read_tags(&photo);
+                        Entry { taken: e.taken.clone(), path: photo.clone(), stamp: st, rating, keywords, people }
+                    }
                     _ => {
                         let (rating, keywords, people) = crate::settings::read_tags(&photo);
                         Entry { taken: crate::filmstrip::capture_date(&photo), path: photo.clone(), stamp: st, rating, keywords, people }
@@ -563,11 +759,17 @@ impl Library {
             // Names worked out for every photo in one pass over the faces (photo by photo it
             // would hold the people store for minutes in a big library, freezing the window).
             let all: Vec<PathBuf> = fresh.keys().cloned().collect();
+            let t = Instant::now();
             let names = people.lock().map(|mut p| {
                 p.prune(&keys, &unreachable);
+                crate::timing("library pass end: faces pruned", t);
                 p.save();
-                p.names_for(&all)
+                crate::timing("library pass end: faces saved", t);
+                p.named_faces()
             });
+            crate::timing("library pass end: named faces copied (people lock held)", t);
+            let names = names.map(|named| crate::people::People::names_from(named, &all));
+            crate::timing("library pass end: names worked out", t);
             for (photo, names) in names.unwrap_or_default() {
                 if let Some(e) = fresh.get(&photo) {
                     let mut have = e.people.clone();
@@ -580,6 +782,7 @@ impl Library {
             }
             if let Ok(mut s) = shared.lock() {
                 s.entries = fresh;
+                s.revision += 1;
                 s.indexing = false;
                 s.names_due = due;
             }
@@ -655,6 +858,7 @@ impl Library {
             entry.keywords = keywords.to_vec();
             entry.people = people.to_vec();
             entry.stamp = (0, 0, 0); // read it again on the next pass
+            s.revision += 1;
         }
     }
 
@@ -664,8 +868,37 @@ impl Library {
             if let Some(entry) = s.entries.get_mut(photo) {
                 entry.people = people.to_vec();
                 entry.stamp = (0, 0, 0); // read it again on the next pass
+                s.revision += 1;
             }
         }
+    }
+
+    /// Suggestions for what is being typed in the search box (`query`, whose last words are
+    /// still being typed): names and keywords with a word starting with them, people first,
+    /// then the most used. The names and keywords are counted in the background when the
+    /// library changed; until then the last count is used.
+    pub fn suggest(&self, query: &str, ctx: &egui::Context) -> Vec<Suggestion> {
+        let list = {
+            let Ok(mut tags) = self.tags.lock() else { return Vec::new() };
+            if let Some(Ok((revision, list))) = tags.job.as_ref().map(|j| j.try_recv()) {
+                tags.revision = Some(revision);
+                tags.list = Arc::new(list);
+                tags.job = None;
+            }
+            let now = self.shared.lock().map(|s| s.revision).unwrap_or(0);
+            if tags.job.is_none() && tags.revision != Some(now) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (shared, ctx) = (self.shared.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let counted = count_tags(&shared);
+                    let _ = tx.send(counted);
+                    ctx.request_repaint();
+                });
+                tags.job = Some(rx);
+            }
+            tags.list.clone()
+        };
+        suggestions(&list, query)
     }
 
     /// People's names the app should write into photos' `.dvlp` files (taken once).
@@ -686,29 +919,20 @@ impl Library {
     /// (oldest first), then those whose content fits the description best (by CLIP, best
     /// first). Returns the photos and how many matched by words.
     pub fn search(&self, query: &str, min_stars: u8) -> (Vec<PathBuf>, usize) {
-        let Ok(s) = crate::freeze::lock(&self.shared, "the library index") else { return (Vec::new(), 0) };
-        let mut hits: Vec<&Entry> = s.entries.values().filter(|e| e.rating >= min_stars && matches(query, e)).collect();
-        hits.sort_by(|a, b| a.taken.cmp(&b.taken).then_with(|| a.path.cmp(&b.path)));
-        let mut out: Vec<PathBuf> = hits.into_iter().map(|e| e.path.clone()).collect();
-        let by_words = out.len();
-        if crate::clip::available() {
-            if let Ok(phrase) = crate::clip::text_embedding(query) {
-                let pictures: Vec<(PathBuf, Vec<f32>)> = self
-                    .pictures
-                    .lock()
-                    .map(|p| p.all())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|(p, _)| s.entries.get(p).is_some_and(|e| e.rating >= min_stars))
-                    .collect();
-                for (p, _) in crate::clip::rank(&phrase, &pictures) {
-                    if !out.contains(&p) {
-                        out.push(p);
-                    }
-                }
-            }
-        }
-        (out, by_words)
+        let found = search_in(&self.shared, &self.pictures, query, min_stars);
+        (found.photos, found.by_words)
+    }
+
+    /// `search`, on another thread: the window carries on while it runs (on a big library it
+    /// takes seconds). The result comes on the receiver.
+    pub fn search_later(&self, query: String, min_stars: u8, ctx: &egui::Context) -> std::sync::mpsc::Receiver<Found> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (shared, pictures, ctx) = (self.shared.clone(), self.pictures.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(search_in(&shared, &pictures, &query, min_stars));
+            ctx.request_repaint();
+        });
+        rx
     }
 
     /// Suggested keywords for a photo (from the cached CLIP numbers, or worked out now), without
@@ -740,6 +964,81 @@ impl Library {
     }
 }
 
+/// Every name and keyword in the index, with its number of photos (most first).
+fn count_tags(shared: &Mutex<Shared>) -> (u64, Vec<Tag>) {
+    let mut counts: HashMap<String, Tag> = HashMap::new();
+    let revision = {
+        let Ok(s) = shared.lock() else { return (0, Vec::new()) };
+        for e in s.entries.values() {
+            for (list, person) in [(&e.people, true), (&e.keywords, false)] {
+                for t in list {
+                    let tag = counts.entry(t.to_lowercase()).or_insert_with(|| Tag { text: t.clone(), photos: 0, person });
+                    tag.photos += 1;
+                    tag.person |= person;
+                }
+            }
+        }
+        s.revision
+    };
+    let mut list: Vec<Tag> = counts.into_values().collect();
+    list.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.text.cmp(&b.text)));
+    (revision, list)
+}
+
+/// How many suggestions show at once.
+const SUGGESTIONS: usize = 8;
+
+/// The names and keywords fitting the end of `query` (see `Library::suggest`). The last three
+/// words typed are tried first, then two, then one, so "talia ol" suggests Talia Olfindo.
+/// Names already picked (in quotes) are not suggested again.
+pub fn suggestions(tags: &[Tag], query: &str) -> Vec<Suggestion> {
+    if query.ends_with(char::is_whitespace) {
+        return Vec::new();
+    }
+    // What is being typed: after the last quote (inside an open one, everything typed in it).
+    let quotes = query.matches('"').count();
+    let tail = query.rsplit('"').next().unwrap_or("");
+    let words: Vec<String> = tail.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let picked: Vec<String> = query.split('"').skip(1).step_by(2).take(quotes / 2).map(str::to_lowercase).collect();
+    let most = if quotes % 2 == 1 { words.len() } else { words.len().min(3) };
+    for k in (1..=most).rev() {
+        let phrase = words[words.len() - k..].join(" ");
+        let fits = |t: &&Tag| {
+            let low = t.text.to_lowercase();
+            (low.starts_with(&phrase) || low.contains(&format!(" {phrase}")) || low.contains(&format!("-{phrase}"))) && !picked.contains(&low)
+        };
+        let mut found: Vec<&Tag> = tags.iter().filter(fits).collect();
+        if found.is_empty() {
+            continue;
+        }
+        // People first; each list is already most used first.
+        found.sort_by_key(|t| !t.person);
+        return found.into_iter().take(SUGGESTIONS).map(|t| Suggestion { tag: t.clone(), replaces: if quotes % 2 == 1 { usize::MAX } else { k } }).collect();
+    }
+    Vec::new()
+}
+
+/// `query` with the words a suggestion replaces taken off and its name put in, in quotes.
+pub fn pick(query: &str, s: &Suggestion) -> String {
+    let mut out = query.to_owned();
+    if s.replaces == usize::MAX {
+        // Typed inside an open quote: everything from it.
+        out.truncate(out.rfind('"').unwrap_or(0));
+    } else {
+        for _ in 0..s.replaces {
+            let trimmed = out.trim_end().len();
+            out.truncate(trimmed);
+            let cut = out.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+            out.truncate(cut);
+        }
+    }
+    let lead = if out.is_empty() || out.ends_with(char::is_whitespace) { "" } else { " " };
+    format!("{out}{lead}\"{}\" ", s.tag.text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,9 +1052,48 @@ mod tests {
         let e = entry(r"O:\Photos\2026\DSC05166.JPG", &["dinner", "Restaurant"], &["Talia"]);
         assert!(matches("dinner", &e));
         assert!(matches("DINNER talia", &e), "case and people");
-        assert!(matches("rest", &e), "part of a word");
+        assert!(matches("rest", &e), "start of a word");
+        assert!(!matches("aurant", &e), "not the middle of a word");
         assert!(matches("dsc0516", &e), "file name");
         assert!(!matches("dinner beach", &e));
         assert!(!matches("", &e));
+    }
+
+    #[test]
+    fn picked_names_match_whole() {
+        let both = entry(r"O:.JPG", &["Italian food"], &["Talia Reyes", "Erin Olfindo"]);
+        let talia = entry(r"O:.JPG", &[], &["Talia Olfindo"]);
+        // Typed words can come from different people.
+        assert!(matches("talia olfindo", &both));
+        // A picked name is that person only.
+        assert!(!matches("\"Talia Olfindo\"", &both));
+        assert!(matches("\"talia olfindo\"", &talia));
+        assert!(matches("\"Talia Olfindo\" \"Erin Olfindo\"", &entry(r"O:\c.JPG", &[], &["Talia Olfindo", "Erin Olfindo"])));
+        // "talia" no longer finds "Italian".
+        assert!(!matches("talia", &entry(r"O:\d.JPG", &["Italian food"], &[])));
+        assert_eq!(terms("\"Talia  Olfindo\" beach"), vec![Term::Exact("talia olfindo".into()), Term::Word("beach".into())]);
+    }
+
+    #[test]
+    fn suggestions_for_what_is_typed() {
+        let tags = vec![
+            Tag { text: "Talia Olfindo".into(), photos: 15000, person: true },
+            Tag { text: "Erin Olfindo".into(), photos: 14000, person: true },
+            Tag { text: "Talia Reyes".into(), photos: 20, person: true },
+            Tag { text: "Italian".into(), photos: 5000, person: false },
+            Tag { text: "olive".into(), photos: 9000, person: false },
+        ];
+        let names = |q: &str| suggestions(&tags, q).into_iter().map(|s| s.tag.text).collect::<Vec<_>>();
+        assert_eq!(names("tal"), ["Talia Olfindo", "Talia Reyes"], "word starts only, not Italian");
+        assert_eq!(names("ol"), ["Talia Olfindo", "Erin Olfindo", "olive"], "people first");
+        assert_eq!(names("talia ol"), ["Talia Olfindo"], "the last words together");
+        assert!(names("tal ").is_empty(), "nothing being typed");
+        assert_eq!(names("\"Talia Olfindo\" erin"), ["Erin Olfindo"]);
+        let s = &suggestions(&tags, "beach talia ol")[0];
+        assert_eq!(pick("beach talia ol", s), "beach \"Talia Olfindo\" ");
+        let s = &suggestions(&tags, "\"Talia Olfindo\" er")[0];
+        assert_eq!(pick("\"Talia Olfindo\" er", s), "\"Talia Olfindo\" \"Erin Olfindo\" ");
+        let s = &suggestions(&tags, "\"tal")[0];
+        assert_eq!(pick("\"tal", s), "\"Talia Olfindo\" ");
     }
 }

@@ -1,10 +1,18 @@
 //! Pictures for the People view: photo thumbnails and face close-ups, read from the photos'
 //! previews on a few background threads, only when they come into view.
+//!
+//! On a big library on a network drive this is most of the waiting in the People view, so:
+//! - what is on screen now is made first: the asks of the newest frame are taken first, top
+//!   card first (the order they were drawn in), and asks for cards scrolled past (not drawn for
+//!   a moment) are dropped before they are made;
+//! - each picture made is kept on this computer (`thumbs/people` in the settings folder), so a
+//!   photo is read over the network once, not every time it is shown.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -20,15 +28,26 @@ struct Want {
 }
 
 enum State {
-    Pending,
-    Ready(egui::TextureHandle),
+    /// Asked for, and when it was last drawn (still wanted).
+    Pending(Instant),
+    /// Made, on the graphics card, and when it was last drawn.
+    Ready(egui::TextureHandle, Instant),
     Failed,
+}
+
+/// Asks waiting for a worker, with the frame each was asked in, in the order asked.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<(u64, Want)>,
+    closed: bool,
 }
 
 pub struct Pictures {
     map: HashMap<Want, State>,
-    jobs: Sender<Want>,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
     done: Receiver<(Want, Option<egui::ColorImage>)>,
+    /// Counts frames (`poll` is called once a frame), to tell the asks of each apart.
+    frame: u64,
 }
 
 /// Longest side of a thumbnail, and of a face close-up, in pixels.
@@ -36,48 +55,132 @@ const THUMB: u32 = 480;
 const CLOSE_UP: u32 = 640;
 /// A face close-up on a photo card.
 const CARD_FACE: u32 = 320;
+/// An ask not drawn for this long (its card was scrolled away) is dropped if not started.
+const STALE: Duration = Duration::from_millis(400);
+/// How many made pictures are kept on the graphics card at most (a thumbnail is about 1 MB
+/// there, so about 1 GB: room left for other programs using the card).
+const KEEP_ON_CARD: usize = 1000;
+/// Threads making pictures: the work is mostly waiting on the disk or network, so a few more
+/// than one keep it busy without taking the processor from the window.
+const WORKERS: usize = 4;
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+        }
+        wake.notify_all();
+    }
+}
 
 impl Pictures {
     pub fn new(ctx: &egui::Context) -> Self {
-        let (jobs, job_rx) = mpsc::channel::<Want>();
         let (done_tx, done) = mpsc::channel();
-        let job_rx = Arc::new(Mutex::new(job_rx));
-        for _ in 0..3 {
-            let (job_rx, done_tx, ctx) = (job_rx.clone(), done_tx.clone(), ctx.clone());
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+        for _ in 0..WORKERS {
+            let (queue, done_tx, ctx) = (queue.clone(), done_tx.clone(), ctx.clone());
             std::thread::spawn(move || loop {
-                let job = match job_rx.lock() {
-                    Ok(rx) => rx.recv(),
-                    Err(_) => return,
+                let want = {
+                    let (lock, wake) = &*queue;
+                    let Ok(mut q) = lock.lock() else { return };
+                    loop {
+                        if q.closed {
+                            return;
+                        }
+                        if let Some(w) = next(&mut q.waiting) {
+                            break w;
+                        }
+                        q = match wake.wait(q) {
+                            Ok(q) => q,
+                            Err(_) => return,
+                        };
+                    }
                 };
-                let Ok(want) = job else { return };
-                let image = make(&want);
+                let image = std::panic::catch_unwind(|| make(&want)).ok().flatten();
                 if done_tx.send((want, image)).is_err() {
                     return;
                 }
                 ctx.request_repaint();
             });
         }
-        Self { map: HashMap::new(), jobs, done }
+        Self { map: HashMap::new(), queue, done, frame: 0 }
     }
 
-    /// Take in pictures finished since the last frame.
+    /// Take in pictures finished since the last frame, and drop asks for cards no longer drawn.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
         while let Ok((want, image)) = self.done.try_recv() {
             let state = match image {
-                Some(image) => State::Ready(ctx.load_texture(format!("people-{}-{:?}-{}", want.path.display(), want.face, want.side), image, egui::TextureOptions::LINEAR)),
+                Some(image) => State::Ready(ctx.load_texture(format!("people-{}-{:?}-{}", want.path.display(), want.face, want.side), image, egui::TextureOptions::LINEAR), Instant::now()),
                 None => State::Failed,
             };
             self.map.insert(want, state);
         }
+        let now = Instant::now();
+        // Pictures stay on the graphics card while Develop is open (scrolling back is
+        // instant), up to a limit: past it, those not drawn for longest are let go (they come
+        // back quickly from the copy on this computer).
+        let ready = self.map.values().filter(|s| matches!(s, State::Ready(..))).count();
+        if ready > KEEP_ON_CARD {
+            let mut drawn: Vec<(Instant, Want)> = self.map.iter().filter_map(|(w, s)| match s {
+                State::Ready(_, t) => Some((*t, w.clone())),
+                _ => None,
+            }).collect();
+            drawn.sort_by_key(|(t, _)| *t);
+            for (_, w) in drawn.into_iter().take(ready - KEEP_ON_CARD * 3 / 4) {
+                self.map.remove(&w);
+            }
+        }
+        let stale: Vec<Want> = self.map.iter().filter(|(_, s)| matches!(s, State::Pending(t) if now.duration_since(*t) > STALE)).map(|(w, _)| w.clone()).collect();
+        if stale.is_empty() {
+            return;
+        }
+        let Ok(mut q) = self.queue.0.lock() else { return };
+        let stale: std::collections::HashSet<Want> = stale.into_iter().collect();
+        let mut dropped = Vec::new();
+        q.waiting.retain(|(_, w)| {
+            let keep = !stale.contains(w);
+            if !keep {
+                dropped.push(w.clone());
+            }
+            keep
+        });
+        drop(q);
+        // Not started: forgotten, so it is asked for again if its card comes back (a card still
+        // on screen asks again when next drawn: make sure that frame comes).
+        for w in &dropped {
+            self.map.remove(w);
+        }
+        if !dropped.is_empty() {
+            ctx.request_repaint();
+        }
+        // Being made already: let it finish.
+        for w in stale {
+            if let Some(State::Pending(t)) = self.map.get_mut(&w) {
+                *t = now;
+            }
+        }
     }
 
     fn get(&mut self, want: Want) -> Option<egui::TextureHandle> {
-        match self.map.get(&want) {
-            Some(State::Ready(t)) => Some(t.clone()),
-            Some(_) => None,
+        match self.map.get_mut(&want) {
+            Some(State::Ready(t, seen)) => {
+                *seen = Instant::now();
+                Some(t.clone())
+            }
+            Some(State::Pending(seen)) => {
+                *seen = Instant::now();
+                None
+            }
+            Some(State::Failed) => None,
             None => {
-                let state = if self.jobs.send(want.clone()).is_ok() { State::Pending } else { State::Failed };
-                self.map.insert(want, state);
+                let (lock, wake) = &*self.queue;
+                if let Ok(mut q) = lock.lock() {
+                    q.waiting.push((self.frame, want.clone()));
+                    wake.notify_one();
+                }
+                self.map.insert(want, State::Pending(Instant::now()));
                 None
             }
         }
@@ -86,6 +189,14 @@ impl Pictures {
     /// A photo's thumbnail (asked for if not made yet).
     pub fn thumb(&mut self, path: &Path) -> Option<egui::TextureHandle> {
         self.get(Want { path: path.to_path_buf(), face: None, side: 0 })
+    }
+
+    /// Whether a photo's thumbnail is still being made (asked for if not made yet): for showing
+    /// that it is coming rather than an empty card.
+    pub fn thumb_pending(&mut self, path: &Path) -> bool {
+        let want = Want { path: path.to_path_buf(), face: None, side: 0 };
+        let _ = self.get(want.clone());
+        matches!(self.map.get(&want), Some(State::Pending(_)))
     }
 
     /// A close-up of the face in `area` (asked for if not made yet).
@@ -104,7 +215,32 @@ impl Pictures {
     }
 }
 
+/// Where a made picture is kept on this computer: named after the photo (its path, size and
+/// time, so an edited or replaced photo gets a new one) and what was made from it.
+fn cache_file(want: &Want) -> Option<PathBuf> {
+    let meta = std::fs::metadata(&want.path).ok()?;
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let key = format!("{}|{}|{modified}|{:?}|{}", want.path.display(), meta.len(), want.face, want.side);
+    for byte in key.bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    crate::settings::settings_dir().map(|d| d.join("thumbs").join("people").join(format!("{:02x}", hash >> 56)).join(format!("{hash:016x}.jpg")))
+}
+
+/// The ask to make next: of the newest frame's asks (what was scrolled to last is on screen
+/// now), the first drawn, so the screen fills from the top.
+pub fn next<T>(waiting: &mut Vec<(u64, T)>) -> Option<T> {
+    let newest = waiting.last()?.0;
+    let first = waiting.iter().rposition(|(f, _)| *f != newest).map_or(0, |i| i + 1);
+    Some(waiting.remove(first).1)
+}
+
 fn make(want: &Want) -> Option<egui::ColorImage> {
+    let cache = cache_file(want);
+    if let Some(image) = cache.as_deref().and_then(|c| image::open(c).ok()).map(|i| i.to_rgb8()) {
+        return Some(egui::ColorImage::from_rgb([image.width() as usize, image.height() as usize], image.as_raw()));
+    }
     let picture = match want.face {
         None => crate::filmstrip::preview(&want.path, THUMB)?,
         Some(face) => {
@@ -128,5 +264,30 @@ fn make(want: &Want) -> Option<egui::ColorImage> {
             image::imageops::resize(&crop, out, out, image::imageops::FilterType::CatmullRom)
         }
     };
+    if let Some(cache) = cache {
+        if let Some(dir) = cache.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written beside, then put in place: a half-written file is never read back.
+        let temp = cache.with_extension("tmp");
+        let saved = std::fs::File::create(&temp).ok().is_some_and(|f| {
+            let mut out = std::io::BufWriter::new(f);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&picture).is_ok()
+        });
+        if !saved || std::fs::rename(&temp, &cache).is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
     Some(egui::ColorImage::from_rgb([picture.width() as usize, picture.height() as usize], picture.as_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_screen_fills_from_the_top() {
+        // Frame 1 drew cards a, b (then they were scrolled past); frame 2 drew c, d, e.
+        let mut waiting = vec![(1, "a"), (1, "b"), (2, "c"), (2, "d"), (2, "e")];
+        let order: Vec<&str> = std::iter::from_fn(|| super::next(&mut waiting)).collect();
+        assert_eq!(order, ["c", "d", "e", "a", "b"]);
+    }
 }

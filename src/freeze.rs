@@ -75,6 +75,26 @@ pub fn frame_begin() {
 /// The frame is done: if it was noted as a freeze, note that the window responds again.
 pub fn frame_end() {
     let mut text = None;
+    // DEVELOP_FRAME_TIMES=<ms>: print each frame slower than that, with its slowest steps (for
+    // measuring what the window spends its time on).
+    static SHOW: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    if let Some(limit) = *SHOW.get_or_init(|| std::env::var("DEVELOP_FRAME_TIMES").ok().and_then(|v| v.parse().ok())) {
+        with_main(|s| {
+            let Some(began) = s.frame else { return };
+            let total = began.elapsed().as_secs_f32() * 1000.0;
+            if total < limit {
+                return;
+            }
+            let end = Instant::now();
+            let mut steps: Vec<(f32, &str)> = s.trail.iter().enumerate().map(|(i, (t, what))| {
+                let next = s.trail.get(i + 1).map_or(end, |n| n.0);
+                (next.duration_since(*t).as_secs_f32() * 1000.0, what.as_str())
+            }).collect();
+            steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let top: Vec<String> = steps.iter().take(4).map(|(ms, w)| format!("{w} {ms:.1}")).collect();
+            eprintln!("frame {total:.1} ms: {}", top.join(", "));
+        });
+    }
     with_main(|s| {
         if let (Some(began), true) = (s.frame, s.noted > 0) {
             let last = s.trail.last().map_or("", |t| t.1.as_str()).to_owned();

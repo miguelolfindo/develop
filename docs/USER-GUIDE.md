@@ -196,8 +196,16 @@ names of the people in it, or its file name.
   night". The header says how many matched each way, for example *Library: "dinner" (4 by keyword,
   20 by content)*.
 - **×** clears the search.
+- **Suggestions:** as you type, the names of people and the keywords in your library that fit
+  come up under the box (or above it, when the box is low on the screen), people first, each with
+  how many photos have it. Use the arrow keys and **Enter** (or **Tab**), or click one, to pick it;
+  **Esc** closes the list. A picked name goes into the box in quotes, for example
+  `"Talia Cruz"`, and finds only that exact name: typed as plain words, *talia cruz* also
+  finds every other Talia and every other Cruz.
 
-Searching by content works in English, on library photos Develop has already read.
+The search runs in the background: on a big library it can take a few seconds, and the window
+carries on meanwhile. Searching by content works in English, on library photos Develop has
+already read.
 
 ### EXIF
 
@@ -246,7 +254,14 @@ top bar shows "Finding faces 37 of 410" whatever tab is open. It checks the libr
 starts and every ten minutes, and only new or changed photos are read again. A photo moved to
 another folder keeps its faces and names. A folder Develop cannot reach (a network drive that is
 asleep, a disk that is unplugged) keeps its photos in the library; photos that are gone are kept
-for 30 days in case they come back.
+for 30 days in case they come back. A photo Develop can't make a picture of (some very old raw
+files, large layered TIFFs from an editor) is looked at once and then left alone, rather than
+tried again on every check.
+
+**A library on a network drive** (a NAS or another computer's shared folder) works, but every
+photo is read over the network. Over a wired connection that is fine; **over Wi-Fi a large
+library is not recommended**: it works, but reading it, finding faces and opening photos are
+much slower. Use a cable when you can, at least for the first reading of a big library.
 
 **Pause** (next to the progress, and in the top bar) stops finding faces for now: what is done is
 kept, and it stays paused, also after closing Develop, until you click **Resume**. On a big
@@ -307,9 +322,8 @@ Faces found in library photos are grouped into people. Under **PEOPLE** in Faces
 - **Find a person** filters by name. A long list shows its first three rows until **Show all**.
 - Click a face to open it in the People view. Right-click it to **Show their photos in the
   filmstrip**.
-- **Regroup** checks the faces not named yet against the people you have named, and moves the
-  clear matches to them. Borderline faces stay for you to confirm under Possible matches. A note
-  says how many moved, and names anyone skipped because their own photos are too mixed to go by.
+- **Undo** (above the faces, after using [Find more](#the-people-view)) puts the faces last added
+  back where they were.
 
 #### The People view
 
@@ -324,15 +338,32 @@ Clicking a face fills the main window with that person:
   photo's corner for a close-up of the face in it, useful when a face is small.
 - **Cards: Photo / Face:** show each card as the whole photo, or as the face up close (easier to
   tell who it is).
-- **Show:** **All** the photos, **Least alike first**, or **Least like** the person (only the faces
-  well below the rest in likeness). The last two bring wrong faces to the top: other people,
-  things that aren't faces, tiny faces, or the person as a small child. Nothing is taken out
-  unless you take it out.
+- **Show:** **All** the photos, **Least alike first**, **Least like** the person (only the faces
+  well below the rest in likeness), or **To check** (named people only; see below). The last
+  three bring wrong faces to the top: other people, things that aren't faces, tiny faces, or the
+  person as a small child. Nothing is taken out unless you take it out.
+- **To check (N):** Develop compares each of the person's faces with their photos from other
+  days and with everyone else you have named, and lists the doubtful ones, most doubtful first:
+  faces that look about as much like someone else (a brother or sister, a cousin), or not much
+  like this person at all. Each card says who else it looks like ("Erin Cruz?"), or "unlike".
+  Take the wrong ones out, then click **✓ The rest are Talia** to say the faces left are right
+  (with some picked, **✓ These N are Talia** confirms just those). Confirmed faces don't come up
+  to check again. The check runs in the background when the page opens ("Checking faces…").
 - **×** in a photo's corner (on hover) takes it out of the set. Develop remembers that the face is
-  not this person: Regroup and Possible matches never put it back.
+  not this person: Find more and Possible matches never put it back.
 - **Picking several:** click a photo to pick it, **Ctrl-click** (Cmd-click) to add or remove one,
-  **Shift-click** to pick a run. With several picked, **Take N out of this set** (or the Delete key)
-  removes them. While photos are picked, the Keywords section works on them.
+  **Shift-click** to pick a run, **Select all** (or **Ctrl+A**) to pick every photo shown. With
+  several picked, **Take N out of this set** (or the Delete key) removes them. While photos are
+  picked, the Keywords section works on them (with many picked, it first reads their keywords in
+  the background: "Reading the keywords of N folders…").
+- **Find more of Talia** (named people only) looks through the faces not named yet for clear
+  matches to this person, in the background (on a library of 190,000 photos, about 15 seconds).
+  Pick some photos first, and it reads **Find more like the N picked**: it looks for faces like
+  those only, handy for one age of a child. What it finds is shown, least sure first, each with
+  how alike it is; nothing is added yet. Click **×** on a face that isn't them, or pick several
+  and click **Not Talia: drop N** (or Delete): dropped faces are remembered as not them and
+  aren't found for them again. **Add N to Talia** adds the rest; **Cancel** adds nothing.
+  **Undo** under People takes back the last faces added.
 - **Moving photos to someone else:** drag a photo (or the picked photos) onto the right face under
   People. A small copy follows the pointer and says where it will go ("Move to Talia"); the face
   under the pointer is ringed in teal.
@@ -340,8 +371,11 @@ Clicking a face fills the main window with that person:
   sure enough to join them, most alike first, outlined in teal. Click the **tick** on the right
   ones, or pick several and drag them up above the line (or use **Add N possible matches**).
   Some may be people who only look alike: you decide.
-- Double-click a photo to open it; the filmstrip then shows this person's photos.
+- Double-click a photo to open it; the filmstrip then shows this person's photos, and
+  **← Back to Talia's photos** in the bar at the top takes you back to their page, where you were.
 - **Back to the photo** (or Esc) returns to the photo.
+- Close-ups come from the picture stored inside each photo. Very old raw files (Canon CRW and
+  CR2 from the 2000s) only hold a tiny one, so their faces look blurry.
 
 People's names are written into their photos' `.dvlp` files (like keywords), so a search finds
 them and they travel with the photos. The face fingerprints that recognise people stay in
@@ -943,10 +977,12 @@ Other `--name value` options set sliders for testing.
 - **No suggested keywords, or search finds nothing by description.** The image understanding
   model files were not found; reinstall Develop.
 - **The same person is split into two groups.** Give both the same name, or drag the photos onto
-  the right face; check **Possible matches** too. Once a few people are named, **Regroup** moves
-  the clear matches for you.
-- **Wrong faces in someone's set.** On their page, choose **Show: Least alike first** and take out
-  the ones that aren't them.
+  the right face; check **Possible matches** too. Once someone is named, **Find more** on their
+  page finds the clear matches for you to check and add.
+- **Wrong faces in someone's set.** On their page, choose **Show: To check** (or **Least alike
+  first**) and take out the ones that aren't them.
+- **Finding faces or search is slow on a network drive.** Every photo is read over the network;
+  over Wi-Fi a large library is much slower than over a cable. Connect with a cable if you can.
 - **Finding faces makes the computer busy.** Click **Pause**; it stays paused until you resume it.
 - **A move stopped part-way.** Run **Move to…** again with the same destination: it checks what
   is already there and carries on. Nothing was removed that wasn't safely copied.

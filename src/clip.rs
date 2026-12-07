@@ -478,16 +478,38 @@ impl Pictures {
         out
     }
 
-    /// Whether `photo`'s content has its numbers already (and note where it is now).
-    pub fn known(&mut self, photo: &std::path::Path, k: &str) -> bool {
+    /// Match the keys noted before to the photos of this library pass (see people::rekey): a
+    /// photo now under another key keeps its numbers; numbers that can't be told apart between
+    /// photos of one name and size are dropped, and those photos read again.
+    pub fn rekey(&mut self, listed: &[(&std::path::Path, &str)], readable: impl Fn(&std::path::Path) -> bool) {
+        let plan = crate::people::rekey(listed, self.map.iter().map(|(k, (p, _, _))| (k.as_str(), p.as_path())), readable);
+        for (old, new) in plan.renamed {
+            if let Some(entry) = self.map.remove(&old) {
+                self.map.insert(new, entry);
+                self.changed = true;
+            }
+        }
+        for (old, _) in plan.unclear {
+            self.changed |= self.map.remove(&old).is_some();
+        }
+    }
+
+    /// Whether `photo`'s content has its numbers already (and note where it is now). `listed`
+    /// says whether a path is in this library pass: a copy of a photo in another folder has the
+    /// same key, and while the place noted is still there the photo did not move (rather than
+    /// going back and forth between the copies every pass).
+    pub fn known(&mut self, photo: &std::path::Path, k: &str, listed: impl Fn(&std::path::Path) -> bool) -> bool {
         match self.map.get_mut(k) {
             Some((p, day, _)) => {
                 let today = crate::store::today();
+                let moved = p != photo && !listed(p);
                 // The day is refreshed weekly, so a library pass does not rewrite every file daily.
-                if p != photo || *day + 7 <= today {
-                    *p = photo.to_path_buf();
+                if moved || *day + 7 <= today {
                     *day = today;
                     self.changed = true;
+                }
+                if moved {
+                    *p = photo.to_path_buf();
                 }
                 true
             }
@@ -500,8 +522,14 @@ impl Pictures {
         self.changed = true;
     }
 
+    /// A photo whose content can't be read (no preview Develop can open): noted with no numbers,
+    /// so library passes don't try it again every time (it is tried again if the file changes).
+    pub fn insert_unreadable(&mut self, photo: &std::path::Path, k: &str) {
+        self.insert(photo, k, Vec::new());
+    }
+
     pub fn get(&self, k: &str) -> Option<&Vec<f32>> {
-        self.map.get(k).map(|(_, _, e)| e)
+        self.map.get(k).map(|(_, _, e)| e).filter(|e| !e.is_empty())
     }
 
     /// Forget photos no longer in the library: only once missing for a while, and never those in
@@ -523,9 +551,19 @@ impl Pictures {
         }
     }
 
+    /// The photos (for which `keep` says yes) that fit a phrase's numbers best, best first, as
+    /// `rank` does, without copying every photo's numbers first (190,000 photos' numbers are
+    /// hundreds of megabytes).
+    pub fn rank_where(&self, phrase: &[f32], keep: impl Fn(&std::path::Path) -> bool) -> Vec<(std::path::PathBuf, f32)> {
+        let mut hits: Vec<(&std::path::Path, f32)> = self.map.values().filter(|(p, _, e)| !e.is_empty() && keep(p)).map(|(p, _, e)| (p.as_path(), similarity(phrase, e))).filter(|(_, s)| *s >= SEARCH_FLOOR).collect();
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+        hits.truncate(MAX_RESULTS);
+        hits.into_iter().map(|(p, s)| (p.to_path_buf(), s)).collect()
+    }
+
     /// Every photo with its numbers, by where it was last seen.
     pub fn all(&self) -> Vec<(std::path::PathBuf, Vec<f32>)> {
-        self.map.values().map(|(p, _, e)| (p.clone(), e.clone())).collect()
+        self.map.values().filter(|(_, _, e)| !e.is_empty()).map(|(p, _, e)| (p.clone(), e.clone())).collect()
     }
 }
 
