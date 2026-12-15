@@ -127,6 +127,137 @@ pub struct Library {
     watched: Vec<PathBuf>,
     pub changed_elsewhere: Option<Instant>,
     tags: Mutex<Tags>,
+    /// The shared places this library's data was read from.
+    loaded: Vec<crate::store::Place>,
+    /// Sharing to do, or shared libraries to take in, once nothing else is at the library (see
+    /// `take_work`).
+    work: Option<Work>,
+    /// Tells a pass under way to stop after the photo it is at.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Looking (in the background) for shared libraries that appeared, and when last.
+    looking: Option<std::sync::mpsc::Receiver<Appeared>>,
+    looked: Option<Instant>,
+}
+
+/// How often to look for libraries shared on another computer.
+const LOOK: Duration = Duration::from_secs(2 * 60);
+
+/// Shared libraries that appeared: folders holding some that are not in the library yet, and
+/// folders of the library that another computer shared.
+struct Appeared {
+    tops: Vec<PathBuf>,
+    shared: Vec<PathBuf>,
+}
+
+/// Changes of where the library's data is kept. Done with the library put away (the start-up box
+/// showing), then everything is read again.
+#[derive(Default)]
+pub struct Work {
+    /// Library folders to share from here.
+    pub make: Vec<PathBuf>,
+    /// The folder they are in, to list them in.
+    pub top: Option<PathBuf>,
+    /// Folders shared already, by another computer: their data is the one to go by.
+    pub join: Vec<PathBuf>,
+    /// Asked for with Share this library…: say how it went.
+    pub tell: bool,
+}
+
+fn faces_in(people: &crate::people::People, folders: &[PathBuf]) -> usize {
+    people.faces.iter().filter(|f| folders.iter().any(|m| crate::mover::relocated(&f.photo, m, m).is_some())).count()
+}
+
+fn shared_places() -> Vec<crate::store::Place> {
+    crate::store::places().into_iter().filter(|p| p.shared()).collect()
+}
+
+impl Work {
+    /// Do it and read the library again; with what to tell the user (and whether it went well).
+    pub fn run(self, report: &dyn Fn(f32, &str)) -> (Library, Option<(String, bool)>) {
+        let outcome = self.share(report);
+        let library = Library::load_with(report);
+        let before = match outcome {
+            Ok(n) => n,
+            Err(e) => return (library, Some((e, false))),
+        };
+        if self.make.is_empty() {
+            return (library, None);
+        }
+        // Read back from the shared folders: everything must be there.
+        let after = library.people.lock().map(|p| faces_in(&p, &self.make)).unwrap_or(0);
+        if after < before {
+            let kept = crate::store::back_up_local().map(|p| p.display().to_string()).unwrap_or_default();
+            return (library, Some((format!("Only {after} of {before} faces could be read back from the shared folder. The library data from before sharing is kept in {kept}."), false)));
+        }
+        let what = match (self.make.as_slice(), &self.top) {
+            ([one], _) => one.display().to_string(),
+            (many, Some(top)) => format!("{} folders in {}", many.len(), crate::store::folder_name(top)),
+            (many, None) => format!("{} folders", many.len()),
+        };
+        let add = self.top.as_ref().map_or_else(|| "the same folder".to_owned(), |t| format!("{} (all its shared folders come with it)", crate::store::folder_name(t)));
+        let text = format!("Shared: {what}. On the other computer, add {add} to the library (on a Mac, it is under /Volumes): the people and names will be there.");
+        (library, self.tell.then_some((text, true)))
+    }
+
+    /// Returns how many faces were known in the folders shared.
+    fn share(&self, report: &dyn Fn(f32, &str)) -> Result<usize, String> {
+        if self.make.is_empty() && self.join.is_empty() {
+            return Ok(0);
+        }
+        report(0.0, "making a backup first");
+        crate::store::back_up_local()?;
+        // This computer's own data for a folder shared by another gives way to the shared data.
+        for folder in &self.join {
+            crate::store::drop_local_under(folder);
+        }
+        if self.make.is_empty() {
+            return Ok(0);
+        }
+        let mut made: Vec<&PathBuf> = Vec::new();
+        for folder in &self.make {
+            if crate::store::is_shared(folder) {
+                continue;
+            }
+            if let Err(e) = crate::store::make_shared(folder) {
+                // All or none: nothing was moved there yet.
+                for m in made {
+                    let _ = std::fs::remove_file(m.join(crate::store::SHARED_DIR).join("library.tsv"));
+                }
+                return Err(e);
+            }
+            made.push(folder);
+        }
+        // Read with the new places, and write everything: what belongs to the shared folders goes
+        // there, and leaves this computer's own files.
+        report(0.0, "people and faces");
+        let mut people = crate::people::People::load();
+        let count = faces_in(&people, &self.make);
+        people.save_all();
+        drop(people);
+        report(0.0, "search data");
+        crate::clip::Pictures::load().save_all();
+        if let Some(top) = &self.top {
+            crate::store::change_group(top, &self.make, &[])?;
+        }
+        Ok(count)
+    }
+}
+
+fn write_index(entries: &HashMap<PathBuf, Entry>) {
+    let mut lines: Vec<String> = entries
+        .values()
+        .map(|e| {
+            let j = |w: &[String]| w.join(&SEP.to_string());
+            format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t\n", e.path.display(), e.stamp.0, e.stamp.1, e.stamp.2, e.taken, e.rating, j(&e.keywords), j(&e.people))
+        })
+        .collect();
+    lines.sort();
+    if let Some(file) = index_file() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, lines.concat());
+    }
 }
 
 fn seconds(t: std::io::Result<SystemTime>) -> u64 {
@@ -348,7 +479,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default() }
+        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -378,6 +509,7 @@ impl Library {
         // (How long each part takes in a big library sets how far along each one is.)
         report(0.05, "people");
         let t = Instant::now();
+        let loaded = shared_places();
         let people = crate::people::People::load();
         crate::timing("start: people read", t);
         report(0.5, "keywords and search");
@@ -385,7 +517,7 @@ impl Library {
         let pictures = crate::clip::Pictures::load();
         report(1.0, "done");
         crate::timing("start: content (search) read", t);
-        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default() }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work: None, stop: Default::default(), looking: None, looked: None }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -403,22 +535,24 @@ impl Library {
 
     /// Whether `folder` (a library folder) is shared with other computers, as used here.
     pub fn is_shared(&self, folder: &Path) -> bool {
-        crate::store::shared_here(folder)
+        self.loaded.iter().any(|p| p.photos.as_ref().is_some_and(|t| crate::store::same_folder(t, folder)))
     }
 
     /// Whether `folder` is a shared library this computer stopped sharing (it keeps its own copy).
     pub fn stopped_here(&self, folder: &Path) -> bool {
-        crate::store::is_shared(folder) && !crate::store::shared_here(folder)
+        !self.is_shared(folder) && crate::store::not_shared_here().iter().any(|f| crate::store::same_folder(f, folder)) && crate::store::is_shared(folder)
     }
 
-    /// Stop sharing `folder`: this computer copies the library's data to itself and goes back to
-    /// a local library. With `everyone`, the shared folder's `.develop` is also renamed (kept as
-    /// a backup), so no computer uses it any more. Returns what to tell the user.
-    pub fn stop_sharing(&mut self, folder: &Path, everyone: bool, ctx: &egui::Context) -> Result<String, String> {
-        if self.status().0 {
+    /// Stop sharing `folders`: this computer copies their data to itself and goes back to a local
+    /// library for them. With `everyone`, each shared folder's `.develop` is also renamed (kept
+    /// as a backup), so no computer uses it any more. Returns what to tell the user.
+    pub fn stop_sharing(&mut self, folders: &[PathBuf], everyone: bool, ctx: &egui::Context) -> Result<String, String> {
+        if self.status().0 || self.work.is_some() {
             return Err("Wait until the library has finished reading its photos, then try again.".into());
         }
-        crate::store::set_not_shared_here(folder, true);
+        for f in folders {
+            crate::store::set_not_shared_here(f, true);
+        }
         let places = crate::store::places();
         if let Ok(mut p) = crate::freeze::lock(&self.people, "the people data") {
             p.use_places(&places);
@@ -426,48 +560,156 @@ impl Library {
         if let Ok(mut p) = crate::freeze::lock(&self.pictures, "the photo descriptions") {
             p.use_places(&places);
         }
+        self.loaded = places.into_iter().filter(|p| p.shared()).collect();
+        let what = match folders {
+            [one] => one.display().to_string(),
+            many => format!("{} folders", many.len()),
+        };
         let text = if everyone {
-            let kept = crate::store::retire_shared(folder)?;
-            crate::store::set_not_shared_here(folder, false);
-            format!("{} is no longer shared. Its people and search data are on this computer now; the shared data was kept as {}.", folder.display(), kept.display())
+            for f in folders {
+                crate::store::retire_shared(f)?;
+                crate::store::set_not_shared_here(f, false);
+                if let Some(top) = crate::store::Following::load().top_of(f) {
+                    let _ = crate::store::change_group(top, &[], std::slice::from_ref(f));
+                }
+            }
+            format!("No longer shared: {what}. The people and search data are on this computer now; the shared data was kept beside the photos, in hidden folders named .develop-stopped and the date.")
         } else {
-            format!("This computer no longer shares {}: it keeps its own copy of the people and search data. The other computers still share it.", folder.display())
+            format!("This computer no longer shares {what}: it keeps its own copy of the people and search data. The other computers still share it.")
         };
         self.reindex(ctx);
         Ok(text)
     }
 
-    /// Use a shared library again on this computer (after Stop sharing on this computer only):
-    /// the shared data is the one to go by; this computer's own copy for it is set aside.
-    pub fn share_again(&mut self, folder: &Path, ctx: &egui::Context) -> Result<(), String> {
-        if self.status().0 {
-            return Err("Wait until the library has finished reading its photos, then try again.".into());
+    /// Use shared libraries again on this computer (after Stop sharing on this computer only):
+    /// the shared data is the one to go by; this computer's own copy for them is set aside.
+    pub fn share_again(&mut self, folders: &[PathBuf]) {
+        for f in folders {
+            crate::store::set_not_shared_here(f, false);
         }
-        crate::store::set_not_shared_here(folder, false);
-        crate::store::drop_local_under(folder);
-        self.people = Arc::new(Mutex::new(crate::people::People::load()));
-        self.pictures = Arc::new(Mutex::new(crate::clip::Pictures::load()));
-        self.reindex(ctx);
-        Ok(())
+        self.work.get_or_insert_with(Work::default).join.extend(folders.iter().cloned());
     }
 
-    /// Share the library folder `folder`: its faces, people and content data move into
-    /// `folder/.develop`, where other computers that add `folder` to their library use them.
-    pub fn share(&mut self, folder: &Path, ctx: &egui::Context) -> Result<(), String> {
-        if self.status().0 {
-            return Err("Wait until the library has finished reading its photos, then try again.".into());
+    /// The library folders in `top` (or `top` itself) that are not shared yet.
+    pub fn to_share(&self, top: &Path) -> Vec<PathBuf> {
+        self.folders.iter().filter(|f| crate::mover::relocated(f, top, top).is_some() && !self.is_shared(f) && !self.stopped_here(f)).cloned().collect()
+    }
+
+    /// The shared library folders that go together with `folder`: those in the same followed
+    /// folder (`folder` too), or just `folder`.
+    pub fn shared_with(&self, folder: &Path, stopped: bool) -> Vec<PathBuf> {
+        let following = crate::store::Following::load();
+        let is = |f: &Path| if stopped { self.stopped_here(f) } else { self.is_shared(f) };
+        match following.top_of(folder) {
+            Some(top) => self.folders.iter().filter(|f| crate::store::inside(f, top) && is(f)).cloned().collect(),
+            None => vec![folder.to_path_buf()],
         }
-        crate::store::make_shared(folder)?;
-        // Read again with the new place, and write everything: what belongs to the shared
-        // folder goes there (and leaves this computer's own files).
-        let mut people = crate::people::People::load();
-        people.save_all();
-        let mut pictures = crate::clip::Pictures::load();
-        pictures.save_all();
-        self.people = Arc::new(Mutex::new(people));
-        self.pictures = Arc::new(Mutex::new(pictures));
-        self.reindex(ctx);
-        Ok(())
+    }
+
+    /// Share library folders: their faces, people and content data move into each one's
+    /// `.develop`, where other computers that add them use it. With `top`, they are listed in
+    /// `top`, so adding it on another computer adds them all, and folders of it added to the
+    /// library later are shared too. Done next time `take_work` is asked.
+    pub fn share(&mut self, folders: Vec<PathBuf>, top: Option<PathBuf>) {
+        if let Some(top) = &top {
+            let mut following = crate::store::Following::load();
+            following.follow(top);
+            following.save();
+        }
+        let work = self.work.get_or_insert_with(Work::default);
+        work.make.extend(folders);
+        work.top = top;
+        work.tell = true;
+    }
+
+    /// Work to do with the library put away. A pass under way is stopped first (it would write
+    /// over it); ask again until it has.
+    pub fn take_work(&mut self) -> Option<Work> {
+        self.work.as_ref()?;
+        if self.status().0 {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
+        self.save_progress();
+        self.work.take()
+    }
+
+    /// Look now and then, in the background, for libraries shared by another computer since: new
+    /// ones in a followed folder, and folders of this library.
+    pub fn look_for_shared(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.looking {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.looking = None;
+                    for top in found.tops {
+                        self.add_group(&top, false);
+                    }
+                    let new: Vec<PathBuf> = found.shared.into_iter().filter(|f| !self.is_shared(f) && self.folders.contains(f)).collect();
+                    if !new.is_empty() {
+                        self.work.get_or_insert_with(Work::default).join.extend(new);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.looking = None,
+                Err(_) => {}
+            }
+            return;
+        }
+        if self.folders.is_empty() || self.work.is_some() || self.looked.is_some_and(|t| t.elapsed() < LOOK) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        ctx.request_repaint_after(LOOK);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (folders, loaded, ctx) = (self.folders.clone(), self.loaded.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let following = crate::store::Following::load();
+            // A library folder that itself lists shared libraries (Photos, added before its years
+            // were shared) gives way to them.
+            let mut tops = following.tops.clone();
+            tops.extend(folders.iter().filter(|f| crate::store::has_group_list(f) && !crate::store::is_shared(f)).cloned());
+            tops.retain(|t| crate::store::group_folders(t).iter().any(|g| !following.has_left(g) && !folders.iter().any(|f| crate::store::same_folder(f, g))));
+            let shared = shared_places().into_iter().filter(|p| !loaded.contains(p)).filter_map(|p| p.photos).collect::<Vec<_>>();
+            let any = !tops.is_empty() || !shared.is_empty();
+            let _ = tx.send(Appeared { tops, shared });
+            if any {
+                ctx.request_repaint();
+            }
+        });
+        self.looking = Some(rx);
+    }
+
+    /// Add the shared libraries in `top`, each as a library folder of its own, and follow `top`:
+    /// ones shared in it later are added too. False when there are none in it. `asked`: the user
+    /// added it, so ones taken out here before come back.
+    fn add_group(&mut self, top: &Path, asked: bool) -> bool {
+        let group = crate::store::group_folders(top);
+        if group.is_empty() {
+            return false;
+        }
+        let mut following = crate::store::Following::load();
+        following.follow(top);
+        if asked {
+            following.left.retain(|f| !crate::store::inside(f, top));
+        }
+        following.save();
+        self.folders.retain(|f| !crate::store::same_folder(f, top));
+        let mut join = Vec::new();
+        for f in group {
+            if following.has_left(&f) || self.folders.iter().any(|l| crate::mover::relocated(&f, l, l).is_some()) {
+                continue;
+            }
+            self.folders.retain(|l| !crate::store::inside(l, &f));
+            self.folders.push(f.clone());
+            if crate::store::shared_here(&f) {
+                join.push(f);
+            }
+        }
+        self.folders.sort();
+        self.save_folders();
+        if !join.is_empty() {
+            self.work.get_or_insert_with(Work::default).join.extend(join);
+        }
+        true
     }
 
     /// Capture dates the index knows for photos in `dir` (unchanged since they were indexed).
@@ -519,22 +761,50 @@ impl Library {
         added
     }
 
+    /// Put `folder` in the library. One that holds shared libraries brings in each of them; one
+    /// shared by another computer comes with its people; one in a followed folder is shared too.
     pub fn add_folder(&mut self, folder: PathBuf, ctx: &egui::Context) {
+        if !crate::store::is_shared(&folder) && self.add_group(&folder, true) {
+            if self.work.is_none() {
+                self.reindex(ctx);
+            }
+            return;
+        }
         // A folder inside one already in the library adds nothing.
         if self.folders.iter().any(|f| folder.starts_with(f)) {
             return;
         }
         // One that contains folders already in the library replaces them.
         self.folders.retain(|f| !f.starts_with(&folder));
-        self.folders.push(folder);
+        self.folders.push(folder.clone());
         self.folders.sort();
         self.save_folders();
-        self.reindex(ctx);
+        let mut following = crate::store::Following::load();
+        let top = following.top_of(&folder).cloned();
+        if top.is_some() {
+            following.left.retain(|f| !crate::store::same_folder(f, &folder));
+            following.save();
+        }
+        if crate::store::shared_here(&folder) {
+            self.work.get_or_insert_with(Work::default).join.push(folder);
+        } else if top.is_some() && !crate::store::is_shared(&folder) {
+            let work = self.work.get_or_insert_with(Work::default);
+            work.make.push(folder);
+            work.top = top;
+        } else {
+            self.reindex(ctx);
+        }
     }
 
     pub fn remove_folder(&mut self, folder: &Path, ctx: &egui::Context) {
         self.folders.retain(|f| f != folder);
         self.save_folders();
+        // Taken out here: not brought back by the folder it is in (the others keep it).
+        let mut following = crate::store::Following::load();
+        if following.top_of(folder).is_some() && !following.has_left(folder) {
+            following.left.push(folder.to_path_buf());
+            following.save();
+        }
         self.reindex(ctx);
     }
 
@@ -591,6 +861,7 @@ impl Library {
         self.last_pass = Some(Instant::now());
         let (shared, folders, ctx, people, pictures) = (self.shared.clone(), self.folders.clone(), ctx.clone(), self.people.clone(), self.pictures.clone());
         let use_clip = crate::clip::available();
+        let stop = self.stop.clone();
         std::thread::spawn(move || {
             let mut photos = Vec::new();
             // Folders that could not be read (a network drive asleep, a disk unplugged): their
@@ -631,6 +902,9 @@ impl Library {
             let places = crate::store::places();
             let mut claims: HashMap<PathBuf, (bool, Instant)> = HashMap::new();
             for (n, ((listed, faces_known), clip_known)) in photos.into_iter().zip(faces_known).zip(clip_known).enumerate() {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 let Listed { path: photo, key: k, stamp: st } = listed;
                 // Faces: found once per photo content (moving a photo keeps them).
                 keys.insert(k.clone());
@@ -658,8 +932,11 @@ impl Library {
                     // waiting doesn't count towards the estimate of the time left.
                     if waiting() {
                         let since = Instant::now();
-                        while waiting() {
+                        while waiting() && !stop.load(std::sync::atomic::Ordering::Relaxed) {
                             std::thread::sleep(Duration::from_millis(500));
+                        }
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
                         }
                         if let Ok(mut s) = shared.lock() {
                             s.read_started = s.read_started.map(|t| t + since.elapsed());
@@ -733,20 +1010,27 @@ impl Library {
                     ctx.request_repaint();
                 }
             }
-            let mut lines: Vec<String> = fresh
-                .values()
-                .map(|e| {
-                    let j = |w: &[String]| w.join(&SEP.to_string());
-                    format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t\n", e.path.display(), e.stamp.0, e.stamp.1, e.stamp.2, e.taken, e.rating, j(&e.keywords), j(&e.people))
-                })
-                .collect();
-            lines.sort();
-            if let Some(file) = index_file() {
-                if let Some(dir) = file.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // Stopped part-way: what was read is kept, and nothing is forgotten.
+                for place in places.iter().filter(|p| p.shared()) {
+                    crate::store::release_claims(place);
                 }
-                let _ = std::fs::write(file, lines.concat());
+                if let Ok(mut p) = pictures.lock() {
+                    p.save();
+                }
+                if let Ok(mut p) = people.lock() {
+                    p.save();
+                }
+                if let Ok(mut s) = shared.lock() {
+                    s.entries.extend(fresh);
+                    write_index(&s.entries);
+                    s.revision += 1;
+                    s.indexing = false;
+                }
+                ctx.request_repaint();
+                return;
             }
+            write_index(&fresh);
             // Named people found in photos whose .dvlp does not say so yet (or no longer).
             let mut due = Vec::new();
             for place in places.iter().filter(|p| p.shared()) {
@@ -796,7 +1080,7 @@ impl Library {
             return;
         }
         // Shared libraries: watch each for other computers' changes, and take them in.
-        for place in crate::store::places().into_iter().filter(|p| p.shared()) {
+        for place in self.loaded.clone() {
             if !self.watched.contains(&place.data) {
                 let c = ctx.clone();
                 crate::store::watch_changes(&place, self.changes.0.clone(), move || c.request_repaint());
@@ -833,7 +1117,7 @@ impl Library {
             self.changed_elsewhere = Some(Instant::now());
             ctx.request_repaint();
         }
-        if self.last_pass.map_or(true, |t| t.elapsed() >= RECHECK) {
+        if self.work.is_none() && self.last_pass.map_or(true, |t| t.elapsed() >= RECHECK) {
             self.reindex(ctx);
         }
         ctx.request_repaint_after(RECHECK);

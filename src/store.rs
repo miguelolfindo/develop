@@ -107,7 +107,7 @@ pub fn not_shared_here() -> Vec<PathBuf> {
     not_shared_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub fn same_folder(a: &Path, b: &Path) -> bool {
     crate::mover::relocated(a, b, b).is_some_and(|p| p == b)
 }
 
@@ -174,6 +174,149 @@ pub fn drop_local_under(top: &Path) {
         }
     }
 }
+
+/// In the `.develop` folder of a folder that holds shared libraries (`Photos`, with a library per
+/// year in it): the shared library folders in it, one per line, relative to it. Adding the
+/// folder on another computer adds them all.
+const GROUP_FILE: &str = "folders.txt";
+
+/// `folder`'s own name, also for the top of a network share (which has no file name).
+pub fn folder_name(folder: &Path) -> String {
+    let text = folder.display().to_string();
+    let name = text.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("").to_owned();
+    if name.is_empty() { text } else { name }
+}
+
+/// Whether `folder` is inside `top` (not `top` itself).
+pub fn inside(folder: &Path, top: &Path) -> bool {
+    crate::mover::relocated(folder, top, Path::new("")).is_some_and(|rest| !rest.as_os_str().is_empty())
+}
+
+/// Whether `top` has a list of the shared libraries in it.
+pub fn has_group_list(top: &Path) -> bool {
+    top.join(SHARED_DIR).join(GROUP_FILE).is_file()
+}
+
+/// The shared libraries in `top`: those listed in it, and any folder directly in it that was
+/// shared by itself. Empty when there are none (or `top` can't be reached).
+pub fn group_folders(top: &Path) -> Vec<PathBuf> {
+    let place = Place { photos: Some(top.to_path_buf()), data: top.join(SHARED_DIR) };
+    let listed = std::fs::read_to_string(place.data.join(GROUP_FILE)).unwrap_or_default();
+    let mut out: Vec<PathBuf> = listed.lines().map(str::trim).filter(|l| !l.is_empty() && !l.split('/').any(|p| p == "..")).map(|l| place.folder(l)).collect();
+    let direct = std::fs::read_dir(top).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with(['.', '#', '@', '$'])).map(|e| e.path());
+    for f in direct {
+        if !out.iter().any(|o| same_folder(o, &f)) {
+            out.push(f);
+        }
+    }
+    out.retain(|f| is_shared(f));
+    out.sort();
+    out
+}
+
+/// Put `add` on `top`'s list of shared libraries and take `remove` off it.
+pub fn change_group(top: &Path, add: &[PathBuf], remove: &[PathBuf]) -> Result<(), String> {
+    let place = Place { photos: Some(top.to_path_buf()), data: top.join(SHARED_DIR) };
+    let file = place.data.join(GROUP_FILE);
+    let mut list: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
+    let gone: Vec<String> = remove.iter().map(|f| place.written(f).to_lowercase()).collect();
+    list.retain(|l| !gone.contains(&l.to_lowercase()));
+    for f in add {
+        let name = place.written(f);
+        if !name.is_empty() && !list.iter().any(|l| l.to_lowercase() == name.to_lowercase()) {
+            list.push(name);
+        }
+    }
+    if list.is_empty() && !file.exists() {
+        return Ok(());
+    }
+    list.sort();
+    let failed = |e: std::io::Error| format!("Could not write in {}: {e}", place.data.display());
+    std::fs::create_dir_all(&place.data).map_err(failed)?;
+    let tmp = place.data.join(format!("{GROUP_FILE}.{}.tmp", instance()));
+    std::fs::write(&tmp, list.iter().map(|l| format!("{l}\n")).collect::<String>()).map_err(failed)?;
+    std::fs::rename(&tmp, &file).map_err(failed)?;
+    hide(&place.data);
+    Ok(())
+}
+
+/// What this computer follows: folders whose shared libraries it takes in as they come
+/// (`Photos`), and the ones in them the user took out of the library here.
+#[derive(Default, Clone)]
+pub struct Following {
+    pub tops: Vec<PathBuf>,
+    pub left: Vec<PathBuf>,
+}
+
+impl Following {
+    fn file() -> Option<PathBuf> {
+        crate::settings::settings_dir().map(|d| d.join("shared-groups.txt"))
+    }
+
+    pub fn load() -> Self {
+        let mut out = Self::default();
+        for line in Self::file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines() {
+            match line.split_once('\t') {
+                Some(("top", p)) => out.tops.push(PathBuf::from(p)),
+                Some(("left", p)) => out.left.push(PathBuf::from(p)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn save(&self) {
+        let Some(file) = Self::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let lines = self.tops.iter().map(|p| format!("top\t{}\n", p.display())).chain(self.left.iter().map(|p| format!("left\t{}\n", p.display())));
+        let _ = std::fs::write(file, lines.collect::<String>());
+    }
+
+    pub fn follow(&mut self, top: &Path) {
+        if !self.tops.iter().any(|t| same_folder(t, top)) {
+            self.tops.push(top.to_path_buf());
+        }
+    }
+
+    /// The followed folder `folder` is in.
+    pub fn top_of(&self, folder: &Path) -> Option<&PathBuf> {
+        self.tops.iter().find(|t| inside(folder, t))
+    }
+
+    pub fn has_left(&self, folder: &Path) -> bool {
+        self.left.iter().any(|f| same_folder(f, folder))
+    }
+}
+
+/// A copy of this computer's own library data, made before it moves to a shared folder (one a
+/// day: a second change the same day keeps the first copy, from before any of them).
+pub fn back_up_local() -> Result<PathBuf, String> {
+    let from = root().ok_or("There is no settings folder.")?;
+    let to = from.with_file_name(format!("library-before-sharing-{}", date_label()));
+    if to.exists() || !from.exists() {
+        return Ok(to);
+    }
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    let copy = || -> std::io::Result<()> {
+        for kind in ["faces", "content", "people"] {
+            std::fs::create_dir_all(part.join(kind))?;
+            let Ok(files) = std::fs::read_dir(from.join(kind)) else { continue };
+            for f in files {
+                let f = f?;
+                std::fs::copy(f.path(), part.join(kind).join(f.file_name()))?;
+            }
+        }
+        std::fs::rename(&part, &to)
+    };
+    copy().map_err(|e| format!("Could not make a backup of the library data first: {e}"))?;
+    Ok(to)
+}
+
+/// Library data files written by this copy of Develop, for showing that sharing gets on.
+pub static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Every place library data lives: the local one first, then each shared library among the
 /// library's folders that can be reached now (and that this computer has not stopped sharing).
@@ -281,13 +424,18 @@ pub fn make_shared(folder: &Path) -> Result<(), String> {
     }
     let text = format!("library\t{}\ncreated\t{}\t{}\n", new_id(), now(), computer());
     std::fs::write(data.join("library.tsv"), text).map_err(|e| format!("Could not write in {}: {e}", data.display()))?;
-    // Hidden on Windows too (a dot is enough on a Mac).
+    hide(&data);
+    Ok(())
+}
+
+/// Hidden on Windows too (a dot is enough on a Mac).
+fn hide(data: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("attrib").arg("+h").arg(&data).creation_flags(0x0800_0000).status();
+        let _ = std::process::Command::new("attrib").arg("+h").arg(data).creation_flags(0x0800_0000).status();
     }
-    Ok(())
+    let _ = data;
 }
 
 /// How long a computer's claim on a folder (reading its new photos) holds before others may
@@ -368,8 +516,15 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> String {
             out.push(line.clone());
         }
     }
-    // The folder line first, then the records sorted (as the writers sort them).
-    out.sort_by(|a, b| (record_id(a) != "folder").cmp(&(record_id(b) != "folder")).then(a.cmp(b)));
+    // The folder line first, then the photos, then their faces: a face is only taken in once its
+    // photo is known (sorted by letter alone, F came before P, and every face in a merged file
+    // was lost when it was read).
+    let rank = |line: &str| match line.split('\t').next() {
+        Some("folder") => 0,
+        Some("P") => 1,
+        _ => 2,
+    };
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
     let mut text = out.join("\n");
     text.push('\n');
     text
@@ -481,6 +636,14 @@ impl Files {
         Self::at(&place, kind)
     }
 
+    /// The files of `kind` in each of `places`, going on with those of `had` for places kept (what
+    /// they last read and wrote stays known: started afresh, each file would look changed by
+    /// another computer, and be merged and written again).
+    pub fn for_places(had: Vec<Self>, places: &[Place], kind: &str) -> Vec<Self> {
+        let mut had: Vec<Option<Self>> = had.into_iter().map(Some).collect();
+        places.iter().map(|pl| had.iter_mut().find(|f| f.as_ref().is_some_and(|f| f.place == *pl)).and_then(Option::take).unwrap_or_else(|| Self::at(pl, kind))).collect()
+    }
+
     /// The files of `kind` in `place`.
     pub fn at(place: &Place, kind: &str) -> Self {
         let dir = (!place.data.as_os_str().is_empty()).then(|| place.data.join(kind));
@@ -552,6 +715,7 @@ impl Files {
             if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, dir.join(&name)).is_ok() {
                 self.summaries.insert(name.clone(), *hash);
                 self.remember(&name, &body);
+                WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 note_change(&self.place, &self.kind, &name);
             } else {
                 let _ = std::fs::remove_file(&tmp);
@@ -610,6 +774,7 @@ impl Files {
             let tmp = dir.join(format!("{name}.{}.tmp", instance()));
             if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok() {
                 self.remember(name, text);
+                WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 note_change(&self.place, &self.kind, name);
             } else {
                 let _ = std::fs::remove_file(&tmp);

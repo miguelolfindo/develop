@@ -1,4 +1,88 @@
-## Develop 0.5.4
+## Develop 0.5.5
+
+Share a whole photo collection between computers in one go, export straight from a person's page,
+and a fix that keeps faces safe in shared libraries.
+
+### New
+- **Share all your library folders at once.** If your library is several folders inside one (a
+  `Photos` folder with a folder per year), right-click any of them under Library, choose **Share
+  this library…**, then **Share all**. Each stays a library folder of its own. Or right-click
+  `Photos` under Folders and choose **Share its library folders…**.
+- **Add them all at once on the other computer:** add `Photos` there, and every shared folder in it
+  comes along, with its people, names, keywords and search. A folder added to the library later
+  shows up on the other computers within a few minutes.
+- If the other computer had already added `Photos` by itself, it changes over to the shared
+  folders on its own.
+- **Export from a person's page:** pick photos there and the Export button works on those, or
+  right-click one of them and choose **Export**.
+
+### Changed
+- Develop makes a backup of its library data before sharing, and checks afterwards that every face
+  arrived. Develop can't be used while it shares; with a big library that can take several minutes.
+- **Stop sharing** works on all the folders shared together.
+- People show up as soon as a shared folder is added; before, Develop had to be restarted.
+
+### Fixed
+- **Faces could be lost in a shared library** when two computers changed the same folder at about
+  the same time, or when sharing was stopped (0.5.0 to 0.5.4). Libraries that were never shared
+  are not affected.
+
+### Good to know
+- **Update every computer that shares a library to 0.5.5** before using it again: an older version
+  can still lose faces, and doesn't bring in all the folders of `Photos`.
+- Folders inside `Photos` that aren't in the first computer's library are not shared or added.
+- The other computer reads the shared library data each time Develop opens, so a big library opens
+  slowly over Wi-Fi. Use a cable when you can.
+- On a Mac, connect to the file server in Finder before opening Develop.
+
+### Installing
+- **Windows:** run `develop_0.5.5_x64-setup.exe`, or update from inside Develop. It installs
+  over an earlier version and keeps your settings, library and sidecar files.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.5.5_aarch64.dmg`, see below.
+- Coming from 0.4.1 or earlier: the first time it opens, it moves the library into its new form.
+  The old files are left as they were, so an older Develop still works.
+- Coming from 0.5.1 or earlier: see what came in 0.5.2 below (masks, perspective correction,
+  naming people on the photo), including its note about older versions.
+
+#### macOS
+
+**1. Install**
+
+1. Double-click the `.dmg`. A window opens showing Develop.
+2. Drag Develop into the Applications folder.
+3. Eject the disk image (the eject icon next to it in Finder's sidebar).
+
+**2. First launch (the app is unsigned)**
+
+Develop isn't signed with an Apple developer certificate, so macOS blocks it the first time.
+
+1. Open Applications and double-click Develop. macOS will say it can't be opened, or that
+   it can't verify the developer.
+2. Click **Done** or **Cancel**.
+3. Open **System Settings → Privacy & Security** and scroll down to **Security**. You'll see
+   a line saying "Develop" was blocked. Click **Open Anyway**, then enter your password.
+4. Double-click Develop again and click **Open** in the dialog.
+
+From then on it opens normally.
+
+**If macOS says "Develop is damaged and can't be opened":** that's the download quarantine
+flag, not real damage. Open Terminal and run:
+
+```
+xattr -cr /Applications/Develop.app
+```
+
+Then open the app again.
+
+**If it bounces in the Dock and quits immediately,** re-sign it locally and try again:
+
+```
+codesign --force --deep --sign - /Applications/Develop.app
+```
+
+---
+
+## What came in Develop 0.5.4
 
 Faces and search on big libraries: much faster, no more freezes, and safer ways to fix who is
 who. Tested on a library of 191,000 photos on a network drive.
@@ -56,55 +140,8 @@ who. Tested on a library of 191,000 photos on a network drive.
   you can, at least while Develop first reads a big library.
 - The first library check after updating carries your faces over to the new way photos are told
   apart; on a big library it takes a little longer than usual.
-- **Every computer sharing a library should update to 0.5.4,** so they tell photos apart the
-  same way.
 - Faces in very old raw files (Canon CRW and CR2 from the 2000s) are found from the small picture
   stored inside them, so their close-ups look blurry.
-
-### Installing
-- **Windows:** run `develop_0.5.4_x64-setup.exe`, or update from inside Develop. It installs
-  over an earlier version and keeps your settings, library and sidecar files.
-- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.5.4_aarch64.dmg`, see below.
-- Coming from 0.4.1 or earlier: the first time it opens, it moves the library into its new form.
-  The old files are left as they were, so an older Develop still works.
-- Coming from 0.5.1 or earlier: see what came in 0.5.2 below (masks, perspective correction,
-  naming people on the photo), including its note about older versions.
-
-#### macOS
-
-**1. Install**
-
-1. Double-click the `.dmg`. A window opens showing Develop.
-2. Drag Develop into the Applications folder.
-3. Eject the disk image (the eject icon next to it in Finder's sidebar).
-
-**2. First launch (the app is unsigned)**
-
-Develop isn't signed with an Apple developer certificate, so macOS blocks it the first time.
-
-1. Open Applications and double-click Develop. macOS will say it can't be opened, or that
-   it can't verify the developer.
-2. Click **Done** or **Cancel**.
-3. Open **System Settings → Privacy & Security** and scroll down to **Security**. You'll see
-   a line saying "Develop" was blocked. Click **Open Anyway**, then enter your password.
-4. Double-click Develop again and click **Open** in the dialog.
-
-From then on it opens normally.
-
-**If macOS says "Develop is damaged and can't be opened":** that's the download quarantine
-flag, not real damage. Open Terminal and run:
-
-```
-xattr -cr /Applications/Develop.app
-```
-
-Then open the app again.
-
-**If it bounces in the Dock and quits immediately,** re-sign it locally and try again:
-
-```
-codesign --force --deep --sign - /Applications/Develop.app
-```
 
 ---
 

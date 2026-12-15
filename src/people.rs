@@ -822,7 +822,10 @@ impl People {
         let today = crate::store::today();
         let mut folder = PathBuf::new();
         let mut where_: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
-        for line in text.lines() {
+        // The photos before the faces, whatever order the file has them in (0.5.0 to 0.5.4 wrote
+        // merged files with the faces first).
+        let (faces, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("F\t"));
+        for line in rest.into_iter().chain(faces) {
             let f: Vec<&str> = line.split('\t').collect();
             match f.as_slice() {
                 ["folder", path] => {
@@ -941,8 +944,8 @@ impl People {
     /// Keep the data in these places from now on (a library stopped being shared here), and
     /// write everything there: what was in the shared folder is copied to this computer.
     pub fn use_places(&mut self, places: &[crate::store::Place]) {
-        self.face_files = places.iter().map(|pl| crate::store::Files::at(pl, "faces")).collect();
-        self.people_files = places.iter().map(|pl| crate::store::Files::at(pl, "people")).collect();
+        self.face_files = crate::store::Files::for_places(std::mem::take(&mut self.face_files), places, "faces");
+        self.people_files = crate::store::Files::for_places(std::mem::take(&mut self.people_files), places, "people");
         self.save_all();
     }
 
@@ -1148,7 +1151,9 @@ impl People {
                 by_key.entry(f.key.as_str()).or_default().push(f);
             }
             let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
-            for (i, files) in all.iter_mut().enumerate() {
+            // This computer's own files last: what moves to a shared folder is written there before
+            // it is removed here.
+            for (i, files) in all.iter_mut().enumerate().rev() {
                 let place = files.place.clone();
                 let hashes: std::collections::HashMap<PathBuf, u64> = summaries.iter().filter(|(f, _)| crate::store::place_of(&places, f) == i).map(|(f, (h, _))| (f.clone(), *h)).collect();
                 let text = |folder: &Path| -> String {
@@ -2108,6 +2113,25 @@ mod tests {
         assert_eq!(p.names_in(Path::new("y")), vec!["Talia".to_owned()]);
         assert!(!p.people.iter().any(|x| x.id == ib), "the emptied unnamed group goes");
         assert_eq!(p.faces_of(ia).len(), 2);
+    }
+
+    #[test]
+    fn faces_in_a_merged_folder_file_are_kept() {
+        let place = crate::store::Place { photos: None, data: PathBuf::new() };
+        let print = crate::store::pack(&vec![0.1f32; 128]);
+        let file = |name: &str, n: u8| format!("folder\t\nP\t{name}|1|t1\t{name}\t1\nF\t{name}|1|t1\t{n}\t0.1,0.1,0.1,0.1\t{print}\tsomeone\t\n");
+        // Two computers each read another photo of the same folder.
+        let merged = crate::store::merge("", &file("a", 0), &file("b", 0));
+        // As written now, and with the faces first (as 0.5.0 to 0.5.4 wrote it).
+        let mut lines: Vec<&str> = merged.lines().skip(1).collect();
+        assert!(lines[0].starts_with("P\t") && lines[3].starts_with("F\t"));
+        lines.reverse();
+        for text in [merged.clone(), format!("folder\t\n{}\n", lines.join("\n"))] {
+            let mut p = People::default();
+            p.take_folder_text(&place, &text, &mut Default::default(), true);
+            assert_eq!(p.faces.len(), 2);
+            assert_eq!(p.seen.len(), 2);
+        }
     }
 
     #[test]

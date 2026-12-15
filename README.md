@@ -134,7 +134,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   into the photos' `.dvlp` files; face fingerprints stay on your computer.
 - **Shared library:** **Share this library…** lets several computers (PCs and Macs) use one
   library's people, names, keywords and search; changes show on the others within seconds, and
-  nothing one computer does overwrites another's.
+  nothing one computer does overwrites another's. Share a `Photos` folder with a folder per year
+  in one go: the other computer adds `Photos` and gets every year, also ones added later.
 - **Move to…:** move a folder to another drive or a file server safely: every file is copied and
   checked before the original goes, a stopped move carries on where it left off, and the
   library follows the folder.
@@ -153,7 +154,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   the original is never changed. Changes made by another program (an AI assistant, or a
   second copy of Develop) show at once in the open folder, and Undo goes back.
 - **Export** to JPEG, PNG or TIFF, with resizing and metadata options, one photo or a
-  batch (right-click a photo, or select several), with a progress bar and **Show in folder**
+  batch (right-click a photo, or select several, also on a person's page), with a progress bar and **Show in folder**
   when it is done.
 - **Convert to DNG:** choose **DNG (original raw)** as the format in the Export dialog, or
   right-click raw photos and choose **Convert to DNG…**, to save the

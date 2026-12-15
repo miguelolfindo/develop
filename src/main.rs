@@ -335,6 +335,50 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // `--share-group <top> <out>`: as Share all on the library folders in <top>.
+    // `--library-add <folder> <out>` and `--library-look <out>`: as adding a folder to the
+    // library, and as looking for what another computer shared; then the work that follows.
+    if args.len() >= 3 && ["--share-group", "--library-add", "--library-look"].contains(&args[1].as_str()) {
+        let ctx = egui::Context::default();
+        let mut library = library::Library::load();
+        let folder = PathBuf::from(&args[2]);
+        let mut text = String::new();
+        match args[1].as_str() {
+            "--share-group" => {
+                let folders = library.to_share(&folder);
+                text += &format!("sharing {}\n", folders.len());
+                library.share(folders, Some(folder.clone()));
+            }
+            "--library-add" => library.add_folder(folder.clone(), &ctx),
+            _ => {
+                for _ in 0..100 {
+                    library.look_for_shared(&ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+        let work = loop {
+            let work = library.take_work();
+            if work.is_some() || !library.status().0 {
+                break work;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        if let Some(work) = work {
+            text += &format!("work: share {}, take in {}\n", work.make.len(), work.join.len());
+            let (again, told) = work.run(&|_, _| {});
+            library = again;
+            text += &format!("told: {told:?}\n");
+        }
+        let (faces, names) = library.people.lock().map(|p| (p.faces.len(), p.list().into_iter().filter_map(|e| e.1).collect::<Vec<_>>())).unwrap_or_default();
+        text += &format!("{faces} faces; names {names:?}\n");
+        for f in library.folders() {
+            text += &format!("{}\t{}\n", f.display(), if library.is_shared(f) { "shared" } else { "local" });
+        }
+        let out = if args[1] == "--library-look" { &args[2] } else { args.get(3).unwrap_or(&args[2]) };
+        let _ = std::fs::write(out, text);
+        return Ok(());
+    }
     if args.len() >= 4 && args[1] == "--stop-sharing" {
         let folder = PathBuf::from(&args[2]);
         let everyone = args[3] == "everyone";
@@ -726,15 +770,21 @@ struct Starting {
     shown: f32,
     step: String,
     logo: Option<egui::TextureHandle>,
+    /// Sharing library folders from here: not to be cut off by closing the window.
+    sharing: bool,
+    /// Data files written when it began (see store::WRITTEN).
+    written: usize,
 }
 
 enum StartMsg {
     Progress(f32, String),
-    Done(library::Library),
+    /// The library, and what to say about sharing it (and whether that went well).
+    Done(library::Library, Option<(String, bool)>),
 }
 
 impl Starting {
-    fn begin(ctx: &egui::Context) -> Self {
+    fn begin(ctx: &egui::Context, work: library::Work) -> Self {
+        let sharing = !work.make.is_empty();
         let (tx, rx) = std::sync::mpsc::channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
@@ -742,11 +792,11 @@ impl Starting {
                 let _ = tx.send(StartMsg::Progress(f, step.to_owned()));
                 c.request_repaint();
             };
-            let library = library::Library::load_with(&report);
-            let _ = tx.send(StartMsg::Done(library));
+            let (library, told) = work.run(&report);
+            let _ = tx.send(StartMsg::Done(library, told));
             c.request_repaint();
         });
-        Self { rx, target: 0.0, shown: 0.0, step: "the photo index".into(), logo: None }
+        Self { rx, target: 0.0, shown: 0.0, step: "the photo index".into(), logo: None, sharing, written: store::WRITTEN.load(std::sync::atomic::Ordering::Relaxed) }
     }
 }
 
@@ -1803,7 +1853,7 @@ impl App {
                 app.filmstrip.set_folder(Some(&folder));
             }
         }
-        app.starting = Some(Starting::begin(egui_ctx));
+        app.starting = Some(Starting::begin(egui_ctx, library::Work::default()));
         timing("start: window set up", started());
         // `--search <words>` (or `library:<words>`): start with the filmstrip searched (tests and
         // screenshots), after the photo's folder is showing.
@@ -1824,6 +1874,11 @@ impl App {
             app.person_cards_face = std::env::var("DEVELOP_PERSON_CARDS").is_ok_and(|v| v == "face");
             // DEVELOP_PEOPLE_ALL: the People list with everyone shown (measuring).
             app.people_show_all |= std::env::var_os("DEVELOP_PEOPLE_ALL").is_some();
+        }
+        // DEVELOP_SHARE=<folder>: start with Share this library…'s question showing, and with
+        // DEVELOP_SHARE_NOW go straight into it (tests and screenshots).
+        if let Some(folder) = std::env::var_os("DEVELOP_SHARE") {
+            app.share_ask = Some(PathBuf::from(folder));
         }
         // `--move-preview <folder> <into>`: start with Move to…'s summary showing (screenshots).
         if let Some(i) = args.iter().position(|a| a == "--move-preview") {
@@ -1972,11 +2027,20 @@ impl App {
         if self.loading.is_some() {
             return;
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Opening a library search result keeps the results showing.
         if !(self.filmstrip.showing_results() && self.filmstrip.shows(&path)) {
             self.filmstrip.set_folder(path.parent());
         }
+        self.load_photo(path, ctx);
+    }
+
+    /// Open `path` and leave the filmstrip as it is (a batch export goes through photos of many
+    /// folders; following each would read every one of them and lose what was showing).
+    fn load_photo(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.loading.is_some() {
+            return;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.loading_path = Some(path.clone());
         self.store.flush(true);
         let (tx, rx) = mpsc::channel();
@@ -3703,8 +3767,13 @@ impl App {
         }
     }
 
-    /// The photos Export applies to: the filmstrip selection, or else the open photo.
+    /// The photos Export applies to: those picked on a person's page while it is open, else the
+    /// filmstrip selection, or else the open photo.
     fn export_targets(&self) -> Vec<PathBuf> {
+        // (While "Find more" shows its finds, the page's own picks are out of sight.)
+        if self.person_view.is_some() && self.person_find.is_none() && !self.person_selected.is_empty() {
+            return self.person_selected.iter().cloned().collect();
+        }
         match &self.loaded {
             Some(loaded) => self.filmstrip.targets(Some(&loaded.path)),
             None => Vec::new(),
@@ -3713,7 +3782,7 @@ impl App {
 
     /// Ask for a folder, then export every one of `targets` into it.
     fn start_batch(&mut self, targets: Vec<PathBuf>) {
-        let mut dialog = rfd::FileDialog::new().set_title(format!("Export {} photos to folder", targets.len()));
+        let mut dialog = rfd::FileDialog::new().set_title(if targets.len() == 1 { "Export 1 photo to folder".to_owned() } else { format!("Export {} photos to folder", targets.len()) });
         let start = self.presets.last_dir.clone().or_else(|| self.loaded.as_ref().and_then(|l| l.path.parent().map(PathBuf::from)));
         if let Some(dir) = start {
             dialog = dialog.set_directory(dir);
@@ -3751,7 +3820,7 @@ impl App {
             None => match batch.queue.pop_front() {
                 Some(next) => {
                     if open.as_ref() != Some(&next) {
-                        self.start_loading(next.clone(), ctx);
+                        self.load_photo(next.clone(), ctx);
                     }
                     batch.current = Some(next);
                     batch.exporting = false;
@@ -3769,7 +3838,7 @@ impl App {
                     if batch.quit {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     } else if let Some(back) = batch.return_to.filter(|p| open.as_ref() != Some(p)) {
-                        self.start_loading(back, ctx);
+                        self.load_photo(back, ctx);
                     }
                     return; // the batch is finished and stays removed
                 }
@@ -3810,9 +3879,14 @@ impl App {
         self.export_dialog_for(targets, ctx);
     }
 
-    /// Export `targets`: one open photo through a save dialog, several into a folder.
+    /// Whether `targets` is just the open photo.
+    fn only_open(&self, targets: &[PathBuf]) -> bool {
+        matches!((targets, &self.loaded), ([one], Some(loaded)) if *one == loaded.path)
+    }
+
+    /// Export `targets`: the open photo through a save dialog, others into a folder.
     fn export_dialog_for(&mut self, targets: Vec<PathBuf>, ctx: &egui::Context) {
-        if targets.len() > 1 {
+        if !targets.is_empty() && !self.only_open(&targets) {
             self.start_batch(targets);
             return;
         }
@@ -4074,7 +4148,7 @@ impl App {
         if export_now {
             if self.export_dng {
                 let targets = self.export_targets();
-                if targets.len() > 1 {
+                if !targets.is_empty() && !self.only_open(&targets) {
                     self.start_dng(targets, self.export_dng_embed, ctx);
                 } else {
                     self.export_dng_file(ctx);
@@ -5711,10 +5785,8 @@ impl App {
             row.context_menu(|ui| {
                 if stopped_here {
                     if ui.button("Use the shared library again").on_hover_text("Go back to the people, names and search shared by the other computers").clicked() {
-                        self.share_result = Some(match self.library.share_again(&f, ui.ctx()) {
-                            Ok(()) => (format!("This computer shares {} again.", f.display()), true),
-                            Err(e) => (e, false),
-                        });
+                        let all = self.library.shared_with(&f, true);
+                        self.library.share_again(&all);
                         ui.close_menu();
                     }
                 } else if !shared && ui.button("Share this library…").on_hover_text("Use the same people, names and search on other computers (another PC, a Mac) that add this folder to their library").clicked() {
@@ -5992,41 +6064,73 @@ impl App {
     fn share_windows(&mut self, ctx: &egui::Context) {
         freeze::step("share windows");
         if let Some(folder) = self.share_ask.clone() {
-            let (mut go, mut cancel) = (false, false);
-            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
-            egui::Window::new(format!("Share \u{201c}{name}\u{201d}")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-                ui.set_max_width(460.0);
-                ui.label(format!("Other computers that add {} to their library (another PC, or a Mac where it appears under /Volumes) will see the same people, names, keywords and search as this one, and changes made on either show on the other within seconds.", folder.display()));
+            // The folder it is in, when that holds more of the library (Photos, with a folder per
+            // year): sharing them together is offered first. Asked on that folder itself (in the
+            // folder tree), only that.
+            let in_library = self.library.folders().iter().any(|f| store::same_folder(f, &folder));
+            let top = if in_library { folder.parent().map(Path::to_path_buf) } else { Some(folder.clone()) };
+            let together = top.as_ref().map(|t| self.library.to_share(t)).unwrap_or_default();
+            let top = top.filter(|_| !in_library || together.len() > 1);
+            let (mut all, mut one, mut cancel) = (false, false, false);
+            let name = store::folder_name(&folder);
+            let top_name = top.as_deref().map(store::folder_name).unwrap_or_default();
+            if !in_library && together.is_empty() {
+                self.share_ask = None;
+                self.share_result = Some((format!("The library folders in {top_name} are shared already. On the other computer, add {top_name} to the library."), true));
+                return;
+            }
+            egui::Window::new(format!("Share \u{201c}{}\u{201d}", if top.is_some() { &top_name } else { &name })).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                if top.is_some() {
+                    let names: Vec<String> = together.iter().map(|f| store::folder_name(f)).collect();
+                    ui.label(format!("{} library folder{} in {top_name} can be shared: {}.", together.len(), if together.len() == 1 { "" } else { "s" }, names.join(", ")));
+                    ui.add_space(6.0);
+                    ui.label(format!("On the other computer (another PC, or a Mac, where it appears under /Volumes), add {top_name} to the library: every shared folder in it comes along, with the same people, names, keywords and search. Folders of {top_name} you add to the library later are shared too."));
+                } else {
+                    ui.label(format!("Other computers that add {} to their library (another PC, or a Mac, where it appears under /Volumes) will see the same people, names, keywords and search as this one.", folder.display()));
+                }
                 ui.add_space(6.0);
-                ui.label(ui::dim("Develop keeps this library's face and search data in a hidden folder inside it, .develop. Your photos and their .dvlp files don't change. This computer keeps a copy of the names, for when the folder can't be reached.", 11.5));
+                ui.label("Changes made on one computer show on the others within seconds.");
                 ui.add_space(6.0);
-                ui.label(ui::dim("If two computers rename the same person at about the same time, the later name is kept. New photos are read by one computer only, whichever gets there first.", 11.5));
+                ui.label(ui::dim("Develop keeps each shared folder's face and search data in a hidden folder inside it, .develop. Your photos and their .dvlp files don't change. A backup of the library data is made first, and this computer keeps a copy of the names for when the folder can't be reached.", 11.5));
+                ui.add_space(6.0);
+                ui.label(ui::dim("With a big library this can take several minutes; Develop can't be used meanwhile. If two computers rename the same person at about the same time, the later name is kept.", 11.5));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui::button(ui, "Share", egui::vec2(90.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked() {
-                        go = true;
+                    if top.is_some() {
+                        let label = if together.len() == 1 { "Share it".to_owned() } else { format!("Share all {}", together.len()) };
+                        all = ui::button(ui, &label, egui::vec2(0.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
+                    }
+                    if in_library {
+                        let (label, look) = if top.is_some() { (format!("Only {name}"), ui::Look::bordered()) } else { ("Share".to_owned(), ui::Look::primary()) };
+                        one = ui::button(ui, &label, egui::vec2(0.0, 28.0), look, theme::font(12.5), None).clicked();
                     }
                     if ui::button(ui, "Cancel", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked() {
                         cancel = true;
                     }
                 });
             });
-            if cancel {
+            all |= top.is_some() && std::env::var_os("DEVELOP_SHARE_NOW").is_some();
+            if cancel || all || one {
                 self.share_ask = None;
             }
-            if go {
-                self.share_ask = None;
-                self.share_result = Some(match self.library.share(&folder, ctx) {
-                    Ok(()) => (format!("{} is now shared. On the other computer, add the same folder to the library (on a Mac, the share under /Volumes): its people and names will be there.", folder.display()), true),
-                    Err(e) => (e, false),
-                });
+            if all {
+                self.library.share(together, top);
+            } else if one {
+                self.library.share(vec![folder], None);
             }
         }
         if let Some(folder) = self.unshare_ask.clone() {
             let (mut here, mut everyone, mut cancel) = (false, false, false);
-            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
+            let with = self.library.shared_with(&folder, false);
+            let name = if with.len() > 1 { format!("{} folders", with.len()) } else { store::folder_name(&folder) };
             egui::Window::new(format!("Stop sharing \u{201c}{name}\u{201d}")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
                 ui.set_max_width(470.0);
+                if with.len() > 1 {
+                    let names: Vec<String> = with.iter().map(|f| store::folder_name(f)).collect();
+                    ui.label(format!("These are shared together, and stop together: {}.", names.join(", ")));
+                    ui.add_space(6.0);
+                }
                 ui.label("Either way, this computer keeps a full copy of the library's people, names and search data, and carries on as a library of its own. Your photos and their .dvlp files don't change.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Stop on this computer").font(theme::bold(12.5)).color(theme::TEXT_BRIGHT));
@@ -6052,7 +6156,7 @@ impl App {
             }
             if here || everyone {
                 self.unshare_ask = None;
-                self.share_result = Some(match self.library.stop_sharing(&folder, everyone, ctx) {
+                self.share_result = Some(match self.library.stop_sharing(&with, everyone, ctx) {
                     Ok(text) => (text, true),
                     Err(e) => (e, false),
                 });
@@ -6793,6 +6897,9 @@ impl App {
         let mut maybe_drag: Option<usize> = None;
         // Possible matches to add to this person: (from person, photo).
         let mut confirm: Vec<(u32, PathBuf)> = Vec::new();
+        // Photos to export, from the right-click menu.
+        let mut export: Option<Vec<PathBuf>> = None;
+        let can_export = self.batch.is_none() && self.export_job.is_none() && self.dng_job.is_none();
         let who = name.clone().unwrap_or_else(|| "this person".to_owned());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -7093,6 +7200,14 @@ impl App {
                                     reveal_in_folder(&face.photo);
                                     ui.close_menu();
                                 }
+                                ui.separator();
+                                // A picked photo: all the picked ones; another photo goes alone.
+                                let many = if picked { self.person_selected.len() } else { 1 };
+                                let label = if many > 1 { format!("Export {many} photos…") } else { "Export…".to_owned() };
+                                if ui.add_enabled(can_export, egui::Button::new(label)).clicked() {
+                                    export = Some(if picked { self.person_selected.iter().cloned().collect() } else { vec![face.photo.clone()] });
+                                    ui.close_menu();
+                                }
                             });
                     });
                 }
@@ -7140,6 +7255,14 @@ impl App {
                                     reveal_in_folder(&face.photo);
                                     ui.close_menu();
                                 }
+                                ui.separator();
+                                // A picked photo: all the picked ones; another photo goes alone.
+                                let many = if picked { self.maybe_selected.len() } else { 1 };
+                                let label = if many > 1 { format!("Export {many} photos…") } else { "Export…".to_owned() };
+                                if ui.add_enabled(can_export, egui::Button::new(label)).clicked() {
+                                    export = Some(if picked { self.maybe_selected.iter().cloned().collect() } else { vec![face.photo.clone()] });
+                                    ui.close_menu();
+                                }
                             });
                     });
                 }
@@ -7185,7 +7308,7 @@ impl App {
                 }
             }
         }
-        if !ui.ctx().wants_keyboard_input() && !self.person_selected.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+        if !ui.ctx().wants_keyboard_input() && !self.export_open && !self.person_selected.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
             remove = self.person_selected.iter().cloned().collect();
         }
         // While dragging: a small copy of the photo beside the pointer (not under it, so the
@@ -7223,7 +7346,7 @@ impl App {
             self.refresh_names(touched.unwrap_or_default());
             self.maybe_selected.clear();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().wants_keyboard_input() {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().wants_keyboard_input() && !self.export_open {
             back = true;
         }
         if let Some(new_name) = rename.filter(|n| !n.is_empty()) {
@@ -7272,6 +7395,9 @@ impl App {
         self.drop_hint = None;
         if back {
             self.person_view = None;
+        }
+        if let Some(targets) = export {
+            self.apply_action(filmstrip::Action::Export(targets), &ctx);
         }
         if let Some(photo) = open {
             // The filmstrip shows this person's photos, with the one opened.
@@ -8318,6 +8444,7 @@ impl eframe::App for App {
             self.starting_frame(ctx);
         } else {
             self.frame(ctx);
+            self.library_work(ctx);
         }
         freeze::frame_end();
         if let Some(file) = std::env::var_os("DEVELOP_FRAMES") {
@@ -8330,6 +8457,32 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Share library folders, or take in ones another computer shared: with the library put away
+    /// and the start-up box showing, when nothing else is under way.
+    fn library_work(&mut self, ctx: &egui::Context) {
+        if !self.remember {
+            return;
+        }
+        self.library.look_for_shared(ctx);
+        let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down());
+        if busy {
+            return;
+        }
+        if let Some(work) = self.library.take_work() {
+            self.store.flush(true);
+            self.starting = Some(Starting::begin(ctx, work));
+            // People are numbered afresh when read again.
+            self.person_view = None;
+            self.person_view_data = None;
+            self.person_check = None;
+            self.person_find = None;
+            self.person_return = None;
+            self.person_selected.clear();
+            self.maybe_selected.clear();
+            ctx.request_repaint();
+        }
+    }
+
     /// One frame of the app: in a window, or run without one for exports (headless.rs).
     /// While the library is read: only the start-up box (nothing else runs, so nothing can be
     /// saved over the library before it is in). Then the library goes in, and the window
@@ -8343,11 +8496,20 @@ impl App {
                     s.target = f;
                     s.step = step;
                 }
-                StartMsg::Done(library) => done = Some(library),
+                StartMsg::Done(library, told) => done = Some((library, told)),
             }
         }
-        if let Some(library) = done {
+        if s.sharing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            if done.is_none() && ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        if let Some((library, told)) = done {
             self.library = library;
+            if told.is_some() {
+                self.share_result = told;
+            }
             self.starting = None;
             if let Some(n) = self.person_at_start.take() {
                 let id = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.list().get(n).map(|e| e.0));
@@ -8370,7 +8532,8 @@ impl App {
                 ctx.load_texture("start-logo", egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), egui::TextureOptions::LINEAR)
             })
             .clone();
-        let (shown, step) = (s.shown, s.step.clone());
+        let (shown, step, sharing) = (s.shown, s.step.clone(), s.sharing && s.target == 0.0);
+        let written = store::WRITTEN.load(std::sync::atomic::Ordering::Relaxed) - s.written;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::CANVAS)).show(ctx, |ui| {
             let size = egui::vec2(560.0, 300.0);
             let rect = egui::Rect::from_center_size(ui.max_rect().center(), size);
@@ -8392,7 +8555,11 @@ impl App {
             p.text(egui::pos2(left, rect.top() + 172.0), egui::Align2::LEFT_TOP, format!("By {author}"), theme::font(12.0), theme::TEXT);
             p.text(egui::pos2(left, rect.top() + 192.0), egui::Align2::LEFT_TOP, format!("\u{a9} {COPYRIGHT_YEAR} {author}. Free software under the GNU GPL 3.0 or later license."), theme::font(11.0), theme::FADED);
             // What is being read, and how far along.
-            let what = if step == "done" { "Opening\u{2026}".to_owned() } else { format!("Reading the library: {step}\u{2026}") };
+            let what = if step == "done" {
+                "Opening\u{2026}".to_owned()
+            } else if sharing {
+                format!("Sharing: {step}\u{2026} {written} files written. Please keep Develop open.")
+            } else { format!("Reading the library: {step}\u{2026}") };
             p.text(egui::pos2(left, rect.top() + 232.0), egui::Align2::LEFT_TOP, what, theme::font(12.0), theme::TEXT);
             p.text(egui::pos2(right, rect.top() + 232.0), egui::Align2::RIGHT_TOP, format!("{:.0}%", shown * 100.0), theme::bold(12.0), theme::TEXT);
             let bar = egui::Rect::from_min_max(egui::pos2(left, rect.top() + 256.0), egui::pos2(right, rect.top() + 262.0));
@@ -8660,6 +8827,9 @@ impl App {
                         folder = self.explorer.show(ui, self.filmstrip.dir());
                         if let Some(folder) = self.explorer.move_request.take() {
                             self.ask_move(folder);
+                        }
+                        if let Some(top) = self.explorer.share_request.take() {
+                            self.share_ask = Some(top);
                         }
                         if let Some((f, add)) = self.explorer.library_change.take() {
                             if add {

@@ -32,6 +32,8 @@ pub struct Explorer {
     /// add to or take out of the library with the right-click menu (taken by the app).
     pub library: Vec<PathBuf>,
     pub library_change: Option<(PathBuf, bool)>,
+    /// A folder holding library folders, to share them all (taken by the app).
+    pub share_request: Option<PathBuf>,
     /// A folder the user asked to move (Move to…), taken by the app.
     pub move_request: Option<PathBuf>,
     roots: Vec<PathBuf>,
@@ -167,6 +169,7 @@ impl Explorer {
         Self {
             library: Vec::new(),
             library_change: None,
+            share_request: None,
             move_request: None,
             roots,
             children: HashMap::new(),
@@ -433,6 +436,10 @@ impl Explorer {
                     let (text, add) = if in_library { ("Remove from Library", false) } else { ("Add to Library", true) };
                     if ui.button(text).on_hover_text("The library is the folders searched together, with their faces and keywords (Faces & Metadata)").clicked() {
                         change = Some((f.clone(), add));
+                        ui.close_menu();
+                    }
+                    if self.library.iter().any(|l| crate::store::inside(l, f)) && ui.button("Share its library folders…").on_hover_text("Use the same people, names and search on other computers: they add this folder, and every library folder in it comes along").clicked() {
+                        self.share_request = Some(f.clone());
                         ui.close_menu();
                     }
                 }

@@ -275,25 +275,45 @@ next time Develop opens.
 ### Sharing a library
 
 One library can be used on several computers, for example a PC and a Mac sharing photos on a
-file server. Right-click a library folder under **LIBRARY** and choose **Share this library…**.
+file server. One computer shares it; the others add the same folder to their library.
 
-- Develop keeps the library's face and search data in a hidden `.develop` folder inside it. Your
-  photos and their `.dvlp` files don't change.
-- On the other computer, add the same folder to its library (on a Mac, the share under
-  `/Volumes`). Its people, names, keywords and search are there straight away, without reading
-  the photos again.
+**Share it.** If your library is several folders inside one (a `Photos` folder with a folder per
+year), share them together: right-click any of them under **LIBRARY**, choose **Share this
+library…**, then **Share all N**. (**Only 2019** shares just that one.) Or right-click `Photos`
+under Folders and choose **Share its library folders…**. Sharing a big library can take several
+minutes, and Develop can't be used meanwhile; keep it open until it is done.
+
+**Add it on the other computer.** Connect to the share first (on a Mac, in Finder: **Go > Connect
+to Server**, `smb://computer/share`), then add `Photos` with **+ Add**. Every shared folder in it
+comes along, each as a library folder of its own, with its people, names, keywords and search,
+without reading the photos again. Adding just one of the folders works too. Folders in `Photos`
+that are not in the first computer's library are not added.
+
+- **Folders added later** are shared too: add `2027` from `Photos` to the library on one computer,
+  and it appears on the others within a few minutes.
+- If the other computer had added `Photos` before it was shared, it changes over to the shared
+  folders by itself within a few minutes. Anything it was reading stops.
+- **Remove from Library** takes a folder out on this computer only, and it stays out until you add
+  `Photos` again.
+- Develop keeps each shared folder's face and search data in a hidden `.develop` folder inside it.
+  Your photos and their `.dvlp` files don't change. The computers need to be allowed to change
+  files there, not only read them.
+- Before sharing, Develop makes a backup of its library data: `library-before-sharing-<date>` in
+  the [settings folder](#9-where-your-edits-are-kept).
 - Changes made on one computer show on the other within seconds. New photos are read by one
   computer only, whichever gets there first.
-- Nothing is overwritten: when both computers change things at once, both changes are kept. If
-  two computers rename the same person at about the same time, the later name wins; a name given
-  on another computer shows which computer gave it, for example "named on MacBook-Air".
+- When both computers change things at once, both changes are kept. If two computers rename the
+  same person at about the same time, the later name wins; a name given on another computer shows
+  which computer gave it, for example "named on MacBook-Air".
 - Each computer also keeps its own copy of the names, for when the folder can't be reached.
 - **Stop sharing…** offers **Stop on this computer** (the others carry on; come back later with
-  **Use the shared library again**) or **Stop for everyone** (the `.develop` folder is renamed
-  `.develop-stopped-<date>` and kept as a backup). Either way, this computer keeps a full copy and
-  carries on as a library of its own.
+  **Use the shared library again**) or **Stop for everyone** (each `.develop` folder is renamed
+  `.develop-stopped-<date>` and kept as a backup). Folders shared together stop together. Either
+  way, this computer keeps a full copy and carries on as a library of its own.
 
-Every computer sharing a library needs Develop 0.5.0 or later.
+Every computer sharing a library needs the same version of Develop. Versions 0.5.0 to 0.5.4 can
+lose faces when two computers change the same folder at once, and don't bring in all the folders
+of `Photos`: update them all first.
 
 ### Moving a folder
 
@@ -739,6 +759,12 @@ of the dialog and choose where to save. With several photos selected, each is ex
 own settings into a folder you choose, with a progress bar. When it is finished, Develop says so;
 **Show in folder** opens that folder, with the exported photo selected.
 
+**On a person's page** (the People view), pick photos (click, Ctrl-click, Shift-click or **Select
+all**) and Export works on those: the button reads **Export N photos…**. Or right-click one of them
+and choose **Export N photos…**, which goes straight to choosing the folder and uses your last
+export settings. With nothing picked there, the button exports the filmstrip's selection or the
+open photo, as usual.
+
 **Preset:** keep the export settings below under a name (**Save**), pick one, or **Delete** it.
 
 **Format**
@@ -814,6 +840,8 @@ on a Mac.
 | `crop-presets.tsv` | Your saved crop ratios |
 | `session.tsv` | The folder and photo to reopen |
 | `network.tsv` | Computers and shares added to Network |
+| `shared-groups.txt` | Folders whose shared libraries this computer follows |
+| `library-before-sharing-<date>/` | Backup of the library data, made before sharing |
 | `photo-settings.tsv` | Edits for photos in folders that cannot be written to |
 | `update-skip.txt` | A version you chose to skip |
 | `layout.tsv` | Panel sizes, the left panel's tab, the grid view and its thumbnail size |
@@ -986,8 +1014,10 @@ Other `--name value` options set sliders for testing.
 - **Finding faces makes the computer busy.** Click **Pause**; it stays paused until you resume it.
 - **A move stopped part-way.** Run **Move to…** again with the same destination: it checks what
   is already there and carries on. Nothing was removed that wasn't safely copied.
-- **A shared library doesn't show the other computer's changes.** Check that both computers can
-  reach the folder and run Develop 0.5.0 or later; changes show within seconds.
+- **A shared library doesn't show the other computer's people.** Check that one computer has
+  shared it (it says "shared" beside the folder under **LIBRARY**), that both have the same version
+  of Develop, and that both can reach the folder. On a Mac, connect to the share in Finder before
+  opening Develop.
 - **Graphics problems.** The top bar shows which graphics system Develop uses; updating the
   graphics driver usually helps.
 - **macOS says the app is damaged or will not open.** See the README's

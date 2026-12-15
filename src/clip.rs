@@ -377,7 +377,9 @@ impl Pictures {
         let mut merged = Vec::new();
         {
             let summaries = self.summaries();
-            for (i, files) in all.iter_mut().enumerate() {
+            // This computer's own files last: what moves to a shared folder is written there before
+            // it is removed here.
+            for (i, files) in all.iter_mut().enumerate().rev() {
                 let place = files.place.clone();
                 let hashes: HashMap<std::path::PathBuf, u64> = summaries.iter().filter(|(f, _)| crate::store::place_of(&places, f) == i).map(|(f, (h, _))| (f.clone(), *h)).collect();
                 let text = |folder: &std::path::Path| -> String {
@@ -443,7 +445,7 @@ impl Pictures {
 
     /// Keep the data in these places from now on, and write everything there.
     pub fn use_places(&mut self, places: &[crate::store::Place]) {
-        self.files = places.iter().map(|pl| crate::store::Files::at(pl, "content")).collect();
+        self.files = crate::store::Files::for_places(std::mem::take(&mut self.files), places, "content");
         self.save_all();
     }
 
