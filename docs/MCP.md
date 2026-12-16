@@ -394,7 +394,7 @@ brought inside it.
 | `noise_luminance`, `noise_color` | 0 to 100 | Noise Reduction (any photo, JPEGs included): grain in brightness, and colour blotches. Default 0 (off) |
 | `noise_luminance_detail`, `noise_luminance_contrast` | 0 to 100 | Defaults 50 and 0; act only when `noise_luminance` is above 0 |
 | `noise_color_detail`, `noise_color_smoothness` | 0 to 100 | Defaults 50 and 50; act only when `noise_color` is above 0 |
-| `profile` | name | `Develop` (its own colour, soft contrast), `Standard` (earlier built-in colour), `Linear`, an installed Adobe profile by its name in Develop, such as `Adobe Color (approx.)`, or `Default`: what Develop opens new photos with, `Develop` for nearly all raws. An empty name means the default of versions before 0.5.5 |
+| `profile` | name | `Develop` (its own colour), `Standard` (earlier built-in colour), `Linear`, an installed Adobe profile by its name in Develop, such as `Adobe Color (approx.)`, or `Default`: what Develop opens new photos with, `Develop` for nearly all raws. An empty name means the default of versions before 0.5.5 |
 | `shadow_fade` | 0 to 100 | With the `Develop` profile only: how much colour very dark tones lose. Default 100 |
 | `curve` | list of `[x, y]` | Tone curve points, 0 to 1, e.g. `[[0,0],[0.5,0.56],[1,1]]` lifts the midtones |
 | `curve_highlights`, `curve_lights`, `curve_darks`, `curve_shadows` | -100 to 100 | The tone curve's regions |
@@ -412,8 +412,8 @@ brought inside it.
 `get_settings` also reports `retouch_spots` (how many heal and clone spots the photo has),
 `masks` (the names of the photo's masks: sliders painted onto parts of the photo) and
 `ai_denoise`. Those, retouching and masks themselves, are changed in the app.
-So are the **Auto** looks (Neutral, Portrait, Punchy): they set the same tone and colour sliders
-listed here, so their values show up in `get_settings`.
+So are the **Auto** looks (Neutral, Portrait, Punchy): they set the same tone, white balance,
+colour and detail sliders listed here (and AI denoise on a noisy raw), so their values show up in `get_settings`.
 
 ## Checking an edit with numbers
 

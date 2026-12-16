@@ -386,6 +386,18 @@ fn curve_lookup(x: f32) -> f32 {
     return textureSampleLevel(curve_table, texture_sampler, coord, 0.0).r;
 }
 
+// How far a colour has run into its limit, for any hue: below LIMIT_FROM nothing changes; from there
+// to LIMIT_FULL each channel eases towards its limit instead of stopping at it.
+const LIMIT_FROM: f32 = 0.35;
+const LIMIT_FULL: f32 = 1.0;
+const LIMIT_GAIN: f32 = 1.6;
+fn ease_to_limit(x: vec3<f32>) -> vec3<f32> {
+    let w = smoothstep(LIMIT_FROM, LIMIT_FULL, max(x.r, max(x.g, x.b)));
+    let g = max(x, vec3<f32>(0.0)) * LIMIT_GAIN;
+    let g2 = g * g;
+    return mix(x, g / sqrt(sqrt(vec3<f32>(1.0) + g2 * g2)), w);
+}
+
 // Built-in "Standard" curve: an exponential shoulder times a toe that keeps deep shadows dark.
 fn fitted_curve(x: vec3<f32>) -> vec3<f32> {
     let toe = vec3<f32>(0.22) + 0.78 * smoothstep(vec3<f32>(0.0), vec3<f32>(0.20), x);
@@ -1323,13 +1335,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // Profile curve from the lookup table, applied the way Adobe does: the brightest and
         // darkest channels go through the curve and the middle one keeps its relative
         // position between them, which preserves hue.
-        let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+        // input.z = the brightness the table ends at, when that is above white.
+        let c = clamp(color / max(params.input.z, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
         let hi = max(c.r, max(c.g, c.b));
         let lo = min(c.r, min(c.g, c.b));
         let hi2 = curve_lookup(hi);
         let lo2 = curve_lookup(lo);
-        let scale = (hi2 - lo2) / max(hi - lo, 1e-6);
-        color = select(vec3<f32>(lo2) + (c - vec3<f32>(lo)) * scale, vec3<f32>(hi2), hi - lo < 1e-6);
+        // With room above white, a colour that nears its limit, whatever its hue, gives way
+        // gradually: its channels ease off one after the other, so it blends into white instead of
+        // changing at the line where a channel runs out.
+        var m = c;
+        if (params.input.z > 1.0) {
+            m = ease_to_limit(c * params.input.z);
+        }
+        let m_hi = max(m.r, max(m.g, m.b));
+        let m_lo = min(m.r, min(m.g, m.b));
+        let scale = (hi2 - lo2) / max(m_hi - m_lo, 1e-6);
+        color = select(vec3<f32>(lo2) + (m - vec3<f32>(m_lo)) * scale, vec3<f32>(hi2), m_hi - m_lo < 1e-6);
         // Optional extra contrast on top of the profile (the "Adobe Color" approximation):
         // an S-curve around 0.47 with matching slopes on both sides, per channel, so shadows
         // deepen and gain saturation while black and white stay put.

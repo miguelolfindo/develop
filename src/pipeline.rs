@@ -475,7 +475,8 @@ impl ImageRenderer {
         height: u32,
         region: [f32; 4],
     ) -> Result<Vec<u16>, String> {
-        let tile = EXPORT_TILE;
+        // Small pictures need no full tile (rows must stay a multiple of 256 bytes: 32 pixels).
+        let tile = EXPORT_TILE.min(width.max(height).max(1).div_ceil(32) * 32);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("export tile"),
             size: wgpu::Extent3d { width: tile, height: tile, depth_or_array_layers: 1 },

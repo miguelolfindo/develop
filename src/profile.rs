@@ -69,6 +69,9 @@ pub struct ProfileRender {
     pub post_contrast: f32,
     /// How strongly dark tones lose colour (0 = not at all; Develop's own profiles use 1).
     pub shadow_fade: f32,
+    /// The brightness `curve` ends at (1 = white). Above 1, light brighter than white still has its
+    /// place on the curve, so the colours around a sunset melt into the sun without an edge.
+    pub curve_white: f32,
     pub hue_sat: Option<GpuTable>,
     pub look: Option<GpuTable>,
     /// RGBA half-float bits, CURVE_LUT_SIZE texels, curve value in the red channel.
@@ -86,6 +89,7 @@ pub fn builtin(camera: &CameraColor, fitted_curve: bool) -> ProfileRender {
         pre_saturation: 0.85,
         post_contrast: 1.0,
         shadow_fade: 0.0,
+        curve_white: 1.0,
         hue_sat: None,
         look: None,
         curve: None,
@@ -232,6 +236,7 @@ pub fn from_dcp(
         pre_saturation: 1.0,
         post_contrast,
         shadow_fade: 0.0,
+        curve_white: 1.0,
         hue_sat,
         look: dcp.look.as_ref().map(|t| gpu_table(t, None)),
         curve: Some(curve_lut(points)),
@@ -270,8 +275,9 @@ pub struct Own {
     warm: Mat3,
     day: Mat3,
     general: bool,
-    /// Tone curve points (linear in, linear out).
+    /// Tone curve points: linear in, as a share of `curve_white`; linear out.
     curve: Vec<[f32; 2]>,
+    curve_white: f32,
     exposure: f32,
     shadow_fade: f32,
     tables: Option<(HsvTable, HsvTable)>,
@@ -299,7 +305,8 @@ fn parse_own(text: &str) -> Option<Own> {
         (data.len() == hues * sats * vals).then_some(HsvTable { hues, sats, vals, data, srgb_value_axis: false })
     };
     let number = |key: &str| get(key).and_then(|v| v.first().copied()).unwrap_or(0.0);
-    Some(Own { warm, day, general, curve, exposure: number("exposure"), shadow_fade: number("shadow_fade"), tables: table("table_warm").zip(table("table_day")) })
+    let curve_white = get("curve_white").and_then(|v| v.first().copied()).unwrap_or(1.0).max(1.0);
+    Some(Own { warm, day, general, curve, curve_white, exposure: number("exposure"), shadow_fade: number("shadow_fade"), tables: table("table_warm").zip(table("table_day")) })
 }
 
 /// Develop's own profile for `camera` ("Sony ILCE-7RM5"), or the general one.
@@ -341,6 +348,7 @@ pub fn from_own(own: &Own, camera: &CameraColor, kelvin: f32, baseline_exposure:
         pre_saturation: 1.0,
         post_contrast: 1.0,
         shadow_fade: own.shadow_fade * fade.clamp(0.0, 1.0),
+        curve_white: own.curve_white,
         hue_sat: own.tables.as_ref().map(|(w, d)| gpu_table(w, Some((d, warm)))),
         look: None,
         curve: Some(curve_lut(&own.curve)),

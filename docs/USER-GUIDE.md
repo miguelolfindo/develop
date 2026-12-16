@@ -506,21 +506,45 @@ Versions are kept in the photo's `.dvlp` file, so they travel with it, and appea
 
 ### Auto
 
-One click for a good start. Develop looks at how bright and how colourful the photo is, and sets the
-sliders to suit it.
+One click for a good start. Develop works on the photo in steps, and checks how the picture looks after
+each one:
 
-- **Neutral:** evens out brightness and contrast, without a style of its own.
-- **Portrait:** softer and a little brighter, with gentler colour. It does not look for faces, so it
-  suits any photo you want soft.
-- **Punchy:** more contrast, deeper blacks and stronger colour.
+1. **Middle tones:** Exposure brings the bulk of the photo towards the middle of the histogram, with
+   Highlights and Shadows for what falls outside. Night photos and sunsets go only part of the way, so
+   they keep their mood, and bright photos stay bright.
+2. **Whites, then blacks:** out to the right and left ends of the histogram.
+3. **White balance:** a gentle correction when there is enough grey, or skin, to go by. If you have set the
+   white balance yourself, it is left alone.
+4. **Colour and detail:** Vibrance, Saturation, Texture, Clarity, and Dehaze for a hazy photo. Gentler
+   when there are faces.
+5. **Noise:** on a noisy raw photo it switches on [AI Denoise](#detail); on a noisy JPEG or other picture
+   it raises **Luminance** noise reduction.
+
+The looks:
+
+- **Neutral:** evens everything out, without a style of its own.
+- **Portrait:** softer and a little brighter, with gentler colour and detail. It suits any photo you want
+  soft.
+- **Punchy:** more contrast, deeper blacks, stronger colour and crisper detail.
 - **Strength** appears once a look is on: 100 is the whole look, 0 none of it. Double-click its name
   to go back to 100.
 
-A look replaces the Tone sliders, Vibrance and Saturation, and nothing else: white balance, crop,
+A look replaces the Tone sliders, Vibrance and Saturation, and adds to the other sliders above. Crop,
 profile, curves and masks stay as they are. You can move any slider afterwards, and Strength keeps
-what you changed. Click the same look again to take it off (those sliders go to 0); **Undo** brings
-back what you had. Auto goes by the whole picture, so a person against a bright window, snow, or a
-scene lit in a single colour may need a hand with Exposure. Night photos are brightened but stay night photos.
+what you changed. Click the same look again to take it off: the Tone sliders, Vibrance and Saturation go
+to 0, and the rest back to what they were. **Undo** brings back what you had. Auto goes by the whole
+picture, so a person against a bright window, or a scene lit in a single colour, may need a hand with
+Exposure.
+
+When Auto switches on AI Denoise, the photo is opened again, which takes some seconds. Strength does not
+change AI Denoise; taking the look off switches it off again. If you prefer the grain, switch **AI Denoise**
+off under Detail.
+
+**Several photos at once:** select them in the filmstrip or the [grid](#filmstrip), then click a look. Develop
+opens each photo in turn, works out the look for that photo, and saves it; then the photo you had open
+comes back. **Cancel** stops after the current photo. A look replaces any Tone, Vibrance and Saturation
+edits those photos already had; to go back, open a photo and use **Undo** (until you close Develop). Noisy
+raw photos get AI Denoise, which runs when you next open or export each one.
 
 After you open another photo, the sliders stay where they were but the look is no longer marked and
 Strength is hidden.
@@ -531,14 +555,14 @@ Strength is hidden.
   replaces the Color Mixer with the [B&W Mix](#black-and-white-mix), and switches off Vibrance
   and Saturation.
 - **Profile:** how the camera's colours and base tone are rendered:
-  - **Develop:** Develop's own colour, and what new raw photos open with. Contrast is soft and shadows
-    are open, as a calm start for your own grading. It is made from measurements of 17 cameras
+  - **Develop:** Develop's own colour, and what new raw photos open with. Contrast is natural,
+    and bright colours of every kind fade gradually into white. It is made from measurements of 17 cameras
     (Canon EOS 100D, 200D, 1D X Mark II, 5D, 5D Mark II, III and IV, 5DS, M and R5; Hasselblad
     L1D-20c; Nikon D810 and D850; Sony a6400, a7 III, a7R III and a9). The Sony a7R V uses the
     a7R III's, and every other camera a general correction.
   - **Adobe camera profiles** (Adobe Color, Adobe Standard and others) when Lightroom or Camera
     Raw is installed on the computer, including an approximation of Adobe Color.
-  - **Standard (built-in):** Develop's earlier colour, with more contrast.
+  - **Standard (built-in):** Develop's earlier colour.
   - **Linear:** no base curve: flat and dark, exactly what the sensor recorded.
 
   Each photo remembers its own profile. Photos edited before 0.5.5 keep the one they had, so they look
@@ -1030,7 +1054,7 @@ Other `--name value` options set sliders for testing.
 
 - **A photo opens dark, flat or with odd colours.** Check the **Profile**: Linear is flat and dark
   on purpose; pick Develop, Standard or an Adobe profile.
-- **New photos look softer than before 0.5.5.** They open with the Develop profile. For the earlier look,
+- **New photos look different from before 0.5.5.** They open with the Develop profile. For the earlier look,
   choose the Adobe profile you had, or Standard, under **Profile**. For more contrast, try **Auto > Punchy**.
 - **Colours look different from another raw editor.** Expected: every raw editor renders colour its
   own way. Try another **Profile**.

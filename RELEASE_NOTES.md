@@ -3,8 +3,8 @@
 New colour for raw photos, one-click Auto looks, a whole photo collection shared between computers in
 one go, better and safer face recognition, and a fix that keeps faces safe in shared libraries.
 
-**New raw photos will look different.** They now open with Develop's own colour: softer contrast and
-more open shadows, as a calm start for your own grading. Photos you have already edited keep the look
+**New raw photos will look different.** They now open with Develop's own colour: natural
+contrast, lively skin, and bright skies and lamps that blend gradually into white. Photos you have already edited keep the look
 they had. To go back on a photo, choose your Adobe profile or **Standard** under **Profile**.
 
 ### New
@@ -12,9 +12,17 @@ they had. To go back on a photo, choose your Adobe profile or **Standard** under
   and Hasselblad cameras, with a general correction for the others (the user guide lists them). The
   Sony a7R V uses the a7R III's measurements. **Shadow Fade** sets how much colour very dark tones
   lose, which hides colour noise when you lift shadows.
-- **Auto looks:** **Neutral**, **Portrait** and **Punchy**, one click each, worked out for every photo
-  from its own brightness and colour. They move the ordinary sliders, and **Strength** sets how far.
-  Works on raws and finished pictures such as JPEGs.
+- **Smooth highlights.** In the Develop profile, a bright colour of any kind (a sunset, a lamp, a red
+  light) fades gradually into white, without a hard edge around the brightest part.
+- **Auto looks:** **Neutral**, **Portrait** and **Punchy**, one click each. Develop works on the photo
+  step by step and checks the result each time: the middle tones first, then the whites, then the
+  blacks, then white balance, colour, texture, clarity and dehaze. Nights stay night, and bright photos
+  stay bright. It moves the ordinary sliders, and **Strength** sets how far. Works on raws and finished
+  pictures such as JPEGs.
+- **Auto on many photos at once:** select them in the filmstrip or grid and click a look. Each photo is
+  worked out on its own.
+- **Auto also checks for noise.** On a noisy raw photo it switches on **AI Denoise**; on a noisy JPEG it
+  uses the Noise Reduction slider.
 - **Share all your library folders at once.** If your library is several folders inside one (a
   `Photos` folder with a folder per year), right-click any of them under Library, choose **Share
   this library…**, then **Share all**. Each stays a library folder of its own. Or right-click
@@ -60,8 +68,10 @@ they had. To go back on a photo, choose your Adobe profile or **Standard** under
   also brought in the deleted photos in its recycle bin, and the server's own thumbnails.
 
 ### Good to know
-- Auto goes by the whole picture. A person against a bright window, snow, or a scene in a single colour
-  may need a hand with Exposure.
+- Auto goes by the whole picture. A person against a bright window, or a scene in a single colour, may
+  need a hand with Exposure.
+- When Auto switches on AI Denoise, the photo is opened again, which takes some seconds. At full size
+  skin and cloth can look a little smooth; switch **AI Denoise** off under **Detail** if you prefer the grain.
 - The general correction has been checked on only a few cameras. If a colour looks wrong, try **Standard**.
 - An older Develop doesn't know the Develop profile: photos edited with it look different there.
 - **Update every computer that shares a library to 0.5.5** before using it again: an older version

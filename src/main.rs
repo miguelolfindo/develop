@@ -1232,6 +1232,10 @@ struct Batch {
     return_to: Option<PathBuf>,
     /// Close the app when finished (command-line batch).
     quit: bool,
+    /// Put this Auto look on each photo instead of exporting it.
+    look: Option<looks::Look>,
+    /// The photo whose new AI Denoise setting shows once it is opened again.
+    stale: Option<PathBuf>,
 }
 
 /// `stem.ext` in `dir`, or `stem-2.ext`, `stem-3.ext`... if that name is taken.
@@ -1363,6 +1367,8 @@ struct App {
     own_profile: Option<profile::Own>,
     /// The Auto look on the open photo, if one was picked since it was opened.
     look: Option<looks::Active>,
+    /// The look, and the settings, to bring back once the photo is open again (AI Denoise).
+    look_kept: Option<(PathBuf, looks::Active, settings::Saved)>,
     /// `--look`: 1..3 = Neutral, Portrait, Punchy, put on once the photo is ready (testing).
     pending_look: Option<(usize, f32)>,
     /// Tone curve (point curve and parametric regions) and Color Mixer of the open photo, the
@@ -1667,7 +1673,7 @@ impl App {
             // leave the remembered settings alone.
             remember: {
                 let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-                args.len() <= 2 || (args.len() == 4 && (args[2] == "--export-dialog" || args[2] == "--search" || args[2] == "--person")) || (args.len() == 5 && args[2] == "--move-preview")
+                args.len() <= 2 || std::env::var_os("DEVELOP_REMEMBER").is_some() || (args.len() == 4 && (args[2] == "--export-dialog" || args[2] == "--search" || args[2] == "--person")) || (args.len() == 5 && args[2] == "--move-preview")
             },
             folder_watch: None,
             outside: Default::default(),
@@ -1804,6 +1810,7 @@ impl App {
             shadow_fade: settings::SHADOW_FADE_DEFAULT,
             own_profile: None,
             look: None,
+            look_kept: None,
             pending_look: None,
             export: export::Settings::default(),
             export_open: false,
@@ -1897,6 +1904,9 @@ impl App {
                     exporting: false,
                     return_to: None,
                     quit: true,
+                    // `--batch-look <n>` before it: put this Auto look on them instead.
+                    look: args.iter().position(|a| a == "--batch-look").and_then(|i| args.get(i + 1)?.to_str()?.parse::<usize>().ok()).and_then(|n| looks::LOOKS.get(n.checked_sub(1)?)).map(|l| l.0),
+                    stale: None,
                 });
             }
         }
@@ -2529,6 +2539,16 @@ impl App {
                         self.thumb_shows = None;
                     }
                 }
+                // An Auto look is still on after the photo was opened again for AI Denoise.
+                if let Some((path, look, saved)) = self.look_kept.take() {
+                    if self.loaded.as_ref().is_some_and(|l| l.path == path) {
+                        if !self.remember {
+                            self.apply_saved(&saved);
+                            self.render_key = None;
+                        }
+                        self.look = Some(look);
+                    }
+                }
                 self.denoise = image.denoised;
                 if self.exposure_shift != 0.0 {
                     self.adjust.exposure = (self.adjust.exposure + std::mem::take(&mut self.exposure_shift)).clamp(-5.0, 5.0);
@@ -2611,84 +2631,179 @@ impl App {
     /// The sliders an Auto look sets, in the order of `looks::Values`.
     fn look_sliders(&self) -> looks::Values {
         let a = &self.adjust;
-        [a.exposure, (CONTRAST_UNITS * a.contrast.max(0.01).log2()).clamp(-100.0, 100.0), a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation]
+        let shot = self.loaded.as_ref().map_or(a.kelvin, |l| l.color.as_shot_kelvin);
+        let [texture, clarity, dehaze] = self.presence;
+        [
+            a.exposure,
+            (CONTRAST_UNITS * a.contrast.max(0.01).log2()).clamp(-100.0, 100.0),
+            a.highlights,
+            a.shadows,
+            a.whites,
+            a.blacks,
+            a.vibrance,
+            a.saturation,
+            texture,
+            clarity,
+            dehaze,
+            1e6 / a.kelvin.max(1.0) - 1e6 / shot.max(1.0),
+            self.tint,
+            self.sharpen[4],
+        ]
     }
 
     fn set_look_sliders(&mut self, v: looks::Values) {
+        let shot = self.loaded.as_ref().map_or(self.adjust.kelvin, |l| l.color.as_shot_kelvin);
         let a = &mut self.adjust;
-        a.exposure = v[0];
-        a.contrast = (v[1] / CONTRAST_UNITS).exp2();
+        a.exposure = v[looks::EXPOSURE];
+        a.contrast = (v[looks::CONTRAST] / CONTRAST_UNITS).exp2();
         [a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation] = [v[2], v[3], v[4], v[5], v[6], v[7]];
+        self.presence = [v[looks::TEXTURE], v[looks::CLARITY], v[looks::DEHAZE]];
+        // The camera's own temperature comes back exactly.
+        let warmth = v[looks::WARMTH];
+        let kelvin = if warmth.abs() < 0.05 { shot } else { (1e6 / (1e6 / shot.max(1.0) + warmth).max(1.0)).clamp(color::KELVIN_MIN, color::KELVIN_MAX) };
+        if (kelvin - a.kelvin).abs() > 0.5 || warmth.abs() < 0.05 && kelvin != a.kelvin {
+            a.kelvin = kelvin;
+            self.render_key = None;
+        }
+        self.tint = if v[looks::TINT].abs() < 1e-3 { 0.0 } else { v[looks::TINT] };
+        self.sharpen[4] = v[looks::LUMINANCE_NOISE].max(0.0);
     }
 
-    /// Measure the open photo as it was taken (camera white balance, no edits, not cropped) for
-    /// the Auto looks: raws in linear light before the profile's tone curve, finished pictures
-    /// with a typical curve undone.
-    fn look_facts(&mut self) -> Option<looks::Facts> {
-        /// Room above white, in stops: the picture is drawn this much darker.
-        const HEADROOM: f32 = 2.0;
+    /// The histogram of the open photo with these Auto values on top of `base`.
+    fn look_histogram(&mut self, base: &looks::Values, v: &looks::Values) -> Option<looks::Histogram> {
+        self.set_look_sliders(std::array::from_fn(|i| if i < looks::REPLACED { v[i] } else { base[i] + v[i] }));
+        let (rgb, _, _) = self.render_small(512)?;
+        looks::Histogram::new(&rgb)
+    }
+
+    /// Noise of the open photo with its current settings, from patches across it at full size.
+    fn look_noise(&mut self) -> f32 {
+        const PATCH: u32 = 130;
         self.sync_profile();
-        let loaded = self.loaded.as_ref()?;
-        let scale = 192.0 / loaded.width.max(loaded.height).max(1.0);
-        let (w, h) = (((loaded.width * scale).round() as u32).max(1), ((loaded.height * scale).round() as u32).max(1));
-        let plain = Adjust { kelvin: loaded.color.as_shot_kelvin, ..Adjust::default() };
-        let no_detail = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0, 50.0, 50.0];
-        let mut u = self.uniforms_with(loaded, [1.0, 1.0, 0.5, 0.5], true, &plain, 0.0, no_detail, [0.0; 3], &lens::LensSettings::default());
-        let finished = self.input_mode == 2;
-        // The whole picture, as stored.
-        (u.rot, u.rot_off[0], u.rot_off[1]) = ([1.0, 0.0, 0.0, 1.0], 0.0, 0.0);
-        let level = crop::Geometry::new(loaded.width, loaded.height, 0.0);
-        u.straighten = [level.cos, level.sin, level.aspect, 0.0];
-        u.crop = [-9.0, -9.0, 9.0, 9.0];
-        u.persp_info = [0.0; 4];
-        // No tone curve, look table, extra contrast or shadow fade.
-        (u.profile[0], u.profile[3], u.rot_off[2], u.input[3]) = (0.0, 0.0, 1.0, 0.0);
-        if !finished {
-            u.basic[0] *= (-HEADROOM).exp2();
+        let Some(loaded) = self.loaded.as_ref() else { return 0.0 };
+        let (width, height) = self.output_size(loaded);
+        if width < 4 * PATCH || height < 4 * PATCH {
+            return 0.0;
         }
+        let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
+        let c = self.crop_region();
+        let (pw, ph) = (PATCH as f32 / width as f32, PATCH as f32 / height as f32);
         let rs = &self.render_state;
         let renderer = rs.renderer.read();
-        let rgb = renderer.callback_resources.get::<ImageRenderer>()?.render_full(&rs.device, &rs.queue, &u, w, h, [0.0, 0.0, 1.0, 1.0]).ok()?;
-        let pixels: Vec<[f32; 3]> = rgb
-            .chunks_exact(3)
-            .map(|p| {
-                [p[0], p[1], p[2]].map(|v| {
-                    let s = v as f32 / 65535.0;
-                    if finished {
-                        return looks::scene_light(s);
-                    }
-                    (if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }) * HEADROOM.exp2()
-                })
-            })
-            .collect();
-        looks::facts(&pixels)
+        let Some(res) = renderer.callback_resources.get::<ImageRenderer>() else { return 0.0 };
+        let mut blocks = Vec::new();
+        for row in 0..4 {
+            for column in 0..5 {
+                let (x, y) = ((column as f32 + 0.5) / 5.0 - pw / 2.0, (row as f32 + 0.5) / 4.0 - ph / 2.0);
+                let region = [c[0] + x * c[2], c[1] + y * c[3], pw * c[2], ph * c[3]];
+                if let Ok(rgb16) = res.render_full(&rs.device, &rs.queue, &uniforms, PATCH, PATCH, region) {
+                    let rgb: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
+                    looks::patch_noise(&rgb, PATCH as usize, &mut blocks);
+                }
+            }
+        }
+        looks::noise(blocks)
     }
 
-    /// Put an Auto look on the open photo: it replaces the Tone sliders, Vibrance and Saturation.
+    /// Take the Auto look off: the Tone sliders, Vibrance and Saturation go to zero, the others
+    /// back to what they were.
+    fn remove_look(&mut self) {
+        let Some(mut active) = self.look.take() else { return };
+        let mut off = active.with_strength(0.0, self.look_sliders());
+        off[..looks::REPLACED].fill(0.0);
+        self.set_look_sliders(off);
+        if active.denoised && self.denoise {
+            self.denoise_override = Some(false);
+            self.reload = true;
+        }
+    }
+
+    /// Put an Auto look on the open photo (see looks.rs for the steps).
     fn apply_look(&mut self, look: looks::Look, strength: f32) {
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.loaded.is_none() {
             return;
         }
-        let Some(facts) = self.look_facts() else { return };
-        let mut active = looks::Active { look, values: looks::values(look, &facts), strength: 100.0 };
-        let set = if strength < 100.0 { active.with_strength(strength, active.values) } else { active.values };
+        let started = Instant::now();
+        let before = self.look_sliders();
+        // AI Denoise that Auto switched on for another look stays on.
+        let mut denoised = false;
+        if let Some(mut old) = self.look.take() {
+            denoised = old.denoised && self.denoise;
+            let off = old.with_strength(0.0, before);
+            self.set_look_sliders(off);
+        }
+        let mut base = self.look_sliders();
+        base[..looks::REPLACED].fill(0.0);
+        let Some(opened) = self.look_histogram(&base, &[0.0; looks::COUNT]) else {
+            self.set_look_sliders(before);
+            return;
+        };
+        // 1 to 3. The bulk of the picture to the middle, whites right, blacks left.
+        let mut v = looks::tones(&opened, &mut |v| self.look_histogram(&base, v));
+        let set = self.look_histogram(&base, &v).unwrap_or_else(|| opened.clone());
+        // 4. White balance, unless it was set by hand, and only with enough to go by. Measured on
+        // the photo as it was opened, and only part of the way, so warm light stays warm.
+        let mut subject = looks::Subject::default();
+        let untouched = base[looks::WARMTH].abs() < 0.5 && base[looks::TINT].abs() < 0.5;
+        self.look_histogram(&base, &[0.0; looks::COUNT]);
+        if untouched {
+            let note = self.auto_wb_note.take();
+            if let Some(wb) = self.auto_white_balance(false) {
+                subject.faces = wb.before.skin.is_some_and(|s| s.off.abs() < 25.0);
+                if wb.check.is_empty() && wb.method != autowb::Method::Unchanged {
+                    let found = self.look_sliders();
+                    v[looks::WARMTH] = (found[looks::WARMTH] * 0.6).clamp(-40.0, 40.0);
+                    v[looks::TINT] = (found[looks::TINT] * 0.6).clamp(-12.0, 12.0);
+                }
+            }
+            self.auto_wb_note = note;
+        } else if let Some((rgb, w, h)) = self.render_small(800) {
+            subject.faces = skin::read(&rgb, w, h).is_ok_and(|s| s.off.abs() < 25.0);
+        }
+        // 5. Noise, as it shows with these tones; then colour and detail.
+        self.look_histogram(&base, &v);
+        subject.noise = self.look_noise();
+        subject.ai_denoise = self.can_denoise || self.denoise;
+        looks::finish(look, &mut v, &opened, &set, &subject);
+        // 6. Both ends once more.
+        looks::trim(look, &mut v, &opened, &mut |v| self.look_histogram(&base, v));
+        if self.pending_export.is_some() {
+            eprintln!("auto: {:.2}s faces {} noise {:.2} denoise {}", started.elapsed().as_secs_f32(), subject.faces, subject.noise, subject.ai_denoise && subject.noise >= looks::NOISY);
+        }
+        if subject.noise >= looks::NOISY && subject.ai_denoise && !self.denoise {
+            denoised = true;
+            self.denoise_override = Some(true);
+            self.reload = true;
+        }
+        let full: looks::Values = std::array::from_fn(|i| if i < looks::REPLACED { v[i] } else { base[i] + v[i] });
+        let mut active = looks::Active { look, values: v, strength: 100.0, denoised };
+        let set = if strength < 100.0 { active.with_strength(strength, full) } else { full };
         self.set_look_sliders(set);
+        self.sync_profile();
         self.look = Some(active);
     }
 
     /// The Auto section: a button for each look, and how strongly the picked one is applied.
     fn auto_panel(&mut self, ui: &mut egui::Ui) {
-        let ready = self.loaded.is_some() && self.loading.is_none();
+        let ready = self.loaded.is_some() && self.loading.is_none() && self.batch.is_none() && self.export_job.is_none();
+        let open = self.loaded.as_ref().map(|l| l.path.clone());
+        let targets = self.filmstrip.targets(open.as_deref());
+        // Looks on several photos are kept with each photo, so edits have to be saved.
+        let several = self.remember && targets.len() > 1;
+        if several {
+            ui.label(ui::dim(format!("For the {} selected photos", targets.len()), 11.5));
+            ui.add_space(4.0);
+        }
         let mut picked = None;
         ui.columns(looks::LOOKS.len(), |columns| {
             for (column, (look, name, hint)) in columns.iter_mut().zip(looks::LOOKS) {
-                let on = self.look.is_some_and(|l| l.look == look);
+                let on = !several && self.look.is_some_and(|l| l.look == look);
                 let width = column.available_width();
                 let style = if on { ui::Look::teal() } else { ui::Look::bordered() };
                 if column
                     .add_enabled_ui(ready, |ui| ui::button(ui, name, egui::vec2(width, 24.0), style, theme::font(12.0), None))
                     .inner
-                    .on_hover_text(format!("{hint}. Worked out for this photo. Replaces the Tone sliders, Vibrance and Saturation; click again to take it off. Undo goes back."))
+                    .on_hover_text(format!("{hint}. Worked out for this photo: the Tone sliders, white balance, colour, texture, clarity and dehaze, and AI Denoise when a raw photo is noisy. Click again to take it off. Undo goes back."))
                     .clicked()
                 {
                     picked = Some((look, on));
@@ -2696,10 +2811,8 @@ impl App {
             }
         });
         match picked {
-            Some((_, true)) => {
-                self.set_look_sliders([0.0; 8]);
-                self.look = None;
-            }
+            Some((look, _)) if several => self.start_look_batch(look, targets),
+            Some((_, true)) => self.remove_look(),
             Some((look, false)) => self.apply_look(look, 100.0),
             None => {}
         }
@@ -3227,7 +3340,7 @@ impl App {
                 [g.cos, g.sin, g.aspect, 0.0]
             },
             crop: self.crop_display(),
-            input: [self.input_mode as f32, 0.0, 0.0, render.shadow_fade],
+            input: [self.input_mode as f32, 0.0, render.curve_white, render.shadow_fade],
             presence: [presence[0] / 100.0, presence[1] / 100.0, presence[2] / 100.0, 0.0],
             lens_dist: lens_gpu.dist,
             lens_geo: lens_gpu.geo,
@@ -3999,8 +4112,32 @@ impl App {
                 exporting: false,
                 return_to: self.loaded.as_ref().map(|l| l.path.clone()),
                 quit: false,
+                look: None,
+                stale: None,
             });
         }
+    }
+
+    /// Put an Auto look on several photos: each is opened in turn, worked out and saved, and the
+    /// photo that was open comes back at the end.
+    fn start_look_batch(&mut self, look: looks::Look, targets: Vec<PathBuf>) {
+        if self.batch.is_some() || self.export_job.is_some() {
+            return;
+        }
+        self.export_status = None;
+        self.batch = Some(Batch {
+            total: targets.len(),
+            queue: targets.into(),
+            dir: PathBuf::new(),
+            done: 0,
+            failed: Vec::new(),
+            current: None,
+            exporting: false,
+            return_to: self.loaded.as_ref().map(|l| l.path.clone()),
+            quit: false,
+            look: Some(look),
+            stale: None,
+        });
     }
 
     /// One step of a batch export; called every frame while one is running.
@@ -4023,6 +4160,20 @@ impl App {
                     }
                     batch.current = Some(next);
                     batch.exporting = false;
+                }
+                None if batch.look.is_some() => {
+                    if !batch.failed.is_empty() {
+                        self.error = Some(format!("Auto could not open: {}", batch.failed.join(", ")));
+                    }
+                    if batch.quit {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else if let Some(back) = batch.return_to.filter(|p| open.as_ref() != Some(p)) {
+                        self.load_photo(back, ctx);
+                    } else if open.is_some() && batch.stale == open {
+                        self.denoise_override = Some(true);
+                        self.reload = true;
+                    }
+                    return;
                 }
                 None => {
                     let mut message = format!("Exported {} of {} photos to\n{}", batch.done, batch.total, batch.dir.display());
@@ -4047,7 +4198,18 @@ impl App {
                 if open.as_ref() != Some(&photo) {
                     batch.failed.push(name_of(&photo)); // it could not be opened
                     batch.current = None;
-                } else if self.render_key.is_some() {
+                } else if let (Some(look), true) = (batch.look, self.render_key.is_some()) {
+                    self.apply_look(look, 100.0);
+                    // A noisy raw: save the AI Denoise switch with the photo; it is cleaned when it
+                    // is opened next, not now.
+                    if std::mem::take(&mut self.reload) {
+                        self.denoise_override = None;
+                        self.denoise = true;
+                        batch.stale = Some(photo);
+                    }
+                    batch.done += 1;
+                    batch.current = None;
+                } else if batch.look.is_none() && self.render_key.is_some() {
                     let stem = photo.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".to_owned());
                     let _ = std::fs::create_dir_all(&batch.dir);
                     let target = free_name(&batch.dir, &stem, self.export.format.extension());
@@ -4479,7 +4641,13 @@ impl App {
             history.undo.push(here);
         }
         history.committed = Some(target.clone());
+        let auto_denoised = back && self.denoise && self.look.is_some_and(|l| l.denoised);
         self.restore_snapshot(&target);
+        // Back to before an Auto look: the AI Denoise it switched on goes as well.
+        if auto_denoised && self.look_sliders()[..looks::REPLACED].iter().all(|v| v.abs() < 1e-3) {
+            self.denoise_override = Some(false);
+            self.reload = true;
+        }
     }
 
     /// Convert the open photo to a DNG file chosen with a save dialog, in the background.
@@ -4595,16 +4763,21 @@ impl App {
             let fraction = finished as f32 / batch.total.max(1) as f32;
             let current = batch.current.as_deref().map(name_of).unwrap_or_default();
             let mut cancel = false;
-            window("Exporting").show(ctx, |ui| {
+            let auto = batch.look.is_some();
+            let doing = if auto { "Auto" } else { "Exporting" };
+            window(doing).show(ctx, |ui| {
                 ui.set_min_width(360.0);
-                ui.label(egui::RichText::new(format!("Exporting photo {} of {}", (finished + 1).min(batch.total), batch.total)).font(theme::bold(14.0)).color(theme::TEXT));
+                ui.label(egui::RichText::new(format!("{doing}{} {} of {}", if auto { ": photo" } else { " photo" }, (finished + 1).min(batch.total), batch.total)).font(theme::bold(14.0)).color(theme::TEXT));
                 ui.label(egui::RichText::new(current).font(theme::font(12.0)).color(theme::FADED));
                 ui.add_space(6.0);
                 ui.add(egui::ProgressBar::new(fraction).show_percentage().desired_width(360.0));
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(format!("To {}", batch.dir.display())).font(theme::font(11.5)).color(theme::FADED));
+                if !auto {
+                    ui.label(egui::RichText::new(format!("To {}", batch.dir.display())).font(theme::font(11.5)).color(theme::FADED));
+                }
                 ui.add_space(4.0);
-                if ui::button(ui, "Cancel", egui::vec2(0.0, 26.0), ui::Look::bordered(), theme::font(12.5), None).on_hover_text("Stop after the photo being exported").clicked() {
+                let hint = if auto { "Stop after this photo. Photos already done keep their look" } else { "Stop after the photo being exported" };
+                if ui::button(ui, "Cancel", egui::vec2(0.0, 26.0), ui::Look::bordered(), theme::font(12.5), None).on_hover_text(hint).clicked() {
                     cancel = true;
                 }
             });
@@ -8018,8 +8191,8 @@ impl App {
                         ui.spacing_mut().interact_size.y = 24.0;
                         egui::ComboBox::from_id_source("profile").selected_text(selected).width(ui.available_width()).show_ui(ui, |ui| {
                             let hint = match &self.own_profile {
-                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Soft contrast, a good start for your own grading",
-                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Soft contrast, a good start for your own grading",
+                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Natural contrast, with highlights that blend into white",
+                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Natural contrast, with highlights that blend into white",
                             };
                             ui.selectable_value(&mut self.profile, Profile::Develop, "Develop").on_hover_text(hint);
                             ui.separator();
@@ -8922,6 +9095,7 @@ impl App {
         if self.reload && self.loading.is_none() {
             self.reload = false;
             if let Some(path) = self.loaded.as_ref().map(|l| l.path.clone()) {
+                self.look_kept = self.look.map(|look| (path.clone(), look, self.snapshot()));
                 if self.remember {
                     if let Some(defaults) = &self.defaults {
                         let current = self.storable(self.snapshot());
@@ -9311,7 +9485,7 @@ impl App {
             }
         }
         // `--export <file>`: once the picture and its profile are ready, export and quit.
-        if self.loaded.is_some() && self.render.is_some() && self.export_job.is_none() {
+        if self.loaded.is_some() && self.render.is_some() && self.export_job.is_none() && !self.reload && self.loading.is_none() {
             if let Some(path) = self.pending_export.take() {
                 if let Some(format) = path.extension().and_then(|e| e.to_str()).and_then(export::Format::from_extension) {
                     self.export.format = format;

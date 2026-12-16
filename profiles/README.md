@@ -8,7 +8,8 @@ The colour behind the **Develop** profile. These text files are built into the p
 - **Every other camera** uses `_generic.txt`, a general correction on top of the raw decoder's colour.
 
 Each file holds numbers for daylight and for warm light, which Develop blends by the Temperature slider, a
-tone curve and the strength of the shadow fade.
+tone curve (which ends at `curve_white`, the brightness that becomes white) and the strength of the shadow
+fade.
 
 ## Source and license
 

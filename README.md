@@ -64,8 +64,10 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     appear in the filmstrip as smaller cards (V1, V2...) grouped with their photo in a
     shared frame; click one to open the photo at that version.
   - **Auto:** three one-click looks, **Neutral**, **Portrait** and **Punchy**, worked out for
-    each photo from its own brightness and colour, with a **Strength** slider. They move the
-    ordinary sliders, so you can carry on from there.
+    each photo step by step: middle tones, whites, blacks, then white balance, colour, detail
+    and noise (with AI Denoise for a noisy raw), with a **Strength** slider. They move the
+    ordinary sliders, so you can carry on from there. With several photos selected, each gets
+    its own.
   - **Profile:** **Color** or **Black & White** treatment, and the camera profile (Develop's
     own, see below, or Adobe's when installed). In Black & White the
     Color Mixer becomes a **B&W Mix** that sets how bright each colour turns out in grey,
@@ -110,8 +112,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     hides the outlines, Esc finishes. Spots are saved with the photo's other edits, can be
     undone, and are copied with Copy / Paste settings (useful for sensor dust across a
     series).
-- **Camera profiles:** new raw photos open with Develop's own colour: soft contrast and open
-  shadows, a calm start for your own grading. It is made from measurements of 17 cameras, with a
+- **Camera profiles:** new raw photos open with Develop's own colour: natural contrast, and
+  highlights that blend gradually into white. It is made from measurements of 17 cameras, with a
   general correction for the others. **Shadow Fade** sets how much colour dark tones lose, which
   keeps lifted shadows clean. Develop also uses the Adobe camera profiles (`.dcp`) installed with Lightroom
   or Camera Raw when they are present, including an approximation of Adobe Color.
