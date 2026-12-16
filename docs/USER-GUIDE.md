@@ -1,8 +1,7 @@
 # Develop user guide
 
 Develop is a fast, free raw photo editor for Windows and macOS. Every adjustment runs on the
-graphics card, so sliders respond instantly even on 61-megapixel files, and the sliders are
-tuned against Lightroom Classic so a given value looks much as it does there. This guide
+graphics card, so sliders respond instantly even on 61-megapixel files. This guide
 covers everything the app does, in the order you would use it.
 
 **Contents**
@@ -458,8 +457,8 @@ Every edit is non-destructive: the original file is never changed. Edits are sav
 automatically, a moment after you stop moving a slider, in a small `.dvlp` file beside the photo
 (see [section 9](#9-where-your-edits-are-kept)).
 
-The inspector's sections follow the order most photos are worked on. Slider scales follow
-Lightroom: Exposure in stops (-5 to +5), most other sliders -100 to +100 with 0 meaning no
+The inspector's sections follow the order most photos are worked on. Slider scales:
+Exposure in stops (-5 to +5), most other sliders -100 to +100 with 0 meaning no
 change.
 
 ### Presets
@@ -557,7 +556,7 @@ The viewer shows the cropped size in pixels and the angle while you crop.
 - **Shadows:** opens dark areas (or deepens them).
 - **Whites** and **Blacks:** set the brightest and darkest points.
 
-Highlights, Shadows and Whites adapt to each photo's own brightness, as Lightroom's do.
+Highlights, Shadows and Whites adapt to each photo's own brightness.
 
 ### Presence
 
@@ -571,13 +570,13 @@ Highlights, Shadows and Whites adapt to each photo's own brightness, as Lightroo
 
 - **The graph:** click the curve to add a point, drag points to shape it, double-click a point to
   remove it (the end points stay). The readout below shows the point's input and output on
-  Lightroom's 0-255 scale.
-- **Highlights, Lights, Darks, Shadows:** push regions of the tone range up or down. They are
-  fitted to Lightroom's own (Darks reaches across most of the range, for example).
+  a 0-255 scale.
+- **Highlights, Lights, Darks, Shadows:** push regions of the tone range up or down.
+  They overlap (Darks reaches across most of the range, for example).
 - **Reset:** a straight curve and every region at 0.
 
 The curve is applied so colours keep their hue (a sunset stays orange when its highlights come
-down). Measured against Lightroom, a curve lands within about 1-2 levels of Lightroom's.
+down).
 
 ### Color mixer
 
@@ -646,7 +645,7 @@ versions.
 - **Vignette:** **Amount** darkens or lightens the corners, **Midpoint** sets how far in it reaches.
 
 For Nikon Z, Panasonic, Olympus / OM System and Fujifilm cameras, distortion correction is
-applied automatically even with profile corrections off, as Lightroom does for these cameras.
+applied automatically even with profile corrections off.
 To add lenses, open the Lensfun folder from the panel, drop Lensfun `.xml` files in, and reload.
 
 ### Transform
@@ -805,8 +804,8 @@ for editing in other apps or for archiving.
   the original raw file inside the DNG as well, about twice the size), or choose **DNG (original
   raw)** as the format in the Export dialog.
 - Develop writes the DNG itself. It keeps the camera and lens details (all of the original's
-  EXIF), the camera's baseline exposure, and, for cameras whose distortion Lightroom always
-  corrects (Nikon Z, Panasonic, Olympus / OM System, Fujifilm), that correction in a standard form
+  EXIF), the camera's baseline exposure, and, for cameras whose lenses are designed to be
+  corrected in software (Nikon Z, Panasonic, Olympus / OM System, Fujifilm), that correction in a standard form
   other DNG readers apply too.
 - Develop's edits come along in a `.dvlp` file beside each DNG, so Develop reopens it as you left
   it. Other apps open the DNG unedited.
@@ -945,15 +944,12 @@ DCS, KDC, MEF, MOS, MRW, ERF, X3F, ARI, QTK, RAW and DNG (including phone DNGs).
 
 **Pictures:** JPEG, PNG, TIFF and HEIC, edited in linear light so the same sliders work on them.
 
-**Calibrated against Lightroom:** Sony, Nikon, Canon, Panasonic and Fujifilm. Sliders, white
-balance and Lightroom's per-camera adjustments (built-in lens corrections, exposure offsets) were
-measured on reference photos from these brands' cameras; on 18 reference photos a slider lands
-within about 4 levels (out of 255) of Lightroom on average.
+**Tested most:** Sony, Nikon, Canon, Panasonic and Fujifilm.
 
-**Supported, not yet calibrated:** every other camera the decoder reads (Olympus / OM System,
+**Supported, tested less:** every other camera the decoder reads (Olympus / OM System,
 Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta, Epson, phones). They open
 and edit normally, with colour from the camera's own data (and Adobe's profile when Lightroom or
-Camera Raw is installed); a slider may look a little different from Lightroom.
+Camera Raw is installed); the same slider value may look a little different.
 
 ---
 
@@ -983,9 +979,8 @@ Other `--name value` options set sliders for testing.
 
 - **A photo opens dark, flat or with odd colours.** Check the **Profile**: Linear is flat and dark
   on purpose; pick an Adobe profile or Standard.
-- **Colours differ slightly from Lightroom.** Expected for cameras outside the five calibrated
-  brands, and when Adobe's camera profiles are not installed (install Lightroom or Camera Raw to
-  get them).
+- **Colours look different from another raw editor.** Expected: every raw editor renders colour its
+  own way. Try another **Profile**.
 - **AI Denoise is greyed out.** It works on camera raw files and phone DNGs, not on JPEG, PNG,
   TIFF or HEIC. If it says the model files were not found, reinstall Develop.
 - **Ctrl+V does nothing.** Copy the settings with Ctrl+C in Develop first (that also puts text on

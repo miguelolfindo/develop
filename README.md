@@ -1,9 +1,7 @@
 # Develop
 
 A fast raw photo editor for Windows and macOS. Every adjustment runs on the GPU, so sliders
-respond instantly, even on 61-megapixel files. The sliders are tuned against Lightroom
-Classic exports of photos from Sony, Nikon, Canon, Panasonic and Fujifilm cameras, so
-moving a slider in Develop looks much like moving the same slider in Lightroom.
+respond instantly, even on 61-megapixel files.
 
 ## Documentation
 
@@ -15,7 +13,7 @@ moving a slider in Develop looks much like moving the same slider in Lightroom.
 - **[Release notes](RELEASE_NOTES.md)** for the current version, and the
   [Releases](https://github.com/miguelolfindo/develop/releases) page for downloads and history.
 
-## Develop and Lightroom
+## About Develop
 
 Develop is **free and open-source software** (GNU GPL v3). There is nothing to buy, no
 subscription, no account and no cloud. It is an independent project, not affiliated with or
@@ -23,12 +21,9 @@ endorsed by Adobe.
 
 **What it is:** a develop-only raw editor. You browse folders on your drives or your network
 and edit photos directly; each photo's edits are saved in a small `.dvlp` file beside it, and
-the original is never changed. The global sliders are tuned against Lightroom Classic exports,
-so a given slider value looks much like it does in Lightroom: on 18 reference photos from
-Sony, Nikon, Canon, Panasonic and Fujifilm cameras, a slider lands within about 4 levels (out
-of 255) of Lightroom on average.
+the original is never changed.
 
-**What it does well:** fast global editing (every adjustment runs on the GPU), Lightroom-style
+**What it does well:** fast global editing (every adjustment runs on the GPU), familiar
 Tone, Presence and Color sliders, a tone curve and colour mixer, a white balance eyedropper,
 noise reduction for every photo plus AI denoise for raw files, lens corrections, crop and straighten, spot healing and cloning (circles or
 painted strokes), black & white, develop presets, saved versions of an edit, undo and redo,
@@ -38,7 +33,7 @@ description), a library shared between computers (a PC and a Mac, say), moving f
 with the library following them, exporting one photo or a whole selection to JPEG, PNG or TIFF, and an MCP server so
 AI assistants can help with your work.
 
-**What it does not have (Lightroom does):**
+**What it does not have:**
 - A full catalog: no collections, smart collections, map or import; the library is a list of
   folders, and keywords and names live in each photo's `.dvlp` file.
 - Gradient and radial masks, and AI subject and sky selection (masks are painted with a brush).
@@ -57,7 +52,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   around 825 camera models: ARW, CR2, CR3, CRW, CRM, NEF, NRW, RW2, RWL, RAF (including
   X-Trans), ORF, ORI, PEF, SRW, IIQ, 3FR, FFF, DCR, DCS, KDC, MEF, MOS, MRW, ERF, X3F, ARI,
   QTK, RAW and DNG, plus JPEG, PNG, TIFF and HEIC. See [Cameras](#cameras) for which ones
-  are calibrated against Lightroom.
+  are tested most.
 - **Edit panel,** in the order most photos are worked on:
   - **Presets:** save the current look as a preset (optionally with its white balance), and
     apply a preset to the open photo or to every selected photo with one click. A preset
@@ -77,25 +72,23 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     should be neutral and the white balance is set to make it so, **Auto**, which makes the
     grey parts of the picture neutral, or, when there is almost nothing grey (firelight,
     tungsten), goes by people's skin, and **Skin**, which goes by the people only.
-  - **Tone:** Exposure, Contrast, Highlights, Shadows, Whites, Blacks, on Lightroom's
-    scales. Highlights, Shadows and Whites adapt to each photo's own brightness, as
-    Lightroom's do.
+  - **Tone:** Exposure, Contrast, Highlights, Shadows, Whites, Blacks.
+    Highlights, Shadows and Whites adapt to each photo's own brightness.
   - **Presence:** Texture, Clarity, Dehaze (also adapting to the photo), Vibrance and
     Saturation.
   - **Tone Curve:** a point curve (click to add a point, drag, double-click to remove) and
-    Lightroom's four regions (Highlights, Lights, Darks, Shadows), applied so hues hold.
+    four regions (Highlights, Lights, Darks, Shadows), applied so hues hold.
   - **Color Mixer:** hue, saturation and luminance for eight colours, on the colours as
-    displayed. Both are fitted to Lightroom references (one photo so far): the tone curve
-    lands within about 1-2 levels of Lightroom's, the Color Mixer within about 6.
-  - **Detail:** sharpening; **Noise Reduction** as in Lightroom (Luminance with Detail and
+    displayed.
+  - **Detail:** sharpening; **Noise Reduction** (Luminance with Detail and
     Contrast, Color with Detail and Smoothness), live on the GPU for every photo, JPEGs
     included; and **AI noise reduction** (RawNIND model, runs on the GPU through DirectML on
     Windows; works on Bayer raws, X-Trans raws and linear DNGs).
   - **Lens correction:** Lensfun lens profiles (database included), the camera's own
     correction data for Sony lenses, plus manual distortion, defringe and vignette.
     Distortion correction is applied automatically for Nikon Z, Panasonic, Olympus / OM
-    System and Fujifilm cameras, as Lightroom does.
-  - **Transform:** perspective correction as in Lightroom. **Upright** (Auto, Level, Vertical,
+    System and Fujifilm cameras.
+  - **Transform:** perspective correction. **Upright** (Auto, Level, Vertical,
     Full) finds the photo's straight lines and stands them up; **Guided** does it for lines you
     draw; **Vertical**, **Horizontal**, **Aspect**, **Scale** and offsets by hand. The
     correction follows the photo's focal length, and the crop stays inside the result.
@@ -161,7 +154,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   original raw data in Adobe's open DNG format, losslessly compressed (optionally with the
   original raw file embedded inside it). Develop writes the DNG itself, with the camera and
   lens details, the camera's baseline exposure (including Fujifilm DR200 / DR400
-  compensation), and, for cameras whose distortion Lightroom always corrects (Nikon Z,
+  compensation), and, for cameras whose lenses are designed to be corrected in software (Nikon Z,
   Panasonic, Olympus / OM System, Fujifilm), that distortion and colour-fringe correction as a
   standard DNG lens-correction instruction, so other DNG readers correct it too. The correction
   comes from the Lensfun lens profile rather than the camera maker's own data, so it is close
@@ -194,19 +187,14 @@ batch changes, and asking before exporting.
 
 ## Cameras
 
-**Calibrated against Lightroom:** Sony, Nikon, Canon, Panasonic and Fujifilm. Develop's
-sliders, white balance and Lightroom's per-camera adjustments (built-in lens corrections,
-exposure offsets) were measured on reference photos from these brands' cameras.
+**Tested most:** Sony, Nikon, Canon, Panasonic and Fujifilm.
 
-**Supported, not yet calibrated:** every other camera the decoder reads, including
+**Supported, tested less:** every other camera the decoder reads, including
 Olympus / OM System, Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta,
 Epson and DNG files from phones and other software. These open and edit normally, with
 colour from the camera's own colour data (and Adobe's camera profile when Lightroom or
-Camera Raw is installed), but they have not been compared with Lightroom yet: the same
-slider value may look a little different, and the starting exposure may differ slightly.
-
-To help calibrate a camera, export reference JPEGs from Lightroom Classic with the plugin
-in `lightroom/` and share them.
+Camera Raw is installed), but the same slider value may look a little different, and the
+starting exposure may differ slightly.
 
 ## Install
 
@@ -291,17 +279,6 @@ cargo packager --release
 This makes an NSIS installer on Windows and a `.dmg` on macOS, in `dist/`. Pushing a tag such as `v0.3.3` builds both on GitHub Actions and attaches them to a release.
 Releases follow [RELEASING.md](RELEASING.md); every release must update all the documentation
 first, and the release workflow checks it.
-
-## Lightroom reference plugin
-
-`lightroom/DevelopReferences.lrplugin` is a Lightroom Classic plugin used to tune
-Develop's sliders. For each selected photo it resets the photo, exports a blank
-reference JPEG, then one JPEG per slider value (for example `DSC05615-cla+050.jpg`),
-using a Lightroom export preset. It also covers the tone curve (the four regions and a set
-of named point curves, such as `DSC05615-pc-mid+32.jpg`) and the Color Mixer (each
-colour's hue, saturation and luminance, such as `DSC05615-hsl-s-blue-100.jpg`). Add it in
-Lightroom with **File › Plug-in Manager › Add**, then run **Library › Plug-in Extras ›
-Export Reference JPEGs…**.
 
 ## License
 

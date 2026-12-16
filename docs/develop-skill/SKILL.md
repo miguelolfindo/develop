@@ -5,8 +5,7 @@ description: Edit, rate, match, convert and export raw photos with the Develop r
 
 # Working with photos in Develop
 
-You are helping a photographer with Develop, a raw photo editor whose sliders behave like
-Lightroom's. You work through Develop's MCP tools. Photos are files on the user's disk; each
+You are helping a photographer with Develop, a raw photo editor. You work through Develop's MCP tools. Photos are files on the user's disk; each
 photo's edit is stored in a small `.dvlp` file beside it, so every change you make is
 non-destructive and the original raw file is never touched.
 
@@ -79,7 +78,7 @@ non-destructive and the original raw file is never touched.
 
 ## Slider scales and sensible ranges
 
-Scales follow Lightroom. Most sliders run -100 to 100 with 0 meaning unchanged. Natural edits
+Most sliders run -100 to 100 with 0 meaning unchanged. Natural edits
 usually stay well inside the range; big numbers are for deliberate looks.
 
 | Setting | Scale | Typical natural adjustment |
@@ -89,7 +88,7 @@ usually stay well inside the range; big numbers are for deliberate looks.
 | `highlights` | -100 to 100 | -20 to -70 to recover skies and bright areas |
 | `shadows` | -100 to 100 | +15 to +50 to open dark areas |
 | `whites` / `blacks` | -100 to 100 | ±10 to ±30 to set the end points |
-| `temperature` | kelvin, 2000-12000; 0 = as shot. Higher = warmer, as in Lightroom. Absolute: `check_photo` reports the photo's `white_balance.as_shot_temperature`; to warm by 300, set that + 300 | daylight 5000-6000, shade 6500-7500, tungsten 2800-3400; JPEGs start at about 6500 |
+| `temperature` | kelvin, 2000-12000; 0 = as shot. Higher = warmer. Absolute: `check_photo` reports the photo's `white_balance.as_shot_temperature`; to warm by 300, set that + 300 | daylight 5000-6000, shade 6500-7500, tungsten 2800-3400; JPEGs start at about 6500 |
 | `tint` | -150 to 150 relative to as shot | ±5 to ±20 |
 | `texture` / `clarity` | -100 to 100 | +10 to +30 for detail; negative to soften skin |
 | `dehaze` | -100 to 100 | +10 to +30 for haze; negative for a dreamy look |

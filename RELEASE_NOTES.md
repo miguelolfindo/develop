@@ -183,8 +183,8 @@ naming people right on the photo.
   balanced Full).
 - **Guided:** drag along two to four things that should be upright or level, and the photo turns
   to match as you draw.
-- **Vertical**, **Horizontal**, **Rotate**, **Aspect**, **Scale** and **X / Y Offset** sliders, as
-  in Lightroom. The correction follows the lens's focal length from the photo, and the crop stays
+- **Vertical**, **Horizontal**, **Rotate**, **Aspect**, **Scale** and **X / Y Offset**
+  sliders. The correction follows the lens's focal length from the photo, and the crop stays
   inside the corrected photo. **Grid** shows lines over the photo while you judge it.
 - Saved with the photo's edit and in versions; AI assistants can set the sliders too.
 
@@ -197,13 +197,11 @@ naming people right on the photo.
 - Works on photos outside your library too: their faces are found when you first show them.
 
 ### Known limitations
-- The mask sliders use the same maths as the main sliders, but have not yet been compared with
-  Lightroom's masks on reference exports, so the same numbers may look a little different.
+- The mask sliders use the same maths as the main sliders, but the same numbers may look a little different.
 - A mask's edge is worked out on a copy of the photo about 2,400 pixels across, so at 100% zoom
   on a big photo its edge is soft rather than pixel-sharp.
 - No gradient or radial masks, and no AI subject or sky selection yet.
-- Upright and the Transform sliders have not yet been compared with Lightroom's on reference
-  photos, so the same numbers may correct a little more or less. Guided lines are not kept with
+- Upright and the Transform sliders are new and may correct a little more or less than you expect. Guided lines are not kept with
   the photo (the correction they set is).
 - Upright looks at a copy of the photo about 1,200 pixels across: photos with few long straight
   edges (night scenes, nature) may give little or no correction; Guided works on any photo.
@@ -254,14 +252,14 @@ smaller updates.
   where you can read them.
 
 ### Noise reduction for every photo
-- **Detail › Noise Reduction**, as in Lightroom: **Luminance** with **Detail** and **Contrast**,
+- **Detail › Noise Reduction**: **Luminance** with **Detail** and **Contrast**,
   and **Color** with **Detail** and **Smoothness**. It updates live as you drag, and works on
   JPEG, PNG, TIFF and HEIC as well as raw files.
 - It removes single bright and dark specks and smooths grain and colour blotches without plastic
   patches. A trace of fine grain is kept, so smooth areas still look natural.
 - AI Denoise stays for raw files. The new sliders are saved in presets and versions, and AI
   assistants can set them too.
-- Sliders now sit on one row (name, track, value), as in Lightroom, so more of them fit.
+- Sliders now sit on one row (name, track, value), so more of them fit.
 
 ### People
 - **Regroup** (above the People grid) moves unnamed faces that clearly match someone you have
@@ -400,8 +398,7 @@ keyword suggestions from what is in each photo. Everything runs on your computer
   with nobody in them are left as the camera made them (still orange).
 - Focus measurements are a guide, best for comparing frames of the same scene; very noisy
   photos read less reliably.
-- The Color Mixer and B&W Mix are calibrated on one reference photo so far; purple and magenta
-  are approximate.
+- In the Color Mixer and B&W Mix, purple and magenta are approximate.
 - DNG lens corrections come from Lensfun lens profiles, so they are close to, not identical
   with, Adobe's built-in corrections.
-- Cameras outside the five calibrated brands may differ slightly from Lightroom.
+- Cameras other than Sony, Nikon, Canon, Panasonic and Fujifilm are tested less, and sliders may look a little different.

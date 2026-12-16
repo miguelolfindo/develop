@@ -382,10 +382,10 @@ brought inside it.
 
 | Setting | Range | Notes |
 |---|---|---|
-| `temperature` | 2000-12000 K, or 0 | 0 means the camera's own white balance (as shot). Higher is warmer, as in Lightroom. The value is absolute; `check_photo` reports the photo's own `as_shot_temperature` and the `temperature_now` in use, so a change can be made relative to them (JPEGs start at about 6500 K). As a first step, each level of `blue_minus_red_half` takes about 150 K near 6500 K, 110 K near 5500 K and 35 K near 3000 K, and each level of `green_minus_magenta` about 3 of `tint`; then measure again |
+| `temperature` | 2000-12000 K, or 0 | 0 means the camera's own white balance (as shot). Higher is warmer. The value is absolute; `check_photo` reports the photo's own `as_shot_temperature` and the `temperature_now` in use, so a change can be made relative to them (JPEGs start at about 6500 K). As a first step, each level of `blue_minus_red_half` takes about 150 K near 6500 K, 110 K near 5500 K and 35 K near 3000 K, and each level of `green_minus_magenta` about 3 of `tint`; then measure again |
 | `tint` | -150 to 150 | Relative to as shot: negative greener, positive more magenta |
 | `exposure` | -5 to 5 | Stops |
-| `contrast`, `highlights`, `shadows`, `whites`, `blacks` | -100 to 100 | Lightroom's scales |
+| `contrast`, `highlights`, `shadows`, `whites`, `blacks` | -100 to 100 | 0 means no change |
 | `texture`, `clarity`, `dehaze` | -100 to 100 | |
 | `vibrance`, `saturation` | -100 to 100 | No effect in black & white |
 | `sharpening` | 0 to 150 | Default 40 |
