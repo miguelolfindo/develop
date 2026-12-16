@@ -1,9 +1,20 @@
 ## Develop 0.5.5
 
-Share a whole photo collection between computers in one go, export straight from a person's page,
-and a fix that keeps faces safe in shared libraries.
+New colour for raw photos, one-click Auto looks, a whole photo collection shared between computers in
+one go, better and safer face recognition, and a fix that keeps faces safe in shared libraries.
+
+**New raw photos will look different.** They now open with Develop's own colour: softer contrast and
+more open shadows, as a calm start for your own grading. Photos you have already edited keep the look
+they had. To go back on a photo, choose your Adobe profile or **Standard** under **Profile**.
 
 ### New
+- **Develop's own colour.** A new **Develop** profile, made from measurements of 17 Canon, Nikon, Sony
+  and Hasselblad cameras, with a general correction for the others (the user guide lists them). The
+  Sony a7R V uses the a7R III's measurements. **Shadow Fade** sets how much colour very dark tones
+  lose, which hides colour noise when you lift shadows.
+- **Auto looks:** **Neutral**, **Portrait** and **Punchy**, one click each, worked out for every photo
+  from its own brightness and colour. They move the ordinary sliders, and **Strength** sets how far.
+  Works on raws and finished pictures such as JPEGs.
 - **Share all your library folders at once.** If your library is several folders inside one (a
   `Photos` folder with a folder per year), right-click any of them under Library, choose **Share
   this library…**, then **Share all**. Each stays a library folder of its own. Or right-click
@@ -15,8 +26,27 @@ and a fix that keeps faces safe in shared libraries.
   folders on its own.
 - **Export from a person's page:** pick photos there and the Export button works on those, or
   right-click one of them and choose **Export**.
+- **Small faces are recognised much better.** They are now read from the raw file's large preview.
+  In a test on a real library, Find more recognised about 8 in 10 small faces, up from 4 in 10 for
+  the smallest. This works for photos read from now on; those already in your library keep what was
+  read before. Photos with small faces take longer to read.
+- **Find more works with just a few photos** of someone, and no longer hides faces you once took
+  out: **Show N taken out before** lists them, for you to check. It also tells you when the
+  person's photos are in a folder that isn't in your library.
 
 ### Changed
+- Every new raw opens with the Develop profile, even when Adobe's are installed. Before, it opened with
+  the Adobe profile, or with the profile of the photo open before it. Presets can set another profile on
+  many photos at once.
+- **Reset All** also goes back to the default profile.
+- **Naming a face on a photo names only that face.** It used to name everyone grouped with it,
+  which could be hundreds of strangers. **See the N others like it** opens the group to check.
+- **Unnamed groups no longer mix different people as easily,** and a new photo is put with someone
+  you named only when the face is clearly theirs. The first time it opens, Develop splits up the
+  mixed unnamed groups you already have, with a backup first. You will see more, smaller groups;
+  people you named are not touched.
+- Taking the last photo out of a name removes the name. An empty one left from before: right-click
+  it and choose **Remove**.
 - Develop makes a backup of its library data before sharing, and checks afterwards that every face
   arrived. Develop can't be used while it shares; with a big library that can take several minutes.
 - **Stop sharing** works on all the folders shared together.
@@ -26,8 +56,14 @@ and a fix that keeps faces safe in shared libraries.
 - **Faces could be lost in a shared library** when two computers changed the same folder at about
   the same time, or when sharing was stopped (0.5.0 to 0.5.4). Libraries that were never shared
   are not affected.
+- **The library no longer reads recycle bins.** Adding a whole `Photos` folder on a file server
+  also brought in the deleted photos in its recycle bin, and the server's own thumbnails.
 
 ### Good to know
+- Auto goes by the whole picture. A person against a bright window, snow, or a scene in a single colour
+  may need a hand with Exposure.
+- The general correction has been checked on only a few cameras. If a colour looks wrong, try **Standard**.
+- An older Develop doesn't know the Develop profile: photos edited with it look different there.
 - **Update every computer that shares a library to 0.5.5** before using it again: an older version
   can still lose faces, and doesn't bring in all the folders of `Photos`.
 - Folders inside `Photos` that aren't in the first computer's library are not shared or added.

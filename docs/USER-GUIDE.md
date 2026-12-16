@@ -14,7 +14,7 @@ covers everything the app does, in the order you would use it.
      · [Moving a folder](#moving-a-folder)
 4. [Looking at a photo](#4-looking-at-a-photo)
 5. [Editing](#5-editing)
-   - [Presets](#presets) · [Versions](#versions) · [Profile and treatment](#profile-and-treatment)
+   - [Presets](#presets) · [Versions](#versions) · [Auto](#auto) · [Profile and treatment](#profile-and-treatment)
      · [Crop and straighten](#crop-and-straighten) · [White balance](#white-balance)
      · [Tone](#tone) · [Presence](#presence) · [Tone curve](#tone-curve)
      · [Color mixer](#color-mixer) · [Black and white mix](#black-and-white-mix)
@@ -242,7 +242,11 @@ The library is the set of folders you want searched together and whose faces Dev
 It is under **LIBRARY** in Faces & Metadata.
 
 - **+ Add** picks a folder (its subfolders are included). Or right-click a folder under Folders and
-  choose **Add to Library**.
+  choose **Add to Library**. Opening a folder under Folders only shows it; it doesn't add it.
+- With a folder per year inside `Photos`, add `Photos` itself to have every year in the library,
+  new ones too. It takes the place of any of its folders you had added one by one; their people
+  and names stay.
+- Hidden folders, recycle bins and a file server's own folders (`#recycle`, `@eaDir`) are left out.
 - Click a library folder to show its photos; right-click it to **Remove from Library**.
 - The circular arrow reads the library again.
 
@@ -343,6 +347,12 @@ Faces found in library photos are grouped into people. Under **PEOPLE** in Faces
   filmstrip**.
 - **Undo** (above the faces, after using [Find more](#the-people-view)) puts the faces last added
   back where they were.
+- A name whose last photo you take out goes away by itself. If a name with 0 photos is left from
+  an earlier version, right-click it and choose **Remove (name)**.
+
+Develop puts a new photo with someone you named only when the face is clearly theirs; other faces
+go in unnamed groups of faces that closely resemble each other. Faces are looked for in the photos
+of your library's folders. Outside them, only a photo you show **Faces** on is looked at.
 
 #### The People view
 
@@ -369,7 +379,7 @@ Clicking a face fills the main window with that person:
   (with some picked, **✓ These N are Talia** confirms just those). Confirmed faces don't come up
   to check again. The check runs in the background when the page opens ("Checking faces…").
 - **×** in a photo's corner (on hover) takes it out of the set. Develop remembers that the face is
-  not this person: Find more and Possible matches never put it back.
+  not this person: Possible matches leaves it out, and Find more shows it only when you ask.
 - **Picking several:** click a photo to pick it, **Ctrl-click** (Cmd-click) to add or remove one,
   **Shift-click** to pick a run, **Select all** (or **Ctrl+A**) to pick every photo shown. With
   several picked, **Take N out of this set** (or the Delete key) removes them. While photos are
@@ -381,7 +391,11 @@ Clicking a face fills the main window with that person:
   those only, handy for one age of a child. What it finds is shown, least sure first, each with
   how alike it is; nothing is added yet. Click **×** on a face that isn't them, or pick several
   and click **Not Talia: drop N** (or Delete): dropped faces are remembered as not them and
-  aren't found for them again. **Add N to Talia** adds the rest; **Cancel** adds nothing.
+  don't come up as new ones again. **Add N to Talia** adds the rest; **Cancel** adds nothing.
+  - **Show N taken out before** appears when faces you once took out look like this person after
+    all. Open it to check them and add the right ones.
+  - If some of the person's photos are in a folder that isn't in your library, it says so: add
+    that folder under **LIBRARY** to search the rest of it.
   **Undo** under People takes back the last faces added.
 - **Moving photos to someone else:** drag a photo (or the picked photos) onto the right face under
   People. A small copy follows the pointer and says where it will go ("Move to Talia"); the face
@@ -438,9 +452,8 @@ When several photos are selected and you right-click one of them, the menu appli
   their face ("Who is this?" for someone not named yet). Click a face (or its name) to name it:
   type the name and press **Enter**. Names you already use come up as you type; click one, or
   press **Tab** for the first. **Esc** closes the box.
-  - A face nobody has named yet is grouped with faces that look like it, and naming it names
-    the whole group, as naming them under [People](#people) does. The box says how many other
-    faces that is.
+  - Only the face you click is named. If it is grouped with others, **See the N others like it**
+    opens the group, where you can check the faces and name them all together.
   - A face that already has a name is being corrected: only that face moves to the new name.
     **Not (name)** takes the name off it; it is never put back with that person.
   - A photo that is not in your library is looked at for faces when you first show them (it
@@ -491,18 +504,52 @@ Versions are kept in the photo's `.dvlp` file, so they travel with it, and appea
 [filmstrip](#filmstrip). Versions made by an AI assistant are labelled `AI · ...` and
 `Before AI · ...` (see [section 10](#10-ai-assistants)).
 
+### Auto
+
+One click for a good start. Develop looks at how bright and how colourful the photo is, and sets the
+sliders to suit it.
+
+- **Neutral:** evens out brightness and contrast, without a style of its own.
+- **Portrait:** softer and a little brighter, with gentler colour. It does not look for faces, so it
+  suits any photo you want soft.
+- **Punchy:** more contrast, deeper blacks and stronger colour.
+- **Strength** appears once a look is on: 100 is the whole look, 0 none of it. Double-click its name
+  to go back to 100.
+
+A look replaces the Tone sliders, Vibrance and Saturation, and nothing else: white balance, crop,
+profile, curves and masks stay as they are. You can move any slider afterwards, and Strength keeps
+what you changed. Click the same look again to take it off (those sliders go to 0); **Undo** brings
+back what you had. Auto goes by the whole picture, so a person against a bright window, snow, or a
+scene lit in a single colour may need a hand with Exposure. Night photos are brightened but stay night photos.
+
+After you open another photo, the sliders stay where they were but the look is no longer marked and
+Strength is hidden.
+
 ### Profile and treatment
 
 - **Treatment:** **Color** or **Black & White**. Black & White turns the photo monochrome,
   replaces the Color Mixer with the [B&W Mix](#black-and-white-mix), and switches off Vibrance
   and Saturation.
 - **Profile:** how the camera's colours and base tone are rendered:
+  - **Develop:** Develop's own colour, and what new raw photos open with. Contrast is soft and shadows
+    are open, as a calm start for your own grading. It is made from measurements of 17 cameras
+    (Canon EOS 100D, 200D, 1D X Mark II, 5D, 5D Mark II, III and IV, 5DS, M and R5; Hasselblad
+    L1D-20c; Nikon D810 and D850; Sony a6400, a7 III, a7R III and a9). The Sony a7R V uses the
+    a7R III's, and every other camera a general correction.
   - **Adobe camera profiles** (Adobe Color, Adobe Standard and others) when Lightroom or Camera
     Raw is installed on the computer, including an approximation of Adobe Color.
-  - **Standard (built-in):** Develop's own tone curve and colour.
+  - **Standard (built-in):** Develop's earlier colour, with more contrast.
   - **Linear:** no base curve: flat and dark, exactly what the sensor recorded.
 
+  Each photo remembers its own profile. Photos edited before 0.5.5 keep the one they had, so they look
+  as you left them. DNG files written by phones and drones open with Adobe's profile when there is one, or
+  Standard, because the general correction was not made for them. To give many photos another profile,
+  save it in a [preset](#presets) and apply that to all of them.
+
   For JPEG, PNG, TIFF and HEIC pictures the profile is fixed ("Picture (sRGB)").
+- **Shadow Fade** (with the Develop profile): how much colour very dark tones lose. At 100 the darkest
+  parts are nearly grey, which hides colour noise when you lift shadows; at 0 they keep all their colour.
+  It goes by how dark the tone was recorded, so raising Exposure does not change it.
 
 ### Crop and straighten
 
@@ -740,7 +787,7 @@ the whole painted shape, so wide patches blend smoothly. A photo can have up to 
 - **Undo** and **Redo**: **Ctrl+Z**, and **Ctrl+Shift+Z** or **Ctrl+Y** (Cmd on a Mac), or the
   buttons at the top of the inspector. Each photo has its own history while Develop is open; one
   slider drag is one step.
-- **Reset All:** the whole edit back to Develop's defaults: every slider, white balance (as
+- **Reset All:** the whole edit back to Develop's defaults: every slider, the profile, white balance (as
   shot), crop and angle, perspective (Transform), tone curve, color mixer, black and white,
   sharpening, lens correction, masks and retouching. Undo brings it back. Versions and the rating are kept.
 - **Copy and paste settings:** **Ctrl+C** copies the open photo's settings (also from the
@@ -811,6 +858,8 @@ for editing in other apps or for archiving.
   it. Other apps open the DNG unedited.
 - The originals are never changed or deleted.
 
+This product includes DNG technology under license by Adobe.
+
 ---
 
 ## 9. Where your edits are kept
@@ -841,6 +890,8 @@ on a Mac.
 | `network.tsv` | Computers and shares added to Network |
 | `shared-groups.txt` | Folders whose shared libraries this computer follows |
 | `library-before-sharing-<date>/` | Backup of the library data, made before sharing |
+| `library-before-sorting-<date>/` | Backup of the faces and people, made before 0.5.5 sorted the unnamed groups |
+| `groups-sorted.txt` | Notes that the unnamed groups have been sorted, so it is done only once |
 | `photo-settings.tsv` | Edits for photos in folders that cannot be written to |
 | `update-skip.txt` | A version you chose to skip |
 | `layout.tsv` | Panel sizes, the left panel's tab, the grid view and its thumbnail size |
@@ -855,11 +906,11 @@ on a Mac.
 | `freeze.log` | Notes made when the window stops responding for a few seconds: what Develop was doing (see Troubleshooting) |
 | `keyword-vocabulary.txt` | Your own list of words for keyword suggestions, if you make one |
 | `thumbs/` | Thumbnails of edited photos and of versions, and small pictures of faces |
+| `lensfun/` | Your extra Lensfun lens profiles |
+| `mcp-http.txt` | The address and token of the HTTP MCP server, when used |
 
 A [shared library](#sharing-a-library) keeps its face and search data in a hidden `.develop`
 folder inside the shared folder instead of `library/`.
-| `lensfun/` | Your extra Lensfun lens profiles |
-| `mcp-http.txt` | The address and token of the HTTP MCP server, when used |
 
 Earlier versions of Develop kept their settings under `SonyRawProcessor`; they are copied over
 the first time a newer version starts.
@@ -948,8 +999,8 @@ DCS, KDC, MEF, MOS, MRW, ERF, X3F, ARI, QTK, RAW and DNG (including phone DNGs).
 
 **Supported, tested less:** every other camera the decoder reads (Olympus / OM System,
 Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta, Epson, phones). They open
-and edit normally, with colour from the camera's own data (and Adobe's profile when Lightroom or
-Camera Raw is installed); the same slider value may look a little different.
+and edit normally, with Develop's general colour correction (phone and drone DNGs: the camera's own colour
+data); the same slider value may look a little different.
 
 ---
 
@@ -978,7 +1029,9 @@ Other `--name value` options set sliders for testing.
 ## 14. Troubleshooting
 
 - **A photo opens dark, flat or with odd colours.** Check the **Profile**: Linear is flat and dark
-  on purpose; pick an Adobe profile or Standard.
+  on purpose; pick Develop, Standard or an Adobe profile.
+- **New photos look softer than before 0.5.5.** They open with the Develop profile. For the earlier look,
+  choose the Adobe profile you had, or Standard, under **Profile**. For more contrast, try **Auto > Punchy**.
 - **Colours look different from another raw editor.** Expected: every raw editor renders colour its
   own way. Try another **Profile**.
 - **AI Denoise is greyed out.** It works on camera raw files and phone DNGs, not on JPEG, PNG,

@@ -1,4 +1,4 @@
-//! Turns a profile choice (built-in or an Adobe .dcp) into what the shader needs: two
+//! Turns a profile choice (Develop's own, built-in or an Adobe .dcp) into what the shader needs: two
 //! matrices, optional hue/saturation tables and a tone-curve lookup table.
 //!
 //! DCP rendering follows the DNG specification's order: white-balanced camera RGB ->
@@ -67,6 +67,8 @@ pub struct ProfileRender {
     pub pre_saturation: f32,
     /// Contrast applied after the tone curve (1 = none); see `ADOBE_COLOR_CONTRAST`.
     pub post_contrast: f32,
+    /// How strongly dark tones lose colour (0 = not at all; Develop's own profiles use 1).
+    pub shadow_fade: f32,
     pub hue_sat: Option<GpuTable>,
     pub look: Option<GpuTable>,
     /// RGBA half-float bits, CURVE_LUT_SIZE texels, curve value in the red channel.
@@ -83,6 +85,7 @@ pub fn builtin(camera: &CameraColor, fitted_curve: bool) -> ProfileRender {
         curve_mode: if fitted_curve { 1.0 } else { 0.0 },
         pre_saturation: 0.85,
         post_contrast: 1.0,
+        shadow_fade: 0.0,
         hue_sat: None,
         look: None,
         curve: None,
@@ -228,8 +231,148 @@ pub fn from_dcp(
         curve_mode: 2.0,
         pre_saturation: 1.0,
         post_contrast,
+        shadow_fade: 0.0,
         hue_sat,
         look: dcp.look.as_ref().map(|t| gpu_table(t, None)),
         curve: Some(curve_lut(points)),
+    }
+}
+
+/// Develop's own camera profiles (see profiles/README.md), by camera name with spaces as `_`.
+const OWN: &[(&str, &str)] = &[
+    ("Canon_EOS_100D", include_str!("../profiles/Canon_EOS_100D.txt")),
+    ("Canon_EOS_1DX_Mark_II", include_str!("../profiles/Canon_EOS_1DX_Mark_II.txt")),
+    ("Canon_EOS_200D", include_str!("../profiles/Canon_EOS_200D.txt")),
+    ("Canon_EOS_5D", include_str!("../profiles/Canon_EOS_5D.txt")),
+    ("Canon_EOS_5DS", include_str!("../profiles/Canon_EOS_5DS.txt")),
+    ("Canon_EOS_5D_Mark_II", include_str!("../profiles/Canon_EOS_5D_Mark_II.txt")),
+    ("Canon_EOS_5D_Mark_III", include_str!("../profiles/Canon_EOS_5D_Mark_III.txt")),
+    ("Canon_EOS_5D_Mark_IV", include_str!("../profiles/Canon_EOS_5D_Mark_IV.txt")),
+    ("Canon_EOS_M", include_str!("../profiles/Canon_EOS_M.txt")),
+    ("Canon_EOS_R5", include_str!("../profiles/Canon_EOS_R5.txt")),
+    ("Hasselblad_L1D-20c", include_str!("../profiles/Hasselblad_L1D-20c.txt")),
+    ("Nikon_D810", include_str!("../profiles/Nikon_D810.txt")),
+    ("Nikon_D850", include_str!("../profiles/Nikon_D850.txt")),
+    ("Sony_ILCE-6400", include_str!("../profiles/Sony_ILCE-6400.txt")),
+    ("Sony_ILCE-7M3", include_str!("../profiles/Sony_ILCE-7M3.txt")),
+    ("Sony_ILCE-7RM3", include_str!("../profiles/Sony_ILCE-7RM3.txt")),
+    ("Sony_ILCE-7RM5", include_str!("../profiles/Sony_ILCE-7RM5.txt")),
+    ("Sony_ILCE-9", include_str!("../profiles/Sony_ILCE-9.txt")),
+];
+/// For every other camera: a general correction on top of the decoder's colour.
+const OWN_GENERAL: &str = include_str!("../profiles/_generic.txt");
+
+/// One of Develop's own profiles, read from its text form (`name values...` lines).
+#[derive(Clone)]
+pub struct Own {
+    /// White-balanced camera RGB -> ProPhoto RGB in warm and in day light, or, when `general`,
+    /// a correction that follows the decoder's own camera matrix.
+    warm: Mat3,
+    day: Mat3,
+    general: bool,
+    /// Tone curve points (linear in, linear out).
+    curve: Vec<[f32; 2]>,
+    exposure: f32,
+    shadow_fade: f32,
+    tables: Option<(HsvTable, HsvTable)>,
+}
+
+fn parse_own(text: &str) -> Option<Own> {
+    let get = |key: &str| -> Option<Vec<f32>> {
+        let line = text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))?;
+        line.split_whitespace().map(|v| v.parse().ok()).collect()
+    };
+    let matrix = |key: &str| -> Option<Mat3> {
+        let m = get(key).filter(|m| m.len() == 9)?;
+        Some([[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]])
+    };
+    let general = matrix("forward_day").is_none();
+    let (warm, day) = if general { (matrix("general_warm")?, matrix("general_day")?) } else { (matrix("forward_warm")?, matrix("forward_day")?) };
+    // The curve is stored at evenly spaced u, with x = u * u (more detail in the shadows).
+    let curve = get("curve").filter(|c| c.len() >= 2)?;
+    let last = (curve.len() - 1) as f32;
+    let curve = curve.iter().enumerate().map(|(i, y)| [(i as f32 / last).powi(2), *y]).collect();
+    let table = |key: &str| -> Option<HsvTable> {
+        let dims = get("table_dims").filter(|d| d.len() == 3)?;
+        let (hues, sats, vals) = (dims[0] as usize, dims[1] as usize, dims[2] as usize);
+        let data: Vec<[f32; 3]> = get(key)?.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        (data.len() == hues * sats * vals).then_some(HsvTable { hues, sats, vals, data, srgb_value_axis: false })
+    };
+    let number = |key: &str| get(key).and_then(|v| v.first().copied()).unwrap_or(0.0);
+    Some(Own { warm, day, general, curve, exposure: number("exposure"), shadow_fade: number("shadow_fade"), tables: table("table_warm").zip(table("table_day")) })
+}
+
+/// Develop's own profile for `camera` ("Sony ILCE-7RM5"), or the general one.
+pub fn own(camera: &str) -> Option<Own> {
+    // Letters and digits only: files write "EOS 1DX" and "EOS-1D X", and some DNGs repeat the
+    // maker ("Canon Canon EOS R5").
+    let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let key = plain(camera);
+    let text = OWN.iter().find(|(name, _)| key.ends_with(&plain(name))).map_or(OWN_GENERAL, |(_, text)| text);
+    parse_own(text)
+}
+
+impl Own {
+    /// True when this is the general correction, not a profile for the camera itself.
+    pub fn is_general(&self) -> bool {
+        self.general
+    }
+}
+
+/// Rendering data for one of Develop's own profiles at the given white-balance temperature.
+/// `fade` (0..1) scales how much colour dark tones lose.
+pub fn from_own(own: &Own, camera: &CameraColor, kelvin: f32, baseline_exposure: f32, fade: f32) -> ProfileRender {
+    // Weight of the warm-light data, in 1/T between standard light A and D65.
+    let warm = ((1.0 / kelvin.max(1.0) - 1.0 / 6504.0) / (1.0 / 2856.0 - 1.0 / 6504.0)).clamp(0.0, 1.0);
+    let work_to_srgb = color::mul(&SRGB_FROM_XYZ_D50, &XYZ_FROM_PROPHOTO);
+    let matrix = lerp_mat(&own.warm, &own.day, warm);
+    let cam_to_work = if own.general {
+        let decoder = color::invert(&work_to_srgb).map_or(camera.cam_to_srgb, |m| color::mul(&m, &camera.cam_to_srgb));
+        color::mul(&matrix, &decoder)
+    } else {
+        matrix
+    };
+    ProfileRender {
+        cam_to_work,
+        work_to_srgb,
+        luma: XYZ_FROM_PROPHOTO[1],
+        exposure_bias: baseline_exposure + own.exposure,
+        curve_mode: 2.0,
+        pre_saturation: 1.0,
+        post_contrast: 1.0,
+        shadow_fade: own.shadow_fade * fade.clamp(0.0, 1.0),
+        hue_sat: own.tables.as_ref().map(|(w, d)| gpu_table(w, Some((d, warm)))),
+        look: None,
+        curve: Some(curve_lut(&own.curve)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_own_profile_can_be_read() {
+        for (name, text) in OWN {
+            let p = parse_own(text).unwrap_or_else(|| panic!("{name} cannot be read"));
+            assert!(!p.general && p.tables.is_some(), "{name}");
+            // Neutral in, neutral out, at the same brightness, in both lights.
+            for m in [p.warm, p.day] {
+                for row in m {
+                    assert!((row.iter().sum::<f32>() - 1.0).abs() < 0.002, "{name}: {row:?}");
+                }
+            }
+        }
+        assert!(parse_own(OWN_GENERAL).unwrap().general);
+    }
+
+    #[test]
+    fn cameras_find_their_own_profile() {
+        assert!(!own("Sony ILCE-7RM5").unwrap().is_general());
+        assert!(!own("Canon EOS 5D Mark IV").unwrap().is_general());
+        assert!(!own("Canon EOS-1D X Mark II").unwrap().is_general());
+        assert!(!own("Canon Canon EOS R5").unwrap().is_general());
+        assert!(own("Canon EOS 5DS R").unwrap().is_general());
+        assert!(own("Fujifilm X-T5").unwrap().is_general());
     }
 }

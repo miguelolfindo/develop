@@ -23,6 +23,7 @@ mod headless;
 mod heic;
 mod lens;
 mod library;
+mod looks;
 mod masks;
 mod mcp;
 mod mover;
@@ -81,6 +82,11 @@ struct PersonFind {
     dropped: std::collections::HashSet<(String, u8)>,
     /// Faces picked, to drop several at once.
     picked: std::collections::HashSet<(String, u8)>,
+    /// Showing the faces that were once taken out of their photos, instead of the new ones.
+    taken_out: bool,
+    /// A folder with photos of them that is not in the library: most of its photos have never
+    /// been looked at for faces, so nothing in them can be found.
+    outside: Option<PathBuf>,
 }
 
 /// Which of a person's photos the person page shows, in what order.
@@ -206,7 +212,7 @@ fn main() -> eframe::Result<()> {
             let Some(pic) = filmstrip::preview(photo, 1600) else { continue };
             let pre = t.elapsed().as_secs_f64();
             let t = std::time::Instant::now();
-            let found = people::find_faces_in(&pic, &format!("bench|{i}"));
+            let found = people::find_faces_in(&pic, &format!("bench|{i}"), photo);
             let faces = t.elapsed().as_secs_f64();
             let t = std::time::Instant::now();
             let clip = clip::image_embedding(&pic).unwrap_or_default();
@@ -488,6 +494,53 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // `--close-bench <list> <out>`: faces (`photo<tab>x,y,w,h` a line) fingerprinted again from
+    // each photo's biggest preview (for measuring): `line<tab>size<tab>print`.
+    if args.len() >= 4 && args[1] == "--close-bench" {
+        use rayon::prelude::*;
+        let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
+        let mut by: std::collections::BTreeMap<&str, Vec<(usize, [f32; 4])>> = Default::default();
+        for (i, l) in text.lines().enumerate() {
+            let Some((photo, a)) = l.split_once('\t') else { continue };
+            let v: Vec<f32> = a.split(',').filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 4 {
+                by.entry(photo).or_default().push((i, [v[0], v[1], v[2], v[3]]));
+            }
+        }
+        let rows: Vec<String> = by
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .flat_map_iter(|(photo, faces)| {
+                let t = std::time::Instant::now();
+                let pic = filmstrip::preview_large(std::path::Path::new(photo), 6000);
+                let ms = t.elapsed().as_millis();
+                faces.into_iter().map(move |(i, a)| match &pic {
+                    Some(p) => format!("{i}\t{}x{}\t{ms}\t{}\n", p.width(), p.height(), people::fingerprint_close(p, a).map_or(String::new(), |v| store::pack(&v))),
+                    None => format!("{i}\tnone\t{ms}\t\n"),
+                }).collect::<Vec<_>>()
+            })
+            .collect();
+        let _ = std::fs::write(&args[3], rows.concat());
+        return Ok(());
+    }
+    // `--sort-groups`: split the mixed unnamed groups as the first start does, and save (for
+    // testing, on a copy of a library).
+    if args.len() >= 2 && args[1] == "--sort-groups" {
+        let mut p = people::People::load();
+        let before = p.sizes();
+        let started = std::time::Instant::now();
+        let split = p.sort_groups();
+        println!("{before}; {split} split in {:.1} s; {}", started.elapsed().as_secs_f32(), p.sizes());
+        p.save();
+        return Ok(());
+    }
+    // `--match-report <name>`: why "Find more" finds what it finds for one person (for
+    // measuring): how alike the unnamed faces are, and which of its limits each falls under.
+    if args.len() >= 3 && args[1] == "--match-report" {
+        println!("{}", people::People::load().match_report(&args[2]));
+        return Ok(());
+    }
     // `--face-check <photo> <out-folder> [x,y,w,h ...]`: the faces found in a photo now, and the
     // given face areas drawn on the preview faces are found in and on the bigger one cards use.
     if args.len() >= 4 && args[1] == "--face-check" {
@@ -503,7 +556,7 @@ fn main() -> eframe::Result<()> {
             let Some(pic) = filmstrip::preview(&photo, side) else { report += &format!("preview {side}: none\n"); continue };
             report += &format!("preview {side}: {}x{}\n", pic.width(), pic.height());
             if side == 1600 {
-                for (n, a, _) in people::find_faces_in(&pic, "check") {
+                for (n, a, _) in people::find_faces_in(&pic, "check", &photo) {
                     report += &format!("  found now: {n} {:.4},{:.4},{:.4},{:.4}\n", a[0], a[1], a[2], a[3]);
                 }
             }
@@ -1035,6 +1088,8 @@ enum Profile {
     Linear,
     /// Built-in base tone curve and colour.
     Standard,
+    /// Develop's own measured camera profile (see profiles/README.md).
+    Develop,
     /// An Adobe camera profile found on this computer (index into `App::dcps`).
     Dcp(usize),
 }
@@ -1302,6 +1357,14 @@ struct App {
     /// Presence (texture, clarity, dehaze) and lens correction of the open photo, the Lensfun
     /// profiles found, the profile matched to the open photo, and the maker picked in the panel.
     presence: [f32; 3],
+    /// How much colour dark tones lose with Develop's own profile (0..100).
+    shadow_fade: f32,
+    /// Develop's own profile for the open photo's camera.
+    own_profile: Option<profile::Own>,
+    /// The Auto look on the open photo, if one was picked since it was opened.
+    look: Option<looks::Active>,
+    /// `--look`: 1..3 = Neutral, Portrait, Punchy, put on once the photo is ready (testing).
+    pending_look: Option<(usize, f32)>,
     /// Tone curve (point curve and parametric regions) and Color Mixer of the open photo, the
     /// mixer tab shown (0 hue, 1 saturation, 2 luminance), and the curve point being dragged.
     curve: Vec<[f32; 2]>,
@@ -1458,13 +1521,15 @@ struct App {
     center: egui::Vec2,
     quarter_turns: u8,
     profile: Profile,
+    /// What the open photo starts with when nothing was chosen for it.
+    default_profile: Profile,
     /// Adobe camera profiles available for the open file's camera: (label, profile).
     dcps: Vec<(String, dcp::Dcp, f32)>,
     baseline_exposure: f32,
     /// What the shader is currently set up to render, and the (profile, temperature,
     /// baseline) it was built for.
     render: Option<profile::ProfileRender>,
-    render_key: Option<(Profile, i32, u32)>,
+    render_key: Option<(Profile, i32, u32, u32)>,
     /// Export settings (kept while the app runs), whether the dialog is showing, the export
     /// in progress, and the outcome of the last one.
     export: export::Settings,
@@ -1730,11 +1795,16 @@ impl App {
             zoom: None,
             center: egui::vec2(0.5, 0.5),
             quarter_turns: 0,
-            profile: Profile::Standard,
+            profile: Profile::Develop,
+            default_profile: Profile::Develop,
             dcps: Vec::new(),
             baseline_exposure: BASELINE_EXPOSURE,
             render: None,
             render_key: None,
+            shadow_fade: settings::SHADOW_FADE_DEFAULT,
+            own_profile: None,
+            look: None,
+            pending_look: None,
             export: export::Settings::default(),
             export_open: false,
             export_job: None,
@@ -2093,6 +2163,9 @@ impl App {
                 self.sharpen = settings::SHARPEN_DEFAULT;
                 self.tint = 0.0;
                 self.presence = [0.0; 3];
+                self.shadow_fade = settings::SHADOW_FADE_DEFAULT;
+                self.look = None;
+                self.own_profile = profile::own(&image.camera);
                 self.curve = tone::identity_curve();
                 self.regions = [0.0; 4];
                 self.hsl = [[0.0; 8]; 3];
@@ -2129,25 +2202,21 @@ impl App {
                 if image.input_mode == 2 {
                     self.sharpen[0] = 0.0; // a finished picture has been sharpened already
                 }
-                // Use Adobe's own profile for this camera when it is installed; keep the
-                // user's choice if the same profile exists for the new file's camera.
-                let previous = match self.profile {
-                    Profile::Dcp(i) => self.dcps.get(i).map(|(label, _, _)| label.clone()),
-                    _ => None,
-                };
-                let first_file = self.loaded.is_none();
+                // Every new photo opens with the default, whatever the photo before it used. A
+                // photo's saved edit brings its own profile back further down.
                 self.dcps = find_camera_profiles(&image.camera);
-                self.profile = match (self.profile, previous) {
-                    (Profile::Dcp(_), Some(label)) => match self.dcps.iter().position(|(l, _, _)| *l == label) {
-                        Some(i) => Profile::Dcp(i),
-                        None => Profile::Standard,
-                    },
-                    (Profile::Standard, _) if first_file && !self.dcps.is_empty() => Profile::Dcp(0),
-                    (other, _) => other,
-                };
+                // DNGs written by phones, drones and other cameras carry their own colour data,
+                // which the general correction was not made for. A DNG converted from a raw of
+                // one of these makers looks like that raw.
+                const RAW_MAKERS: [&str; 7] = ["canon", "nikon", "sony", "fujifilm", "panasonic", "olympus", "om"];
+                let native_dng = filmstrip::extension_of(&path) == "dng"
+                    && !RAW_MAKERS.iter().any(|m| image.camera.split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(m)));
+                let measured = self.own_profile.as_ref().is_some_and(|own| !own.is_general());
+                self.default_profile = if measured || !native_dng { Profile::Develop } else { self.older_default() };
+                self.profile = self.default_profile;
                 self.render_key = None;
                 // Optional start-up values: `app file.ARW --highlights -100 --exposure -1 ...`
-                // `--profile`: 0 = Linear, 1 = Standard, 2 = first Adobe profile, 3 = second...
+                // `--profile`: -1 = Develop, 0 = Linear, 1 = Standard, 2 = first Adobe profile, 3 = second...
                 self.zoom = None;
                 self.center = egui::vec2(0.5, 0.5);
                 if let Some((zoom, center)) = self.keep_view.take() {
@@ -2159,6 +2228,7 @@ impl App {
                     match name.as_str() {
                         "--profile" => {
                             self.profile = match value as i32 {
+                                -1 => Profile::Develop,
                                 0 => Profile::Linear,
                                 n if n >= 2 && ((n - 2) as usize) < self.dcps.len() => Profile::Dcp((n - 2) as usize),
                                 _ => Profile::Standard,
@@ -2198,6 +2268,9 @@ impl App {
                         "--shadows" => a.shadows = value.clamp(-100.0, 100.0),
                         "--blacks" => a.blacks = value.clamp(-100.0, 100.0),
                         // Crop, for testing: straighten angle, the four sides (0..1), crop mode.
+                        "--shadow-fade" => self.shadow_fade = value.clamp(0.0, 100.0),
+                        "--look" => self.pending_look = Some((value as usize, self.pending_look.map_or(100.0, |(_, s)| s))),
+                        "--look-strength" => self.pending_look = Some((self.pending_look.map_or(0, |(l, _)| l), value.clamp(0.0, 100.0))),
                         "--tint" => self.tint = value.clamp(-150.0, 150.0),
                         // Presence and lens correction, for testing.
                         "--texture" => self.presence[0] = value.clamp(-100.0, 100.0),
@@ -2492,7 +2565,7 @@ impl App {
             return;
         };
         let key = settings::version_key(&path, version);
-        let current = self.snapshot();
+        let (current, look) = (self.snapshot(), self.look);
         self.restore_snapshot(&version.saved);
         let rendered = self.loaded.as_ref().and_then(|loaded| {
             let (width, height) = self.output_size(loaded);
@@ -2508,6 +2581,7 @@ impl App {
                 .map(|rgb16| (rgb16, thumb_w, thumb_h))
         });
         self.restore_snapshot(&current);
+        self.look = look;
         let Some((rgb16, w, h)) = rendered else { return };
         let rgb8: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
         if let Some(file) = settings::version_thumb_file(&key) {
@@ -2532,6 +2606,112 @@ impl App {
         let renderer = rs.renderer.read();
         let rgb16 = renderer.callback_resources.get::<ImageRenderer>()?.render_full(&rs.device, &rs.queue, &uniforms, w, h, self.crop_region()).ok()?;
         Some((rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect(), w as usize, h as usize))
+    }
+
+    /// The sliders an Auto look sets, in the order of `looks::Values`.
+    fn look_sliders(&self) -> looks::Values {
+        let a = &self.adjust;
+        [a.exposure, (CONTRAST_UNITS * a.contrast.max(0.01).log2()).clamp(-100.0, 100.0), a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation]
+    }
+
+    fn set_look_sliders(&mut self, v: looks::Values) {
+        let a = &mut self.adjust;
+        a.exposure = v[0];
+        a.contrast = (v[1] / CONTRAST_UNITS).exp2();
+        [a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation] = [v[2], v[3], v[4], v[5], v[6], v[7]];
+    }
+
+    /// Measure the open photo as it was taken (camera white balance, no edits, not cropped) for
+    /// the Auto looks: raws in linear light before the profile's tone curve, finished pictures
+    /// with a typical curve undone.
+    fn look_facts(&mut self) -> Option<looks::Facts> {
+        /// Room above white, in stops: the picture is drawn this much darker.
+        const HEADROOM: f32 = 2.0;
+        self.sync_profile();
+        let loaded = self.loaded.as_ref()?;
+        let scale = 192.0 / loaded.width.max(loaded.height).max(1.0);
+        let (w, h) = (((loaded.width * scale).round() as u32).max(1), ((loaded.height * scale).round() as u32).max(1));
+        let plain = Adjust { kelvin: loaded.color.as_shot_kelvin, ..Adjust::default() };
+        let no_detail = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0, 50.0, 50.0];
+        let mut u = self.uniforms_with(loaded, [1.0, 1.0, 0.5, 0.5], true, &plain, 0.0, no_detail, [0.0; 3], &lens::LensSettings::default());
+        let finished = self.input_mode == 2;
+        // The whole picture, as stored.
+        (u.rot, u.rot_off[0], u.rot_off[1]) = ([1.0, 0.0, 0.0, 1.0], 0.0, 0.0);
+        let level = crop::Geometry::new(loaded.width, loaded.height, 0.0);
+        u.straighten = [level.cos, level.sin, level.aspect, 0.0];
+        u.crop = [-9.0, -9.0, 9.0, 9.0];
+        u.persp_info = [0.0; 4];
+        // No tone curve, look table, extra contrast or shadow fade.
+        (u.profile[0], u.profile[3], u.rot_off[2], u.input[3]) = (0.0, 0.0, 1.0, 0.0);
+        if !finished {
+            u.basic[0] *= (-HEADROOM).exp2();
+        }
+        let rs = &self.render_state;
+        let renderer = rs.renderer.read();
+        let rgb = renderer.callback_resources.get::<ImageRenderer>()?.render_full(&rs.device, &rs.queue, &u, w, h, [0.0, 0.0, 1.0, 1.0]).ok()?;
+        let pixels: Vec<[f32; 3]> = rgb
+            .chunks_exact(3)
+            .map(|p| {
+                [p[0], p[1], p[2]].map(|v| {
+                    let s = v as f32 / 65535.0;
+                    if finished {
+                        return looks::scene_light(s);
+                    }
+                    (if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }) * HEADROOM.exp2()
+                })
+            })
+            .collect();
+        looks::facts(&pixels)
+    }
+
+    /// Put an Auto look on the open photo: it replaces the Tone sliders, Vibrance and Saturation.
+    fn apply_look(&mut self, look: looks::Look, strength: f32) {
+        if self.loading.is_some() {
+            return;
+        }
+        let Some(facts) = self.look_facts() else { return };
+        let mut active = looks::Active { look, values: looks::values(look, &facts), strength: 100.0 };
+        let set = if strength < 100.0 { active.with_strength(strength, active.values) } else { active.values };
+        self.set_look_sliders(set);
+        self.look = Some(active);
+    }
+
+    /// The Auto section: a button for each look, and how strongly the picked one is applied.
+    fn auto_panel(&mut self, ui: &mut egui::Ui) {
+        let ready = self.loaded.is_some() && self.loading.is_none();
+        let mut picked = None;
+        ui.columns(looks::LOOKS.len(), |columns| {
+            for (column, (look, name, hint)) in columns.iter_mut().zip(looks::LOOKS) {
+                let on = self.look.is_some_and(|l| l.look == look);
+                let width = column.available_width();
+                let style = if on { ui::Look::teal() } else { ui::Look::bordered() };
+                if column
+                    .add_enabled_ui(ready, |ui| ui::button(ui, name, egui::vec2(width, 24.0), style, theme::font(12.0), None))
+                    .inner
+                    .on_hover_text(format!("{hint}. Worked out for this photo. Replaces the Tone sliders, Vibrance and Saturation; click again to take it off. Undo goes back."))
+                    .clicked()
+                {
+                    picked = Some((look, on));
+                }
+            }
+        });
+        match picked {
+            Some((_, true)) => {
+                self.set_look_sliders([0.0; 8]);
+                self.look = None;
+            }
+            Some((look, false)) => self.apply_look(look, 100.0),
+            None => {}
+        }
+        if let Some(mut active) = self.look {
+            ui.add_space(8.0);
+            let mut strength = active.strength;
+            if ui::pro_slider(ui, "Strength", &mut strength, 0.0..=100.0, 100.0, "", theme::ACCENT) {
+                let set = active.with_strength(strength, self.look_sliders());
+                self.set_look_sliders(set);
+                self.look = Some(active);
+            }
+        }
     }
 
     /// Render the open photo at this temperature and tint, with exposure shifted by `shift`
@@ -2646,6 +2826,21 @@ impl App {
 
     /// Put stored settings on the open photo. A stored white balance of 0 means "as shot".
     /// Rotation is left alone (the caller decides).
+    /// The profile a saved name stands for, if the open photo's camera has it here.
+    fn profile_named(&self, label: &str) -> Option<Profile> {
+        match label {
+            "Linear" => Some(Profile::Linear),
+            "Standard" => Some(Profile::Standard),
+            "Develop" => Some(Profile::Develop),
+            label => self.dcps.iter().position(|(l, _, _)| l == label).map(Profile::Dcp),
+        }
+    }
+
+    /// What new photos opened with before 0.5.5: Adobe's profile when installed, else Standard.
+    fn older_default(&self) -> Profile {
+        if self.dcps.is_empty() { Profile::Standard } else { Profile::Dcp(0) }
+    }
+
     fn apply_saved(&mut self, saved: &settings::Saved) {
         freeze::step("apply saved");
         let mut values = saved.values;
@@ -2655,6 +2850,8 @@ impl App {
         self.adjust = Adjust::from_array(values);
         self.sharpen = saved.sharpen;
         self.presence = saved.presence;
+        self.shadow_fade = saved.shadow_fade;
+        self.look = None;
         self.curve = saved.curve.clone();
         self.regions = saved.regions;
         self.hsl = saved.hsl;
@@ -2670,12 +2867,12 @@ impl App {
         self.lens = saved.lens.clone();
         self.tint = saved.tint;
         self.profile = match saved.profile.as_str() {
-            "Linear" => Profile::Linear,
-            "Standard" => Profile::Standard,
-            label => match self.dcps.iter().position(|(l, _, _)| l == label) {
-                Some(i) => Profile::Dcp(i),
-                None => self.profile,
-            },
+            // Never chosen: what new photos open with.
+            settings::DEFAULT_PROFILE => self.default_profile,
+            // The same before 0.5.5.
+            "" => self.older_default(),
+            // A profile this computer does not have looks like Standard, as it always has.
+            label => self.profile_named(label).unwrap_or(Profile::Standard),
         };
         self.render_key = None;
     }
@@ -2787,6 +2984,7 @@ impl App {
             sharpen: self.sharpen,
             tint: self.tint,
             presence: self.presence,
+            shadow_fade: self.shadow_fade,
             curve: self.curve.clone(),
             regions: self.regions,
             hsl: self.hsl,
@@ -2800,21 +2998,23 @@ impl App {
             profile: match self.profile {
                 Profile::Linear => "Linear".to_owned(),
                 Profile::Standard => "Standard".to_owned(),
+                Profile::Develop => "Develop".to_owned(),
                 Profile::Dcp(i) => self.dcps.get(i).map_or_else(|| "Standard".to_owned(), |(l, _, _)| l.clone()),
             },
         }
     }
 
     /// Rebuild the profile's matrices and lookup tables when the profile changes, or when the
-    /// white-balance temperature moves under an Adobe profile (its tables depend on it).
+    /// white-balance temperature moves under a profile whose tables depend on it.
     fn sync_profile(&mut self) {
         freeze::step("sync profile");
         let Some(loaded) = &self.loaded else { return };
         let kelvin = match self.profile {
-            Profile::Dcp(_) => self.adjust.kelvin.round() as i32,
+            Profile::Dcp(_) | Profile::Develop => self.adjust.kelvin.round() as i32,
             _ => 0,
         };
-        let key = (self.profile, kelvin, (self.baseline_exposure + self.maker_baseline).to_bits());
+        let fade = if self.profile == Profile::Develop { self.shadow_fade } else { 0.0 };
+        let key = (self.profile, kelvin, (self.baseline_exposure + self.maker_baseline).to_bits(), fade.to_bits());
         if self.render_key == Some(key) {
             return;
         }
@@ -2823,6 +3023,10 @@ impl App {
         let mut render = match self.profile {
             Profile::Linear => profile::builtin(&loaded.color, false),
             Profile::Standard => profile::builtin(&loaded.color, true),
+            Profile::Develop => match &self.own_profile {
+                Some(own) => profile::from_own(own, &loaded.color, self.adjust.kelvin, baseline, fade / 100.0),
+                None => profile::builtin(&loaded.color, true),
+            },
             Profile::Dcp(i) => match self.dcps.get(i) {
                 Some((_, d, contrast)) => profile::from_dcp(d, &loaded.color, self.adjust.kelvin, baseline, *contrast),
                 None => profile::builtin(&loaded.color, true),
@@ -2834,7 +3038,7 @@ impl App {
             render = profile::builtin(&loaded.color, false);
             render.cam_to_work = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             render.pre_saturation = 1.0;
-        } else if !matches!(self.profile, Profile::Dcp(_)) {
+        } else if !matches!(self.profile, Profile::Dcp(_) | Profile::Develop) {
             render.exposure_bias += self.file_baseline.unwrap_or(0.0);
         }
         {
@@ -3008,7 +3212,7 @@ impl App {
             tone: [a.whites * 0.01, a.highlights * 0.01, a.shadows * 0.01, a.blacks * 0.01],
             view,
             rot,
-            rot_off: [rot_off[0], rot_off[1], render.post_contrast, 0.0],
+            rot_off: [rot_off[0], rot_off[1], render.post_contrast, render.exposure_bias],
             profile: [
                 render.curve_mode,
                 render.pre_saturation,
@@ -3023,7 +3227,7 @@ impl App {
                 [g.cos, g.sin, g.aspect, 0.0]
             },
             crop: self.crop_display(),
-            input: [self.input_mode as f32, 0.0, 0.0, 0.0],
+            input: [self.input_mode as f32, 0.0, 0.0, render.shadow_fade],
             presence: [presence[0] / 100.0, presence[1] / 100.0, presence[2] / 100.0, 0.0],
             lens_dist: lens_gpu.dist,
             lens_geo: lens_gpu.geo,
@@ -4603,7 +4807,7 @@ impl App {
             let ctx = ui.ctx().clone();
             let key = key.clone();
             std::thread::spawn(move || {
-                let found = filmstrip::preview(&path, 1600).map(|pic| people::find_faces_in(&pic, &key)).unwrap_or_default();
+                let found = filmstrip::preview(&path, 1600).map(|pic| people::find_faces_in(&pic, &key, &path)).unwrap_or_default();
                 if let Ok(mut p) = people.lock() {
                     if !p.seen.contains_key(&key) {
                         p.add_faces(&path, &key, found);
@@ -4628,6 +4832,7 @@ impl App {
         let mut open = None;
         let mut commit = None;
         let mut unname = None;
+        let mut see_group = None;
         // Tags already placed: a tag that would cover one moves down below it.
         let mut placed: Vec<egui::Rect> = Vec::new();
         for (n, area, person, name) in &faces {
@@ -4690,11 +4895,16 @@ impl App {
                             commit = Some((*n, text.trim().to_owned()));
                         }
                         let what = match name {
-                            None if group > 1 => format!("Names this face and the {} others grouped with it", group - 1),
                             None => "Names this face".to_owned(),
                             Some(_) => "Moves only this face to that name".to_owned(),
                         };
                         ui.label(ui::dim(what, 11.0));
+                        if name.is_none() && group > 1 {
+                            let label = if group == 2 { "See the other one like it".to_owned() } else { format!("See the {} others like it", group - 1) };
+                            if ui.small_button(label).on_hover_text("Opens the faces grouped with this one, to check them and name them all together").clicked() {
+                                see_group = Some(*person);
+                            }
+                        }
                         if let Some(current) = name {
                             if ui.small_button(format!("Not {current}")).on_hover_text("This face is someone else: take it out of their photos").clicked() {
                                 unname = Some(*n);
@@ -4707,7 +4917,10 @@ impl App {
                 });
             }
         }
-        let busy = commit.is_some() || unname.is_some();
+        let busy = commit.is_some() || unname.is_some() || see_group.is_some();
+        if let Some(id) = see_group {
+            self.open_person(id);
+        }
         if let Some((n, name)) = commit {
             let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
                 let t = p.name_face(&key, n, &name);
@@ -5307,13 +5520,14 @@ impl App {
         settings::Saved {
             values: Adjust { kelvin: 0.0, ..Adjust::default() }.to_array(),
             quarter_turns: 255,
-            profile: String::new(),
+            profile: settings::DEFAULT_PROFILE.to_owned(),
             denoise: false,
             crop: crop::FULL,
             angle: 0.0,
             sharpen: settings::SHARPEN_DEFAULT,
             tint: 0.0,
             presence: [0.0; 3],
+            shadow_fade: settings::SHADOW_FADE_DEFAULT,
             lens: lens::LensSettings::default(),
             spots: Vec::new(),
             curve: tone::identity_curve(),
@@ -5472,9 +5686,12 @@ impl App {
         // White balance goes back to what the camera recorded for this file (5500 K with no file).
         let kelvin = self.loaded.as_ref().map_or(KELVIN_DEFAULT, |l| l.color.as_shot_kelvin);
         self.adjust = Adjust { kelvin, ..Adjust::default() };
+        self.profile = self.default_profile;
         self.sharpen = settings::SHARPEN_DEFAULT;
         self.tint = 0.0;
         self.presence = [0.0; 3];
+        self.shadow_fade = settings::SHADOW_FADE_DEFAULT;
+        self.look = None;
         self.curve = tone::identity_curve();
         self.regions = [0.0; 4];
         self.hsl = [[0.0; 8]; 3];
@@ -6637,6 +6854,7 @@ impl App {
         self.drop_hint = None;
         let mut open = None;
         let mut show_photos = None;
+        let mut remove_name: Option<(u32, String)> = None;
         let mut dropped = None;
         self.face_loads_left = 24;
         // The grid's space is taken in one go; only the people on screen are made and drawn
@@ -6732,6 +6950,12 @@ impl App {
                         show_photos = Some((*id, name.clone().unwrap_or_else(|| "Unnamed".to_owned())));
                         ui.close_menu();
                     }
+                    if let (Some(n), 0) = (name, *count) {
+                        if ui.button(format!("Remove {n}")).on_hover_text("No photos are left under this name").clicked() {
+                            remove_name = Some((*id, n.clone()));
+                            ui.close_menu();
+                        }
+                    }
                 });
             }
         }
@@ -6739,6 +6963,19 @@ impl App {
             let text = if self.people_show_all { "Show fewer".to_owned() } else { format!("Show all {}", shown.len()) };
             if ui::button(ui, &text, egui::vec2(0.0, 22.0), ui::Look::ghost(), theme::font(11.5), None).clicked() {
                 self.people_show_all = !self.people_show_all;
+            }
+        }
+        if let Some((id, name)) = remove_name {
+            let gone = freeze::lock(&self.library.people, "the people data").is_ok_and(|mut p| {
+                let gone = p.remove_empty(id);
+                p.save();
+                gone
+            });
+            if gone {
+                if self.person_view == Some(id) {
+                    self.person_view = None;
+                }
+                self.regroup_note = Some((format!("Removed {name} from People."), std::time::Instant::now()));
             }
         }
         if let Some(id) = open {
@@ -6876,7 +7113,13 @@ impl App {
             }
         }
         let reviewing = self.person_find.is_some();
-        let mut find = false;
+        // DEVELOP_PERSON_FIND (=taken): Find more pressed at once (and Show … taken out before),
+        // with `--person` (tests and screenshots).
+        let test = std::env::var("DEVELOP_PERSON_FIND").ok();
+        let mut find = test.is_some() && self.person_find.is_none();
+        if let Some(f) = self.person_find.as_mut().filter(|_| test.as_deref() == Some("taken")) {
+            f.taken_out = true;
+        }
         if self.person_rename.as_ref().map(|(i, _)| *i) != Some(id) {
             self.person_rename = Some((id, name.clone().unwrap_or_default()));
             self.rename_focus = name.is_none();
@@ -7051,6 +7294,7 @@ impl App {
             let picked: std::collections::HashSet<PathBuf> = self.person_selected.iter().cloned().collect();
             let what = if picked.is_empty() { who.split_whitespace().next().unwrap_or("them").to_owned() } else { format!("the {} picked", picked.len()) };
             let input = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.find_input(id, &picked));
+            let outside = faces.iter().filter_map(|f| f.photo.parent()).find(|d| !self.library.folders().iter().any(|l| d.starts_with(l))).map(Path::to_path_buf);
             let job = input.map(|input| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = ui.ctx().clone();
@@ -7063,7 +7307,7 @@ impl App {
                 });
                 rx
             });
-            self.person_find = Some(PersonFind { id, what, job, found: Vec::new(), dropped: Default::default(), picked: Default::default() });
+            self.person_find = Some(PersonFind { id, what, job, found: Vec::new(), dropped: Default::default(), picked: Default::default(), taken_out: false, outside });
         }
         if self.person_find.is_some() {
             self.find_review_ui(ui, id, &who);
@@ -7412,17 +7656,27 @@ impl App {
         let first = who.split_whitespace().next().unwrap_or("them").to_owned();
         let Some(find) = self.person_find.as_mut() else { return };
         let searching = find.job.is_some();
-        let shown: Vec<&people::Found> = find.found.iter().filter(|f| !find.dropped.contains(&(f.key.clone(), f.n))).collect();
-        let (mut add, mut cancel, mut drop_picked) = (false, false, false);
+        // Those once taken out of their photos are kept apart: shown only when asked for.
+        let taken_out = find.taken_out;
+        let others = find.found.iter().filter(|f| f.rejected != taken_out).count();
+        let none = find.found.len() == others;
+        let shown: Vec<&people::Found> = find.found.iter().filter(|f| f.rejected == taken_out && !find.dropped.contains(&(f.key.clone(), f.n))).collect();
+        let (mut add, mut cancel, mut drop_picked, mut switch) = (false, false, false, false);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if searching {
                 ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
                 ui.label(egui::RichText::new(format!("Looking through the faces not named yet for {}…", find.what)).font(theme::font(12.5)).color(theme::TEXT_BRIGHT));
-            } else if find.found.is_empty() {
-                ui.label(egui::RichText::new(format!("No clear matches to {} among the faces not named yet.", find.what)).font(theme::font(12.5)).color(theme::TEXT_BRIGHT));
+            } else if none {
+                ui.label(egui::RichText::new(format!("No new clear matches to {} among the faces not named yet.", find.what)).font(theme::font(12.5)).color(theme::TEXT_BRIGHT));
             } else {
-                ui.label(egui::RichText::new(format!("Found {} faces like {}", shown.len(), find.what)).font(theme::bold(13.0)).color(theme::TEXT_BRIGHT));
+                let title = match (taken_out, shown.len()) {
+                    (false, 1) => format!("Found 1 face like {}", find.what),
+                    (false, n) => format!("Found {n} faces like {}", find.what),
+                    (true, 1) => format!("1 face like {}, taken out of their photos before", find.what),
+                    (true, n) => format!("{n} faces like {}, taken out of their photos before", find.what),
+                };
+                ui.label(egui::RichText::new(title).font(theme::bold(13.0)).color(theme::TEXT_BRIGHT));
                 if !find.dropped.is_empty() {
                     ui.label(ui::dim(&format!("({} dropped)", find.dropped.len()), 12.0));
                 }
@@ -7430,14 +7684,27 @@ impl App {
                     add = true;
                 }
                 let picked = find.picked.len();
-                if picked > 0 && ui::button(ui, &format!("Not {first}: drop {picked}"), egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text(format!("Leave the picked faces out; they won't be found for {first} again (Delete)")).clicked() {
+                if picked > 0 && ui::button(ui, &format!("Not {first}: drop {picked}"), egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text(format!("Leave the picked faces out; they won't come up as new ones for {first} again (Delete)")).clicked() {
                     drop_picked = true;
                 }
             }
-            if ui::button(ui, if find.found.is_empty() && !searching { "Back" } else { "Cancel" }, egui::vec2(0.0, 24.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Add nothing; back to their photos").clicked() {
+            if !searching && !taken_out && others > 0 {
+                let label = if others == 1 { "Show 1 taken out before".to_owned() } else { format!("Show {others} taken out before") };
+                if ui::button(ui, &label, egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text(format!("{others} more look like {first}, but were once taken out of {first}'s photos, or of a group later named {first}. See them, and add the ones that are {first} after all.")).clicked() {
+                    switch = true;
+                }
+            }
+            if taken_out && ui::button(ui, "New ones", egui::vec2(0.0, 24.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Back to the faces found that were never taken out").clicked() {
+                switch = true;
+            }
+            if ui::button(ui, if none && !searching { "Back" } else { "Cancel" }, egui::vec2(0.0, 24.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Add nothing; back to their photos").clicked() {
                 cancel = true;
             }
         });
+        if let Some(folder) = find.outside.as_ref().filter(|_| !searching) {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("{} is not in your library, so most of its photos have not been looked at for faces. Add it under LIBRARY to find {first} there too.", folder.display())).font(theme::font(11.5)).color(theme::ACCENT));
+        }
         if !shown.is_empty() {
             ui.add_space(4.0);
             ui.label(ui::dim(&format!("Least sure first. Click × on a face that isn't {first}, or click several and drop them together. The rest are added when you click Add."), 11.5));
@@ -7490,13 +7757,17 @@ impl App {
             let picked = std::mem::take(&mut find.picked);
             find.dropped.extend(picked);
         }
+        if switch {
+            find.taken_out = !find.taken_out;
+            find.picked.clear();
+        }
         if cancel {
             self.person_find = None;
             return;
         }
         if add {
             let find = self.person_find.take().expect("shown above");
-            let (dropped, keep): (Vec<people::Found>, Vec<people::Found>) = find.found.into_iter().partition(|f| find.dropped.contains(&(f.key.clone(), f.n)));
+            let (dropped, keep): (Vec<people::Found>, Vec<people::Found>) = find.found.into_iter().filter(|f| f.rejected == taken_out).partition(|f| find.dropped.contains(&(f.key.clone(), f.n)));
             let result = freeze::lock(&self.library.people, "the people data").map(|mut p| {
                 freeze::step(format!("adding {} found faces", keep.len()));
                 let r = p.add_found(id, &keep, &dropped);
@@ -7722,6 +7993,7 @@ impl App {
         }
         ui::section(ui, "Presets", false, "Save the current look as a preset, and apply presets to the open or selected photos", |ui| self.presets_panel(ui));
         ui::section(ui, "Versions", false, "Save versions of this photo's edit, switch between them, compare one with the current edit", |ui| self.versions_panel(ui));
+        ui::section(ui, "Auto", true, "One-click looks, worked out for each photo", |ui| self.auto_panel(ui));
         ui::section(ui, "Profile", true, "How the camera's colours and base tone are rendered", |ui| {
             // Colour or black & white treatment.
             ui.horizontal(|ui| {
@@ -7739,11 +8011,18 @@ impl App {
                         _ if !is_raw => "Picture (sRGB)".to_owned(),
                         Profile::Linear => "Linear".to_owned(),
                         Profile::Standard => "Standard (built-in)".to_owned(),
+                        Profile::Develop => "Develop".to_owned(),
                         Profile::Dcp(i) => self.dcps.get(i).map_or_else(|| "Standard (built-in)".to_owned(), |(l, _, _)| l.clone()),
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().interact_size.y = 24.0;
                         egui::ComboBox::from_id_source("profile").selected_text(selected).width(ui.available_width()).show_ui(ui, |ui| {
+                            let hint = match &self.own_profile {
+                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Soft contrast, a good start for your own grading",
+                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Soft contrast, a good start for your own grading",
+                            };
+                            ui.selectable_value(&mut self.profile, Profile::Develop, "Develop").on_hover_text(hint);
+                            ui.separator();
                             for (i, (label, _, _)) in self.dcps.iter().enumerate() {
                                 ui.selectable_value(&mut self.profile, Profile::Dcp(i), label)
                                     .on_hover_text("Adobe camera profile installed on this computer");
@@ -7759,6 +8038,10 @@ impl App {
                     });
                 });
             });
+            if is_raw && self.profile == Profile::Develop {
+                ui.add_space(4.0);
+                ui::pro_slider(ui, "Shadow Fade", &mut self.shadow_fade, 0.0..=100.0, settings::SHADOW_FADE_DEFAULT, "", theme::ACCENT);
+            }
         });
         ui::section(ui, "Crop", false, "Crop, straighten and aspect ratio  (R)", |ui| self.crop_panel(ui));
 
@@ -8115,7 +8398,7 @@ impl App {
         }
 
         if !self.lens.enabled && self.loaded.as_ref().is_some_and(|l| self.builtin_distortion(l)) {
-            ui.label(egui::RichText::new("Built-in distortion correction is applied, as Lightroom does for this camera").font(theme::font(11.5)).color(theme::FADED));
+            ui.label(egui::RichText::new("Built-in distortion correction is applied automatically for this camera").font(theme::font(11.5)).color(theme::FADED));
         }
         let active = self.loaded.as_ref().map(|l| self.lens_active(&self.lens, l));
         if !matches!(active, None | Some(lens::Active::None)) {
@@ -8501,6 +8784,10 @@ impl App {
         }
         if let Some((library, told)) = done {
             self.library = library;
+            let sorted = std::mem::take(&mut self.library.sorted);
+            if sorted > 0 {
+                self.regroup_note = Some((format!("Sorted {sorted} unnamed groups that held different people into smaller ones."), std::time::Instant::now()));
+            }
             if told.is_some() {
                 self.share_result = told;
             }
@@ -8999,6 +9286,17 @@ impl App {
             self.store.flush(false);
             if self.store.pending() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        // `--look <n>`: once the picture is ready, put the Auto look on it.
+        if self.loaded.is_some() && self.render.is_some() && self.loading.is_none() {
+            if let Some((n, strength)) = self.pending_look.take() {
+                if let Some((look, _, _)) = n.checked_sub(1).and_then(|i| looks::LOOKS.get(i)) {
+                    self.apply_look(*look, strength);
+                    if self.pending_export.is_some() {
+                        eprintln!("look {look:?} {:?}", self.look_sliders());
+                    }
+                }
             }
         }
         // `--auto-wb <file>`: once the picture is ready, find the white balance, write it, quit.

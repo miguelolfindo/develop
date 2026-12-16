@@ -23,7 +23,7 @@ endorsed by Adobe.
 and edit photos directly; each photo's edits are saved in a small `.dvlp` file beside it, and
 the original is never changed.
 
-**What it does well:** fast global editing (every adjustment runs on the GPU), familiar
+**What it does well:** fast global editing (every adjustment runs on the GPU), one-click Auto looks, familiar
 Tone, Presence and Color sliders, a tone curve and colour mixer, a white balance eyedropper,
 noise reduction for every photo plus AI denoise for raw files, lens corrections, crop and straighten, spot healing and cloning (circles or
 painted strokes), black & white, develop presets, saved versions of an edit, undo and redo,
@@ -63,8 +63,11 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     compare it with the current edit. Versions are kept in the photo's `.dvlp` file, and
     appear in the filmstrip as smaller cards (V1, V2...) grouped with their photo in a
     shared frame; click one to open the photo at that version.
-  - **Profile:** **Color** or **Black & White** treatment, and the camera profile (Adobe
-    camera profiles when installed, see below, or the built-in one). In Black & White the
+  - **Auto:** three one-click looks, **Neutral**, **Portrait** and **Punchy**, worked out for
+    each photo from its own brightness and colour, with a **Strength** slider. They move the
+    ordinary sliders, so you can carry on from there.
+  - **Profile:** **Color** or **Black & White** treatment, and the camera profile (Develop's
+    own, see below, or Adobe's when installed). In Black & White the
     Color Mixer becomes a **B&W Mix** that sets how bright each colour turns out in grey,
     and Vibrance and Saturation are switched off.
   - **Crop:** crop, straighten and aspect ratio.
@@ -107,7 +110,10 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     hides the outlines, Esc finishes. Spots are saved with the photo's other edits, can be
     undone, and are copied with Copy / Paste settings (useful for sensor dust across a
     series).
-- **Camera profiles:** uses the Adobe camera profiles (`.dcp`) installed with Lightroom
+- **Camera profiles:** new raw photos open with Develop's own colour: soft contrast and open
+  shadows, a calm start for your own grading. It is made from measurements of 17 cameras, with a
+  general correction for the others. **Shadow Fade** sets how much colour dark tones lose, which
+  keeps lifted shadows clean. Develop also uses the Adobe camera profiles (`.dcp`) installed with Lightroom
   or Camera Raw when they are present, including an approximation of Adobe Color.
 - **Layout:** tabs for **Folders**, **Faces & Metadata** and the **Inspector**; drag the panels
   and the filmstrip to the size you like; a **grid view** fills the window with thumbnails.
@@ -192,8 +198,9 @@ batch changes, and asking before exporting.
 **Supported, tested less:** every other camera the decoder reads, including
 Olympus / OM System, Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta,
 Epson and DNG files from phones and other software. These open and edit normally, with
-colour from the camera's own colour data (and Adobe's camera profile when Lightroom or
-Camera Raw is installed), but the same slider value may look a little different, and the
+Develop's general colour correction, or, for DNG files from phones and drones, the camera's
+own colour data (Adobe's camera profiles can be picked when Lightroom or Camera Raw is
+installed), but the same slider value may look a little different, and the
 starting exposure may differ slightly.
 
 ## Install
@@ -313,5 +320,10 @@ full text.
 - User interface: [egui / eframe](https://github.com/emilk/egui); GPU:
   [wgpu](https://github.com/gfx-rs/wgpu); ONNX inference:
   [ort](https://github.com/pykeio/ort).
+- Develop's own colour profiles: derived from camera measurements by Weta Digital, Physlight
+  (Winquist and Thurston, 2022), Apache-2.0, <https://doi.org/10.5281/zenodo.6590768>. The
+  measurements were converted into colour profiles (see `profiles/README.md` and
+  `profiles/LICENSE-Physlight.txt`).
+- DNG: This product includes DNG technology under license by Adobe.
 - Adobe camera profiles are not included; Develop reads them only if Lightroom or Camera
   Raw is installed.

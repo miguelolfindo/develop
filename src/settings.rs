@@ -52,7 +52,14 @@ pub struct Saved {
     /// Perspective correction: Vertical, Horizontal, Aspect, Scale, X and Y Offset (see
     /// transform.rs).
     pub transform: crate::transform::Settings,
+    /// How much colour dark tones lose with Develop's own profile, 0..100 (100 = the profile as made).
+    pub shadow_fade: f32,
 }
+
+/// The profile name of a photo whose profile has not been chosen: what Develop opens new photos
+/// with. (Edits from before 0.5.5 leave the name empty, which means the default of that time.)
+pub const DEFAULT_PROFILE: &str = "Default";
+pub const SHADOW_FADE_DEFAULT: f32 = 100.0;
 
 /// A saved version of a photo's edit: a name, when it was saved (seconds since 1970), and the
 /// settings. Versions live in the photo's sidecar, so they travel with it.
@@ -211,7 +218,9 @@ fn parse_line(line: &str) -> Option<(PathBuf, Saved)> {
         Some(t) if t != [0.0; 6] => crate::transform::clamp(t),
         _ => crate::transform::DEFAULT,
     };
-    Some((PathBuf::from(path), Saved { values, quarter_turns, profile, denoise, crop, angle, sharpen, tint, presence, lens, spots, curve, regions, hsl, mono, mono_mix, masks, transform }))
+    // Shadow colour fade, after that (added in 0.5.5).
+    let shadow_fade = fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(SHADOW_FADE_DEFAULT).clamp(0.0, 100.0);
+    Some((PathBuf::from(path), Saved { shadow_fade, values, quarter_turns, profile, denoise, crop, angle, sharpen, tint, presence, lens, spots, curve, regions, hsl, mono, mono_mix, masks, transform }))
 }
 
 /// What identifies a version's thumbnail: the photo, the version's name and when it was saved
@@ -264,7 +273,7 @@ const SIDECAR_HEADER: &str = "Develop settings\t1";
 fn saved_fields(s: &Saved) -> String {
     let values: Vec<String> = s.values.iter().map(|v| v.to_string()).collect();
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         values.join("\t"),
         s.quarter_turns,
         s.profile,
@@ -296,7 +305,8 @@ fn saved_fields(s: &Saved) -> String {
         s.sharpen[8],
         s.sharpen[9],
         crate::masks::to_field(&s.masks),
-        crate::tone::numbers_to_field(&s.transform)
+        crate::tone::numbers_to_field(&s.transform),
+        s.shadow_fade
     )
 }
 
@@ -1031,6 +1041,7 @@ impl Preset {
         }
         if !p.profile.is_empty() {
             out.profile = p.profile.clone();
+            out.shadow_fade = p.shadow_fade;
         }
         out.sharpen = p.sharpen;
         out.presence = p.presence;
@@ -1056,14 +1067,14 @@ mod tests {
         std::fs::write(sidecar_path(&photo), "Develop settings	1
 rating	4
 keywords	beach
-people	Kaye
+people	Jane
 ").unwrap();
-        assert!(write_people_line(&photo, &["Talia".to_owned(), "Kaye".to_owned()]));
+        assert!(write_people_line(&photo, &["Talia".to_owned(), "Jane".to_owned()]));
         let (rating, keywords, people) = read_tags(&photo);
         assert_eq!((rating, keywords), (4, vec!["beach".to_owned()]));
         let mut people = people;
         people.sort();
-        assert_eq!(people, vec!["Kaye".to_owned(), "Talia".to_owned()]);
+        assert_eq!(people, vec!["Jane".to_owned(), "Talia".to_owned()]);
         // No sidecar yet: one is made with just the names.
         let other = dir.join("DSC00002.ARW");
         assert!(write_people_line(&other, &["Talia".to_owned()]));

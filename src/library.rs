@@ -137,6 +137,8 @@ pub struct Library {
     /// Looking (in the background) for shared libraries that appeared, and when last.
     looking: Option<std::sync::mpsc::Receiver<Appeared>>,
     looked: Option<Instant>,
+    /// How many unnamed groups were split when it was opened (see `sort_groups_once`).
+    pub sorted: usize,
 }
 
 /// How often to look for libraries shared on another computer.
@@ -243,6 +245,29 @@ impl Work {
     }
 }
 
+/// Versions before 0.5.5 grouped faces too easily, so some unnamed groups hold many different
+/// people. Once on each computer, with a backup first, those are split up (see
+/// `People::sort_groups`). Returns how many groups were.
+fn sort_groups_once(people: &mut crate::people::People) -> usize {
+    let Some(done) = crate::settings::settings_dir().map(|d| d.join("groups-sorted.txt")) else { return 0 };
+    if done.exists() {
+        return 0;
+    }
+    let mut split = 0;
+    if people.has_groups() {
+        if crate::store::back_up("library-before-sorting", &["faces", "people"]).is_err() {
+            return 0;
+        }
+        split = people.sort_groups();
+        people.save();
+    }
+    if let Some(dir) = done.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&done, "The unnamed groups made by versions before 0.5.5 were sorted again.\n");
+    split
+}
+
 fn write_index(entries: &HashMap<PathBuf, Entry>) {
     let mut lines: Vec<String> = entries
         .values()
@@ -287,7 +312,6 @@ fn index_file() -> Option<PathBuf> {
     crate::settings::settings_dir().map(|d| d.join("library-index.tsv"))
 }
 
-/// Every photo Develop opens under `dir`, in subfolders too (hidden folders skipped).
 /// The content key of each photo in the library's own index (see people::key), with where it was.
 pub fn index_paths() -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
@@ -313,7 +337,27 @@ struct Listed {
     stamp: (u64, u64, u64),
 }
 
-/// Every photo under `dir`; folders that could not be read go into `failed`.
+/// Whether a subfolder called `name` is left out of the library: hidden ones, and the recycle
+/// bins, snapshots and thumbnails that computers and file servers keep among the photos. Only
+/// these names, not everything starting with # or @, which can be someone's own folder.
+fn left_out(name: &str) -> bool {
+    const NAMES: [&str; 11] = [
+        "#recycle",
+        "#snapshot",
+        "@eaDir",
+        "@tmp",
+        "@Recycle",
+        "@Recently-Snapshot",
+        "$RECYCLE.BIN",
+        "RECYCLER",
+        "System Volume Information",
+        "Network Trash Folder",
+        "lost+found",
+    ];
+    name.starts_with('.') || NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Every photo under `dir` (subfolders too, but see `left_out`); folders that could not be read go into `failed`.
 ///
 /// Sizes and times come with the folder's listing (on Windows at no cost; asking each file
 /// separately meant three trips to a network drive per photo, 600,000 for a library of
@@ -327,9 +371,12 @@ fn photos_under(dir: &Path, out: &mut Vec<Listed>, failed: &mut Vec<PathBuf>) {
     let mut sidecars: HashMap<std::ffi::OsString, u64> = HashMap::new();
     for entry in read.flatten() {
         let path = entry.path();
-        let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
         match entry.file_type() {
-            Ok(t) if t.is_dir() && !hidden => photos_under(&path, out, failed),
+            Ok(t) if t.is_dir() => {
+                if !left_out(&entry.file_name().to_string_lossy()) {
+                    photos_under(&path, out, failed);
+                }
+            }
             Ok(t) if t.is_file() => {
                 let meta = entry.metadata().ok();
                 let (size, time) = meta.map(|m| (m.len(), seconds(m.modified()))).unwrap_or((0, 0));
@@ -424,7 +471,7 @@ fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, qu
         hits.sort_by(|a, b| a.taken.cmp(&b.taken).then_with(|| a.path.cmp(&b.path)));
         found.photos = hits.iter().map(|e| e.path.clone()).collect();
         found.dates = hits.iter().filter(|e| !e.taken.is_empty()).map(|e| (e.path.clone(), e.taken.clone())).collect();
-        // A search for people ("Talia Kaye": every word part of someone's name) shows only the
+        // A search for people ("Talia Jane": every word part of someone's name) shows only the
         // photos with all of them, without photos that merely look like the words.
         let terms = terms(query);
         found.people_only = !hits.is_empty()
@@ -479,7 +526,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None }
+        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -510,14 +557,17 @@ impl Library {
         report(0.05, "people");
         let t = Instant::now();
         let loaded = shared_places();
-        let people = crate::people::People::load();
+        let mut people = crate::people::People::load();
         crate::timing("start: people read", t);
+        let t = Instant::now();
+        let sorted = sort_groups_once(&mut people);
+        crate::timing("start: unnamed groups sorted", t);
         report(0.5, "keywords and search");
         let t = Instant::now();
         let pictures = crate::clip::Pictures::load();
         report(1.0, "done");
         crate::timing("start: content (search) read", t);
-        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work: None, stop: Default::default(), looking: None, looked: None }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work: None, stop: Default::default(), looking: None, looked: None, sorted }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -945,7 +995,7 @@ impl Library {
                     // One preview for both.
                     let pic = crate::filmstrip::preview(&photo, 1600);
                     if !faces_known {
-                        let found = pic.as_ref().map(|p| crate::people::find_faces_in(p, &k)).unwrap_or_default();
+                        let found = pic.as_ref().map(|p| crate::people::find_faces_in(p, &k, &photo)).unwrap_or_default();
                         if let Ok(mut p) = people.lock() {
                             p.add_faces(&photo, &k, found);
                         }
@@ -1273,7 +1323,7 @@ fn count_tags(shared: &Mutex<Shared>) -> (u64, Vec<Tag>) {
 const SUGGESTIONS: usize = 8;
 
 /// The names and keywords fitting the end of `query` (see `Library::suggest`). The last three
-/// words typed are tried first, then two, then one, so "talia ol" suggests Talia Olfindo.
+/// words typed are tried first, then two, then one, so "talia ol" suggests Talia Oliver.
 /// Names already picked (in quotes) are not suggested again.
 pub fn suggestions(tags: &[Tag], query: &str) -> Vec<Suggestion> {
     if query.ends_with(char::is_whitespace) {
@@ -1332,6 +1382,25 @@ mod tests {
     }
 
     #[test]
+    fn recycle_bins_are_left_out() {
+        let top = std::env::temp_dir().join(format!("develop-bins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        for dir in ["2023/02", "#recycle/2023", "2023/@eaDir/a.jpg", "$RECYCLE.BIN", ".hidden", "#best", "@home"] {
+            std::fs::create_dir_all(top.join(dir)).unwrap();
+            std::fs::write(top.join(dir).join("a.jpg"), b"x").unwrap();
+        }
+        let (mut out, mut failed) = (Vec::new(), Vec::new());
+        photos_under(&top, &mut out, &mut failed);
+        let mut found: Vec<PathBuf> = out.iter().map(|l| l.path.strip_prefix(&top).unwrap().to_path_buf()).collect();
+        found.sort();
+        std::fs::remove_dir_all(&top).unwrap();
+        let mut want: Vec<PathBuf> = ["2023/02", "#best", "@home"].iter().map(|d| Path::new(d).join("a.jpg")).collect();
+        want.sort();
+        assert_eq!(found, want);
+        assert!(failed.is_empty());
+    }
+
+    #[test]
     fn every_word_must_match_somewhere() {
         let e = entry(r"O:\Photos\2026\DSC05166.JPG", &["dinner", "Restaurant"], &["Talia"]);
         assert!(matches("dinner", &e));
@@ -1345,39 +1414,39 @@ mod tests {
 
     #[test]
     fn picked_names_match_whole() {
-        let both = entry(r"O:.JPG", &["Italian food"], &["Talia Reyes", "Erin Olfindo"]);
-        let talia = entry(r"O:.JPG", &[], &["Talia Olfindo"]);
+        let both = entry(r"O:.JPG", &["Italian food"], &["Talia Reyes", "Erin Oliver"]);
+        let talia = entry(r"O:.JPG", &[], &["Talia Oliver"]);
         // Typed words can come from different people.
-        assert!(matches("talia olfindo", &both));
+        assert!(matches("talia oliver", &both));
         // A picked name is that person only.
-        assert!(!matches("\"Talia Olfindo\"", &both));
-        assert!(matches("\"talia olfindo\"", &talia));
-        assert!(matches("\"Talia Olfindo\" \"Erin Olfindo\"", &entry(r"O:\c.JPG", &[], &["Talia Olfindo", "Erin Olfindo"])));
+        assert!(!matches("\"Talia Oliver\"", &both));
+        assert!(matches("\"talia oliver\"", &talia));
+        assert!(matches("\"Talia Oliver\" \"Erin Oliver\"", &entry(r"O:\c.JPG", &[], &["Talia Oliver", "Erin Oliver"])));
         // "talia" no longer finds "Italian".
         assert!(!matches("talia", &entry(r"O:\d.JPG", &["Italian food"], &[])));
-        assert_eq!(terms("\"Talia  Olfindo\" beach"), vec![Term::Exact("talia olfindo".into()), Term::Word("beach".into())]);
+        assert_eq!(terms("\"Talia  Oliver\" beach"), vec![Term::Exact("talia oliver".into()), Term::Word("beach".into())]);
     }
 
     #[test]
     fn suggestions_for_what_is_typed() {
         let tags = vec![
-            Tag { text: "Talia Olfindo".into(), photos: 15000, person: true },
-            Tag { text: "Erin Olfindo".into(), photos: 14000, person: true },
+            Tag { text: "Talia Oliver".into(), photos: 15000, person: true },
+            Tag { text: "Erin Oliver".into(), photos: 14000, person: true },
             Tag { text: "Talia Reyes".into(), photos: 20, person: true },
             Tag { text: "Italian".into(), photos: 5000, person: false },
             Tag { text: "olive".into(), photos: 9000, person: false },
         ];
         let names = |q: &str| suggestions(&tags, q).into_iter().map(|s| s.tag.text).collect::<Vec<_>>();
-        assert_eq!(names("tal"), ["Talia Olfindo", "Talia Reyes"], "word starts only, not Italian");
-        assert_eq!(names("ol"), ["Talia Olfindo", "Erin Olfindo", "olive"], "people first");
-        assert_eq!(names("talia ol"), ["Talia Olfindo"], "the last words together");
+        assert_eq!(names("tal"), ["Talia Oliver", "Talia Reyes"], "word starts only, not Italian");
+        assert_eq!(names("ol"), ["Talia Oliver", "Erin Oliver", "olive"], "people first");
+        assert_eq!(names("talia ol"), ["Talia Oliver"], "the last words together");
         assert!(names("tal ").is_empty(), "nothing being typed");
-        assert_eq!(names("\"Talia Olfindo\" erin"), ["Erin Olfindo"]);
+        assert_eq!(names("\"Talia Oliver\" erin"), ["Erin Oliver"]);
         let s = &suggestions(&tags, "beach talia ol")[0];
-        assert_eq!(pick("beach talia ol", s), "beach \"Talia Olfindo\" ");
-        let s = &suggestions(&tags, "\"Talia Olfindo\" er")[0];
-        assert_eq!(pick("\"Talia Olfindo\" er", s), "\"Talia Olfindo\" \"Erin Olfindo\" ");
+        assert_eq!(pick("beach talia ol", s), "beach \"Talia Oliver\" ");
+        let s = &suggestions(&tags, "\"Talia Oliver\" er")[0];
+        assert_eq!(pick("\"Talia Oliver\" er", s), "\"Talia Oliver\" \"Erin Oliver\" ");
         let s = &suggestions(&tags, "\"tal")[0];
-        assert_eq!(pick("\"tal", s), "\"Talia Olfindo\" ");
+        assert_eq!(pick("\"tal", s), "\"Talia Oliver\" ");
     }
 }

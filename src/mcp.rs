@@ -943,7 +943,7 @@ const BATCH_SECONDS: u64 = 35;
 
 const INSTRUCTIONS: &str = "Develop is a raw photo editor. Photos are files on disk; each photo's edit lives in a .dvlp file beside it. \
 Your changes to a photo are saved automatically in one version per photo per request, labelled 'AI · ...' (it is updated as you keep working on the request; pass new_version: true to set_settings or apply_preset to start a separate version, e.g. for an alternative look such as black and white), and the user's own edit is kept first as 'Before AI · ...'; other versions are never changed. Use list_photos to see a folder, get_settings to read an edit, set_settings to change it (only the settings you name change), \
-render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos to rate a whole folder by focus (bursts grouped by capture time; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales follow Lightroom's: exposure in stops (-5..5), \
+render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos to rate a whole folder by focus (bursts grouped by capture time; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
 most other sliders -100..100, temperature in kelvin (0 = as shot), tint -150..150. Tell the user which AI versions you made. \
 If Develop is open on the same folder, it shows changes made here as they happen.";
 
@@ -1019,11 +1019,11 @@ curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance 
     ])
 }
 
-const SETTING_NAMES: [&str; 43] = [
+const SETTING_NAMES: [&str; 44] = [
     "temperature", "tint", "exposure", "contrast", "highlights", "shadows", "whites", "blacks",
     "texture", "clarity", "dehaze", "vibrance", "saturation", "sharpening", "sharpen_radius",
     "sharpen_detail", "sharpen_masking", "noise_luminance", "noise_luminance_detail",
-    "noise_luminance_contrast", "noise_color", "noise_color_detail", "noise_color_smoothness", "profile", "curve", "curve_highlights", "curve_lights",
+    "noise_luminance_contrast", "noise_color", "noise_color_detail", "noise_color_smoothness", "profile", "shadow_fade", "curve", "curve_highlights", "curve_lights",
     "curve_darks", "curve_shadows", "hsl_hue", "hsl_saturation", "hsl_luminance", "black_and_white",
     "mono_mix", "crop", "straighten", "perspective_vertical", "perspective_horizontal", "perspective_aspect",
     "perspective_scale", "perspective_x_offset", "perspective_y_offset", "lens_correction",
@@ -1041,13 +1041,14 @@ fn blank() -> Saved {
     Saved {
         values: [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         quarter_turns: 255,
-        profile: String::new(),
+        profile: settings::DEFAULT_PROFILE.to_owned(),
         denoise: false,
         crop: crate::crop::FULL,
         angle: 0.0,
         sharpen: settings::SHARPEN_DEFAULT,
         tint: 0.0,
         presence: [0.0; 3],
+        shadow_fade: settings::SHADOW_FADE_DEFAULT,
         lens: crate::lens::LensSettings::default(),
         spots: Vec::new(),
         curve: crate::tone::identity_curve(),
@@ -1072,7 +1073,7 @@ fn to_json(s: &Saved) -> Value {
         "sharpening": s.sharpen[0], "sharpen_radius": s.sharpen[1], "sharpen_detail": s.sharpen[2], "sharpen_masking": s.sharpen[3],
         "noise_luminance": s.sharpen[4], "noise_luminance_detail": s.sharpen[6], "noise_luminance_contrast": s.sharpen[7],
         "noise_color": s.sharpen[5], "noise_color_detail": s.sharpen[8], "noise_color_smoothness": s.sharpen[9],
-        "profile": s.profile,
+        "profile": s.profile, "shadow_fade": s.shadow_fade,
         "curve": s.curve, "curve_highlights": s.regions[0], "curve_lights": s.regions[1], "curve_darks": s.regions[2], "curve_shadows": s.regions[3],
         "hsl_hue": colours(&s.hsl[0]), "hsl_saturation": colours(&s.hsl[1]), "hsl_luminance": colours(&s.hsl[2]),
         "black_and_white": s.mono, "mono_mix": colours(&s.mono_mix),
@@ -1130,6 +1131,7 @@ fn apply_json(s: &mut Saved, changes: &Value) -> Result<(), String> {
             "noise_luminance_contrast" => s.sharpen[7] = num(key, v, 0.0, 100.0)?,
             "noise_color_detail" => s.sharpen[8] = num(key, v, 0.0, 100.0)?,
             "noise_color_smoothness" => s.sharpen[9] = num(key, v, 0.0, 100.0)?,
+            "shadow_fade" => s.shadow_fade = num(key, v, 0.0, 100.0)?,
             "profile" => s.profile = v.as_str().ok_or("profile must be a name")?.to_owned(),
             "curve" => {
                 let points: Vec<[f32; 2]> = v
@@ -1321,7 +1323,7 @@ fn measure_photo(path: &Path, long_edge: u64, slot: usize, focus: bool, skin: bo
         report["white_balance"] = json!({
             "as_shot_temperature": info["as_shot_temperature"],
             "temperature_now": info["temperature"],
-            "how_to_read": "Kelvin, as in Lightroom: a higher temperature makes the picture warmer (more yellow), a lower one cooler (bluer). temperature in set_settings is absolute: to warm the photo by 300 K, set as_shot_temperature + 300 (or temperature_now + 300 to build on the current edit); 0 means as shot. tint is relative to the as-shot white balance already (0 = as shot; positive = more magenta, negative = greener). JPEG and other finished pictures start at about 6500 K.",
+            "how_to_read": "Kelvin: a higher temperature makes the picture warmer (more yellow), a lower one cooler (bluer). temperature in set_settings is absolute: to warm the photo by 300 K, set as_shot_temperature + 300 (or temperature_now + 300 to build on the current edit); 0 means as shot. tint is relative to the as-shot white balance already (0 = as shot; positive = more magenta, negative = greener). JPEG and other finished pictures start at about 6500 K.",
         });
     }
     let _ = std::fs::remove_file(&info_out);

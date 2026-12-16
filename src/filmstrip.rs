@@ -1954,9 +1954,19 @@ fn jpeg_size(head: &[u8]) -> Option<(u32, u32)> {
 /// a full-size one too, which takes ten times as long to decode), or the picture itself. Fast:
 /// no raw decoding.
 pub fn preview(path: &Path, max_side: u32) -> Option<image::RgbImage> {
+    preview_as(path, max_side, true)
+}
+
+/// The same picture with more detail, for small faces: the smallest preview at least `side`
+/// across (the biggest there is when none are), at its own size.
+pub fn preview_large(path: &Path, side: u32) -> Option<image::RgbImage> {
+    preview_as(path, side, false)
+}
+
+fn preview_as(path: &Path, max_side: u32, resize: bool) -> Option<image::RgbImage> {
     let info = tiff_info(path);
     let orientation = info.as_ref().map_or(1, |i| i.orientation);
-    let finish = |decoded: image::DynamicImage| upright(decoded.thumbnail(max_side, max_side), orientation).to_rgb8();
+    let finish = |decoded: image::DynamicImage| upright(if resize { decoded.thumbnail(max_side, max_side) } else { decoded }, orientation).to_rgb8();
     if !is_raw(path) {
         return crate::heic::open_picture(path).ok().map(finish);
     }

@@ -71,6 +71,8 @@ resources = [
     { src = "models/clip_config.json", target = "models/clip_config.json" },
     { src = "models/clip_preprocessor_config.json", target = "models/clip_preprocessor_config.json" },
     { src = "models/LICENSE-CLIP.txt", target = "models/LICENSE-CLIP.txt" },
+    # License of the camera measurements behind Develop's own colour profiles (Apache-2.0).
+    { src = "profiles/LICENSE-Physlight.txt", target = "profiles/LICENSE-Physlight.txt" },
     # Lensfun lens profiles (.xml), if a `lensfun` folder is added to the project.
     { src = "lensfun", target = "lensfun" },
     # ONNX Runtime's DirectML helper on Windows (no such file on macOS).

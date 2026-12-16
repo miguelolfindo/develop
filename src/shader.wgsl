@@ -1186,6 +1186,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // 2. Exposure (includes the profile's baseline exposure).
     color *= params.basic.x * exp2(local.a.x);
 
+    // 2b. Develop's own profiles: the darker a tone was recorded, before the Exposure slider,
+    // the less colour it keeps. About 90% at 3 stops below middle grey, 60% at 5, 30% at 7,
+    // never under 20%. rot_off.w = the profile's own exposure, so only the slider is undone.
+    if (params.input.w > 0.0 && params.input.x < 1.5) {
+        let y = max(dot(color, LUMA), 1.0e-7);
+        let slider = params.basic.x * exp2(local.a.x) / exp2(params.rot_off.w);
+        let recorded = y / max(slider, 1.0e-4);
+        let keep = 0.2 + 0.8 / (1.0 + exp(-(log2(recorded / 0.18) + 5.0)));
+        color = mix(vec3<f32>(y), color, mix(1.0, keep, min(params.input.w, 1.0)));
+    }
+
     // 3. Tone sliders, all on linear light.
     // Blacks. Positive values are a
     // hue-preserving lift that is strongest in the deepest shadows (about 1.3 stops at +100)

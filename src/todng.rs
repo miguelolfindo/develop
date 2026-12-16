@@ -1,5 +1,7 @@
 //! Convert to DNG: the original raw data in Adobe's open raw format.
 //!
+//! This product includes DNG technology under license by Adobe.
+//!
 //! Develop builds the file itself on rawler's low-level DNG writer (which does the lossless
 //! compression and the file structure), filling in what rawler's own converter leaves out:
 //! - the camera and lens EXIF as Develop reads it (rawler's decoders miss some lens names),

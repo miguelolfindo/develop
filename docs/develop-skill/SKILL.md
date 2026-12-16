@@ -96,6 +96,13 @@ usually stay well inside the range; big numbers are for deliberate looks.
 | `perspective_vertical` / `perspective_horizontal` | -100 to 100 | converging verticals (a building shot looking up): vertical -10 to -40, judged on a rendered preview; the crop shrinks to stay inside. Upright and Guided, which find the lines, are in the app |
 | `noise_luminance` / `noise_color` | 0 to 100 | high-ISO grain: luminance 20 to 50, color 25 to 50; works on any photo. Fine-tune with `noise_luminance_detail` (50), `noise_luminance_contrast` (0), `noise_color_detail` (50), `noise_color_smoothness` (50). Check at 100%: too much looks plastic |
 
+`profile` sets the base colour. New raws open with `Develop`: soft contrast and open shadows on
+purpose, so a flat start is not a fault; add `contrast` (+10 to +35) and a little negative `blacks`
+when the photo needs it. Photos edited before Develop 0.5.5 keep their older profile. Leave the profile
+alone unless the user asks: changing it changes the whole look. `shadow_fade` (0 to 100, default 100,
+`Develop` profile only) is how much colour very dark tones lose; lower it if deep shadows look too
+grey. One-click looks (**Auto**: Neutral, Portrait, Punchy) are in the app only.
+
 Colour tools: `hsl_hue`, `hsl_saturation`, `hsl_luminance` and `mono_mix` are objects keyed by
 `red, orange, yellow, green, aqua, blue, purple, magenta`, each -100 to 100. Orange covers skin
 tones, sand and warm light; blue covers most skies; green and yellow cover foliage.

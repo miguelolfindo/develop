@@ -293,15 +293,20 @@ impl Following {
 /// A copy of this computer's own library data, made before it moves to a shared folder (one a
 /// day: a second change the same day keeps the first copy, from before any of them).
 pub fn back_up_local() -> Result<PathBuf, String> {
+    back_up("library-before-sharing", &["faces", "content", "people"])
+}
+
+/// A copy of these `kinds` of this computer's own library data, in `<label>-<date>`.
+pub fn back_up(label: &str, kinds: &[&str]) -> Result<PathBuf, String> {
     let from = root().ok_or("There is no settings folder.")?;
-    let to = from.with_file_name(format!("library-before-sharing-{}", date_label()));
+    let to = from.with_file_name(format!("{label}-{}", date_label()));
     if to.exists() || !from.exists() {
         return Ok(to);
     }
     let part = to.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
     let copy = || -> std::io::Result<()> {
-        for kind in ["faces", "content", "people"] {
+        for kind in kinds {
             std::fs::create_dir_all(part.join(kind))?;
             let Ok(files) = std::fs::read_dir(from.join(kind)) else { continue };
             for f in files {
@@ -530,7 +535,7 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> String {
     text
 }
 
-fn fnv(text: &str) -> u64 {
+pub fn fnv(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     mix(&mut hash, text);
     hash
