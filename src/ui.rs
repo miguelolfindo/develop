@@ -46,7 +46,7 @@ pub fn pro_slider_with(
 ) -> bool {
     let before = *value;
     let (min, max) = (*range.start(), *range.end());
-    // One row, as in Lightroom: the name in a column on the left, the track in the middle, the
+    // One row: the name in a column on the left, the track in the middle, the
     // value on the right. About half the height of a name-above-track slider, so more of the
     // panel fits on a small screen.
     const ROW: f32 = 22.0;

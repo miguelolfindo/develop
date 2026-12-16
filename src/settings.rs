@@ -72,10 +72,9 @@ pub fn now_seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Sharpening a photo starts with (Lightroom's defaults for raw files).
+/// Sharpening a photo starts with.
 /// Sharpening (amount, radius, detail, masking), then noise reduction: luminance, color,
-/// luminance detail, luminance contrast, color detail, color smoothness (as Lightroom's Manual
-/// Noise Reduction).
+/// luminance detail, luminance contrast, color detail, color smoothness.
 pub const SHARPEN_DEFAULT: [f32; 10] = [40.0, 1.0, 25.0, 0.0, 0.0, 0.0, 50.0, 0.0, 50.0, 50.0];
 
 pub struct Store {

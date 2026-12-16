@@ -1033,25 +1033,22 @@ enum LeftTab {
 enum Profile {
     /// Scene-linear straight to the display: flat and dark, nothing added.
     Linear,
-    /// Built-in base tone curve fitted to a raw converter's default look.
+    /// Built-in base tone curve and colour.
     Standard,
     /// An Adobe camera profile found on this computer (index into `App::dcps`).
     Dcp(usize),
 }
 
-/// Baseline exposure (stops) Adobe applies to this camera before the profile's tone curve.
-/// It is not stored in the raw file or in the .dcp, so it is a constant here: +0.35 matches
-/// Lightroom's sky tones on the reference file and is exactly what the camera-matching
-/// profiles cancel with their -0.35 offset. `--baseline` overrides it for testing.
+/// Baseline exposure (stops) applied before the profile's tone curve.
+/// It is not stored in the raw file or in the .dcp, so it is a constant here: +0.35 is
+/// exactly what the camera-matching profiles cancel with their -0.35 offset. `--baseline` overrides it for testing.
 const BASELINE_EXPOSURE: f32 = 0.35;
 
-/// Unsharp-mask strength per unit of the Amount slider, fitted to Lightroom exports.
+/// Unsharp-mask strength per unit of the Amount slider.
 const SHARPEN_SCALE: f32 = 0.0295;
 
-/// Extra baseline exposure (stops) that Lightroom gives some cameras' raw files beyond the
-/// common one (Adobe keeps a per-model value). Measured on Lightroom exports of blank
-/// renders; models not listed get 0, which matched the Sony, Nikon, Canon and Fujifilm files
-/// tried so far.
+/// Extra baseline exposure (stops) for some cameras' raw files beyond the common one; models
+/// not listed get 0.
 const MODEL_BASELINE: [(&str, &str, f32); 3] = [("panasonic", "dc-g9", 0.33), ("panasonic", "dc-gh6", -0.27), ("panasonic", "dc-s5", -0.3)];
 
 fn maker_baseline(make: &str, model: &str) -> f32 {
@@ -1094,12 +1091,11 @@ fn reveal_in_folder(path: &Path) {
 /// Display levels assumed before a photo has been measured (Uniforms::scene).
 const SCENE_DEFAULT: [f32; 4] = [0.2, 0.9, 0.3, 0.0];
 
-/// Contrast slider units per doubling of the contrast factor: Lightroom's Contrast +100
-/// matches a factor of 2^0.5 (fitted to Lightroom exports of DLZ_5063.NEF).
+/// Contrast slider units per doubling of the contrast factor: +100 is a
+/// factor of 2^0.5.
 const CONTRAST_UNITS: f32 = 200.0;
 
-/// Contrast that turns Adobe Standard into an approximation of Lightroom's "Adobe Color":
-/// fitted to shadow and sky patches of Lightroom exports of the reference file.
+/// Extra contrast of the "Adobe Color (approx.)" profile, on top of Adobe Standard.
 const ADOBE_COLOR_CONTRAST: f32 = 1.18;
 
 /// Adobe camera profiles installed for `camera` (maker and model, as Adobe names them), Adobe
@@ -1132,9 +1128,8 @@ fn find_camera_profiles(camera: &str) -> Vec<(String, dcp::Dcp, f32)> {
             } else {
                 profile.name.clone()
             };
-            // Lightroom's default "Adobe Color" is Adobe Standard plus a look that is not a
-            // loadable file. Offer an approximation of it first: the same profile with the
-            // extra contrast measured from Lightroom exports.
+            // "Adobe Color" is Adobe Standard plus a look that is not a loadable file. Offer an
+            // approximation of it first: the same profile with extra contrast.
             if label == "Adobe Standard" {
                 found.push(("Adobe Color (approx.)".to_owned(), profile.clone(), ADOBE_COLOR_CONTRAST));
             }
@@ -1441,7 +1436,7 @@ struct App {
     sharpen: [f32; 10],
     /// Tint, -150 (green) to +150 (magenta), relative to the as-shot white balance.
     tint: f32,
-    /// Strength per unit of Amount; fitted to Lightroom exports (`--sharpen-scale` overrides).
+    /// Strength per unit of Amount (`--sharpen-scale` overrides).
     sharpen_scale: f32,
     crop: crop::Rect,
     crop_wish: crop::Rect,
@@ -2965,7 +2960,7 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn uniforms_with(&self, loaded: &Loaded, view: [f32; 4], shader_encodes_srgb: bool, a: &Adjust, tint: f32, sharpen: [f32; 10], presence: [f32; 3], lens_settings: &lens::LensSettings) -> Uniforms {
-        // Lenses whose distortion correction Lightroom always applies get it here too.
+        // Lenses whose distortion correction is always applied get it here.
         let builtin;
         let lens_settings = if !lens_settings.enabled && self.builtin_distortion(loaded) {
             builtin = lens::LensSettings { enabled: true, source: lens::Source::Lensfun, profile: String::new(), profile_distortion: 100.0, profile_vignetting: 0.0, ..lens_settings.clone() };
@@ -2975,7 +2970,7 @@ impl App {
         };
         let active = self.lens_active(lens_settings, loaded);
         let lens_gpu = lens::Gpu::new(lens_settings, &active, &self.lens_db, &loaded.exif, loaded.embedded.as_ref(), loaded.width / loaded.height.max(1.0));
-        // Tint: off the Planckian locus, as Lightroom does it (see CameraColor::wb_gains_tinted).
+        // Tint: off the Planckian locus (see CameraColor::wb_gains_tinted).
         let gains = loaded.color.wb_gains_tinted(a.kelvin, tint);
         let min_gain = gains[0].min(gains[1]).min(gains[2]);
         let fallback;
@@ -3254,7 +3249,7 @@ impl App {
             for i in 0..6 {
                 let (name, lo, hi, default, unit, hint) = transform::SLIDERS[i];
                 if i == 2 {
-                    // The angle is the Crop section's, shown here too (Lightroom's Rotate).
+                    // The angle is the Crop section's, shown here too.
                     ui::pro_slider_with(ui, "Rotate", &mut self.angle, -45.0..=45.0, 0.0, "°", amber, 2, 0.01, false);
                 }
                 let decimals = if i < 2 { 1 } else { 0 };
@@ -5238,7 +5233,7 @@ impl App {
                 self.curve.insert(at, [x, spline.eval(x)]);
             }
         }
-        // What the pointer is over, on Lightroom's 0-255 scale.
+        // What the pointer is over, on a 0-255 scale.
         let readout = match (self.curve_drag.or(hovered), pointer) {
             (Some(i), _) if i < self.curve.len() => {
                 let q = self.curve[i];
@@ -7832,8 +7827,7 @@ impl App {
         ui::section(ui, "Tone", true, "", |ui| {
             let a = &mut self.adjust;
             ui::pro_slider(ui, "Exposure", &mut a.exposure, -5.0..=5.0, 0.0, " EV", amber);
-            // Shown on Lightroom's -100..100 scale; stored as a factor (Lightroom's +-100 measured
-            // as 2^(+-0.5) on reference exports).
+            // Shown on a -100..100 scale; stored as a factor (+-100 is 2^(+-0.5)).
             let mut contrast = (CONTRAST_UNITS * a.contrast.max(0.01).log2()).clamp(-100.0, 100.0);
             if ui::pro_slider(ui, "Contrast", &mut contrast, -100.0..=100.0, 0.0, "", amber) {
                 a.contrast = (contrast / CONTRAST_UNITS).exp2();
@@ -7897,7 +7891,7 @@ impl App {
             ui.label(egui::RichText::new("Noise Reduction").font(theme::font(12.0)).color(theme::TEXT_HEADER))
                 .on_hover_text("Works on every photo, JPEGs and other pictures included (AI Denoise is for raw files).");
             ui::pro_slider(ui, "Luminance", luminance, 0.0..=100.0, defaults[4], "", amber);
-            // As in Lightroom, each slider's Detail / Contrast / Smoothness only acts (and is only
+            // Each slider's Detail / Contrast / Smoothness only acts (and is only
             // enabled) once its amount is above 0.
             let lum_on = *luminance > 0.0;
             ui.add_enabled_ui(lum_on, |ui| {
@@ -7944,9 +7938,9 @@ impl App {
         }
     }
 
-    /// True when Lightroom would correct this lens's distortion even with profile corrections
+    /// True when this lens's distortion is corrected even with profile corrections
     /// off: Nikon Z, Panasonic, Olympus / OM System and Fujifilm cameras carry the correction
-    /// in the raw file and Adobe always applies it. The Lensfun profile stands in for that data
+    /// in the raw file. The Lensfun profile stands in for that data
     /// (distortion only, no vignetting).
     fn builtin_distortion(&self, loaded: &Loaded) -> bool {
         self.lens_auto.is_some_and(|i| lens::builtin_distortion(&loaded.exif.make, &self.lens_db.lenses[i]))

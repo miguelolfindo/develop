@@ -3,9 +3,9 @@
 //! Develop builds the file itself on rawler's low-level DNG writer (which does the lossless
 //! compression and the file structure), filling in what rawler's own converter leaves out:
 //! - the camera and lens EXIF as Develop reads it (rawler's decoders miss some lens names),
-//! - the baseline exposure Develop uses for the camera (Adobe's usual +0.35, per-model
+//! - the baseline exposure Develop uses for the camera (+0.35, per-model
 //!   offsets, Fujifilm DR200 / DR400 compensation), so the DNG opens at the same brightness,
-//! - the lens distortion and colour-fringe correction Lightroom applies to this camera by
+//! - the lens distortion and colour-fringe correction these cameras get by
 //!   default (Nikon Z, Panasonic, Olympus / OM System, Fujifilm), as a WarpRectilinear opcode
 //!   fitted to Develop's own lens correction, so every DNG reader corrects it the same way.
 //!

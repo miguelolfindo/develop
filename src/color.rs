@@ -46,8 +46,8 @@ pub fn invert(m: &Mat3) -> Option<Mat3> {
     ])
 }
 
-/// Tint slider units per unit of uv offset from the Planckian locus (the DNG SDK uses 3000;
-/// fitted to Lightroom exports).
+/// Tint slider units per unit of uv offset from the Planckian locus (3000, as in
+/// the DNG SDK).
 pub const TINT_UV_SCALE: f32 = 3000.0;
 
 /// CIE xy chromaticity of a black body at `kelvin` (Kim et al. cubic-spline approximation
@@ -146,7 +146,7 @@ impl CameraColor {
     /// `wb_gains` with the Tint slider applied as Adobe defines it (DNG specification): the
     /// white point moves off the Planckian locus along its normal in CIE 1960 uv, by
     /// `tint / TINT_UV_SCALE`. Positive tint = magenta. How the change splits between red and
-    /// blue therefore depends on the temperature, as in Lightroom.
+    /// blue therefore depends on the temperature.
     pub fn wb_gains_tinted(&self, kelvin: f32, tint: f32) -> [f32; 3] {
         let base = self.wb_gains(kelvin);
         if tint == 0.0 {

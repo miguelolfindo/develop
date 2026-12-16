@@ -1,5 +1,4 @@
-//! Masks: sliders that change only the parts of the photo brushed in, as Lightroom's brush
-//! masks do.
+//! Masks: sliders that change only the parts of the photo brushed in.
 //!
 //! A mask is stored as settings, never as pixels: its slider values and the brush strokes
 //! that make it (each a line through points with a round brush of some size, feather and
@@ -21,7 +20,7 @@ use std::hash::{Hash, Hasher};
 /// The most masks a photo can have (the shader's texture has this many layers).
 pub const MAX_MASKS: usize = 8;
 
-/// The sliders a mask has, in the order stored: name, range, Lightroom's step, unit.
+/// The sliders a mask has, in the order stored: name, range, step, unit.
 pub const SLIDERS: [(&str, f32, f32, &str); 12] = [
     ("Temp", -100.0, 100.0, ""),
     ("Tint", -100.0, 100.0, ""),

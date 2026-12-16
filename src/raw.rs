@@ -41,7 +41,7 @@ pub struct DecodedImage {
     /// DNG BaselineExposure in stops, when the file gives one.
     pub baseline_exposure: Option<f32>,
     /// Exposure (stops) to add for how the camera recorded this raw: Fujifilm underexposes
-    /// DR200 / DR400 shots by a further stop or two, which Lightroom brings back.
+    /// DR200 / DR400 shots by a further stop or two, which this brings back.
     pub exposure_compensation: f32,
     /// Bits per sample in the file.
     pub bits: u8,
@@ -218,7 +218,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
                 }
             });
         };
-        // Lossy DNGs (Lightroom smart previews, some phone raws) store 8-bit values that go
+        // Lossy DNGs (smart previews, some phone raws) store 8-bit values that go
         // through the file's LinearizationTable; the decoder leaves that to us.
         let table = crate::filmstrip::tiff_info(path)
             .and_then(|info| info.linearization)
@@ -816,7 +816,7 @@ pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, St
 const FUJI_NORMAL_BIAS: f32 = -0.72;
 
 /// Exposure (stops) to add for how the camera recorded the raw: Fujifilm DR200 / DR400 shots
-/// are underexposed by a further stop or two, which Lightroom brings back.
+/// are underexposed by a further stop or two, which this brings back.
 pub fn exposure_compensation_of(info: Option<&crate::filmstrip::TiffInfo>) -> f32 {
     info.and_then(|i| i.raw_exposure_bias).map_or(0.0, |bias| -(bias - FUJI_NORMAL_BIAS)).clamp(0.0, 3.0)
 }

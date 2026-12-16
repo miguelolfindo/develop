@@ -114,7 +114,7 @@ struct Params {
     persp_info: vec4<f32>,
 };
 
-// The gamma the tone curve's 0..1 scale is on (measured on Lightroom's point curves).
+// The gamma the tone curve's 0..1 scale is on.
 const CURVE_GAMMA: f32 = 2.2;
 
 @group(0) @binding(0) var raw_texture: texture_2d<f32>;
@@ -220,10 +220,9 @@ fn tone_curve(x: f32) -> f32 {
     return mix(curve_entry(i), curve_entry(i + 1), f - f32(i));
 }
 
-// The Color Mixer's colour centres in on-screen hue (sRGB, degrees), fitted to Lightroom's
-// references: red, orange, yellow, green, aqua, blue, purple, magenta, then red again.
-// (Purple and magenta could not be measured on the reference photo; they sit between blue
-// and red.)
+// The Color Mixer's colour centres in on-screen hue (sRGB, degrees):
+// red, orange, yellow, green, aqua, blue, purple, magenta, then red again.
+// (Purple and magenta are approximate: they sit between blue and red.)
 fn mixer_centre(k: i32) -> f32 {
     var centres = array<f32, 9>(-8.0, 21.0, 49.0, 100.0, 155.0, 210.0, 280.0, 320.0, 352.0);
     return centres[k];
@@ -234,8 +233,7 @@ fn mixer_value(kind: i32, k: i32) -> f32 {
     return params.hsl[kind * 2 + i / 4][i % 4];
 }
 
-// Color Mixer (HSL), fitted to Lightroom's references (photo DSC05736, every colour's hue,
-// saturation and luminance at -100 and +100). It works on the picture as displayed (after
+// Color Mixer (HSL). It works on the picture as displayed (after
 // the profile's tone curve), so the colours are the ones seen on screen:
 // - A colour's on-screen hue sets how much of each of its two nearest colours applies,
 //   blended smoothly between their centres; greys are left alone.
@@ -388,8 +386,7 @@ fn curve_lookup(x: f32) -> f32 {
     return textureSampleLevel(curve_table, texture_sampler, coord, 0.0).r;
 }
 
-// Built-in "Standard" curve, fitted to patch measurements of Lightroom's default rendering
-// of the reference file: an exponential shoulder times a toe that keeps deep shadows dark.
+// Built-in "Standard" curve: an exponential shoulder times a toe that keeps deep shadows dark.
 fn fitted_curve(x: vec3<f32>) -> vec3<f32> {
     let toe = vec3<f32>(0.22) + 0.78 * smoothstep(vec3<f32>(0.0), vec3<f32>(0.20), x);
     return (vec3<f32>(1.0) - exp(-4.4 * x)) * toe;
@@ -452,7 +449,7 @@ fn spot_distance(i: i32, p: vec2<f32>, aspect: f32) -> f32 {
 
 // The stored picture at `uv` with the Clone spots before spot `upto` applied: what a later
 // spot copies from and, when it heals, measures its surroundings on. So cloning out an
-// awkward edge first and healing over it afterwards works as in Lightroom: the heal sees
+// awkward edge first and healing over it afterwards works: the heal sees
 // the cloned edge, not the original. (Earlier Heal spots are not seen by later spots.)
 fn cloned_at(uv: vec2<f32>, lod: f32, upto: i32, aspect: f32) -> vec3<f32> {
     var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod).rgb;
@@ -762,8 +759,7 @@ const HL_STRENGTH_PER_MEDIAN: f32 = 6.0;
 const HL_STRENGTH_PER_BRIGHT: f32 = 2.5;
 
 // The Highlights slider as a tone curve: luminance in, luminance out. `h` is -1..+1 and
-// `x_max` the brightest value the file can hold after exposure. Shapes and strengths are
-// fitted to Lightroom's slider at -100 / -50 / +50 / +100. Acts above 0.1 scene-linear only.
+// `x_max` the brightest value the file can hold after exposure. Acts above 0.1 scene-linear only.
 fn highlight_tone(luma: f32, h: f32, x_max: f32) -> f32 {
     let pivot = 0.1;
     let over = max(luma - pivot, 0.0);
@@ -781,7 +777,7 @@ fn highlight_tone(luma: f32, h: f32, x_max: f32) -> f32 {
     // Positive: up to about +1.4 stops, eased in just above the pivot.
     let pushed = luma + (over * over / (over + 0.05)) * (exp2(1.4 * max(h, 0.0)) - 1.0);
     // Between 0 and -100 the blend above alone would leave the brightest tones over white
-    // until the slider is nearly at the end. Lightroom brings the sun's surroundings back
+    // until the slider is nearly at the end. The sun's surroundings should come back
     // early, so add a shoulder that maps the brightest value in the file to `top`: equal to
     // that value at 0 (no effect), display white by -75, and the -100 ceiling at -100.
     let amount = clamp(-h, 0.0, 1.0);
@@ -960,7 +956,6 @@ fn edge_aware_surroundings(uv: vec2<f32>, own: f32, lod: f32) -> f32 {
     return total / max(weights, 1.0e-4);
 }
 
-// Fitted to Lightroom exports of the reference file at -100, -50, +50 and +100.
 const TEXTURE_FINE: f32 = 1.0;
 const TEXTURE_LOD: f32 = 3.0;
 const TEXTURE_STRENGTH: f32 = 0.68;
@@ -1010,12 +1005,11 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
         if (p.z > 0.0) {
             // Haze removal, strongest where the dark channel is high (bright, washed-out
             // areas such as sky) and nearly nothing in darker, clear parts of the scene.
-            // Measured against Lightroom: darkening the darker areas as the plain model
-            // does is about three times too strong there.
+            // Darkening the darker areas as the plain model does is too strong there.
             let base = work_at(uv, min(shown, 3.5));
             let low = work_at(uv, 3.5);
             let dark = clamp(min(low.r / airlight.r, min(low.g / airlight.g, low.b / airlight.b)), 0.0, 1.0);
-            // Lightroom removes more haze when the photo's brightest areas are near-neutral (high
+            // Remove more haze when the photo's brightest areas are near-neutral (high
             // darkest channel on screen) and much less when they are strongly coloured.
             let pz = p.z * clamp(DEHAZE_PER_DARK * params.scene2.x - DEHAZE_DARK_OFFSET, 0.25, 1.3);
             let t = max(1.0 - DEHAZE_STRENGTH * pz * pow(dark, DEHAZE_POWER), 0.2);
@@ -1023,12 +1017,12 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
             // Each channel keeps at least a third of its value, so the sky beside the sun does
             // not lose its blue entirely.
             color *= clamp(clear / max(base, vec3<f32>(1.0e-4)), vec3<f32>(0.33), vec3<f32>(6.0));
-            // Lightroom also deepens the whole picture a little.
+            // Also deepen the whole picture a little.
             color *= exp2(-DEHAZE_DARKEN * pz);
         } else {
             // Adding haze: an even veil of the airlight over the whole picture, which lifts
-            // the dark areas most, as Lightroom does.
-            // Measured against Lightroom, the veil adds a roughly even amount of display
+            // the dark areas most.
+            // The veil adds a roughly even amount of display
             // brightness to the darks and mid-tones (fading towards white), sized by how bright
             // the photo's brightest near-neutral areas are: mixed in a perceptual (square-root)
             // space towards a dark-channel airlight.
@@ -1037,7 +1031,7 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
             // Airlight from the blank render's darkest channel (98th percentile on screen).
             let veil = pow(clamp(params.scene2.x, 0.05, 1.0), 1.1);
             // The veil takes the colour of the photo's brightest area (a blue-lit scene gets a
-            // bluish veil, as in Lightroom).
+            // bluish veil).
             let air_tint = clamp(brightest_colour / max(dot(brightest_colour, params.luma.xyz), 1.0e-5), vec3<f32>(0.3), vec3<f32>(3.0));
             let mixed = sqrt(max(color, vec3<f32>(0.0))) * (1.0 - k) + veil * sqrt(air_tint) * k;
             color = mixed * mixed;
@@ -1047,15 +1041,15 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
         }
     }
 
-    // Positive Clarity also lifts everything that sits in darker surroundings, as
-    // Lightroom's does: on a backlit scene the foreground brightens a lot, the sky not at all.
+    // Positive Clarity also lifts everything that sits in darker
+    // surroundings: on a backlit scene the foreground brightens a lot, the sky not at all.
     if (p.y > 0.0) {
         let surroundings = edge_aware_surroundings(uv, perceived(work_at(uv, 0.0)), CLARITY_LIFT_LOD);
         // Both the surroundings and the pixel itself must be dark: sky next to a dark roof is
         // not lifted, so no bright halo forms around silhouettes.
         let own = perceived(color);
         let shade = (1.0 - smoothstep(CLARITY_SHADE.x, CLARITY_SHADE.y, surroundings)) * (1.0 - smoothstep(CLARITY_OWN.x, CLARITY_OWN.y, own));
-        // Only on low-key photos (dark median on screen); Lightroom leaves brighter ones alone.
+        // Only on low-key photos (dark median on screen); brighter ones are left alone.
         let low_key = clamp((CLARITY_LIFT_MEDIAN - params.scene.z) / 0.08, 0.0, 1.0);
         color *= exp2(CLARITY_LIFT * low_key * pow(p.y, 0.85) * shade);
     }
@@ -1074,7 +1068,7 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
     if (p.x != 0.0) {
         // The band between mip levels 1 and 3: finer than Clarity, coarser than Sharpening.
         let detail = perceived(work_at(uv, clamp(shown, TEXTURE_FINE, TEXTURE_LOD))) - perceived(work_at(uv, TEXTURE_LOD));
-        // Lightroom takes much of the detail out already at -50, so the negative side ramps up faster.
+        // Much of the detail goes already at -50: the negative side ramps up faster.
         let amount = select(-TEXTURE_SOFTEN * pow(-p.x, 0.6), TEXTURE_STRENGTH * p.x, p.x > 0.0);
         target_lp += amount * detail / (1.0 + 6.0 * abs(detail));
     }
@@ -1193,7 +1187,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     color *= params.basic.x * exp2(local.a.x);
 
     // 3. Tone sliders, all on linear light.
-    // Blacks, fitted to Lightroom's slider at -100 / -50 / +50 / +100. Positive values are a
+    // Blacks. Positive values are a
     // hue-preserving lift that is strongest in the deepest shadows (about 1.3 stops at +100)
     // and fades out towards the highlights. Negative values subtract a fixed amount from every
     // channel, which is what makes shadows crush to black and gain saturation on the way.
@@ -1215,19 +1209,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let h = clamp(params.tone.y + local.a.z, -1.0, 1.0);
     let x_max = max(recovered_max * params.basic.x, 0.101);
     let base = luma * local_ratio(uv, cam);
-    // On a darker photo Lightroom treats the top of the photo's own range as its highlights:
+    // On a darker photo, treat the top of the photo's own range as its highlights:
     // brightness is scaled up by how far the photo's 98th-percentile display level sits below
     // white before the curve, so the slider reaches as far down as it does on a bright photo.
     let hl_norm = pow(1.0 / clamp(params.scene.y, 0.2, 1.0), HIGHLIGHT_ADAPT);
     let gain_local = highlight_tone(base * hl_norm, h, x_max * hl_norm) / max(base * hl_norm, 1e-6);
     let gain_pixel = highlight_tone(luma * hl_norm, h, x_max * hl_norm) / max(luma * hl_norm, 1e-6);
-    // Shadows, also local, fitted to Lightroom's slider at -100 / -50 / +50 / +100. Measured
-    // there, the lift in stops grows steadily with how far the neighbourhood sits below a
+    // Shadows, also local.
+    // The lift in stops grows steadily with how far the neighbourhood sits below a
     // reference level: about half a stop per stop at +100 (so the darkest areas come up four
     // stops or more), and about -0.7 stop per stop at -100. Bright areas are left alone.
-    // Lightroom opens the shadows more the more bright area the photo has to balance them
+    // The shadows open more the more bright area the photo has to balance them
     // against, and less when the whole photo is already bright: strength from the photo's
-    // display levels, fitted per photo on nine Lightroom reference sets (1.0 on a backlit
+    // display levels (1.0 on a backlit
     // sunset, about 0.2 on flat indoor shots).
     let shadow_strength = clamp(
         SHADOW_BASE + SHADOW_PER_BRIGHT * params.scene.x - SHADOW_PER_MEDIAN * max(params.scene.z - 0.15, 0.0),
@@ -1240,7 +1234,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Eased in over the first half stop so there is no visible edge at the reference level.
     let depth = below * below / (below + 0.5);
     let shadow_gain = exp2(select(0.72, 0.52, s >= 0.0) * s * depth);
-    // How hard Lightroom pulls (or pushes) the highlights depends on the photo: about twice as
+    // How hard the highlights are pulled (or pushed) depends on the photo: about twice as
     // hard on low-key photos (dark median on screen), about half as hard on bright ones, and
     // less when much of the frame is bright. Applied as a power of the curve's gain.
     let hl_strength = clamp(HL_STRENGTH_BASE - HL_STRENGTH_PER_MEDIAN * params.scene.z, 0.4, 2.2)
@@ -1248,7 +1242,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let hl_gain = pow(max(mix(gain_pixel, gain_local, 0.9), 1e-4), hl_strength);
     color *= hl_gain * shadow_gain;
 
-    // Whites, fitted to Lightroom's slider at -100 / -50 / +50 / +100. Positive values push
+    // Whites. Positive values push
     // the bright end up by up to about 1.15 stops, growing quickly near the end of the slider
     // and leaving shadows alone. Negative values pull tones down in proportion to their
     // brightness. Hue is preserved.
@@ -1270,7 +1264,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // 4. Contrast: power curve pivoting on linear mid-grey (0.18 stays 0.18).
     color = 0.18 * pow(color / 0.18, vec3<f32>(params.basic.y * exp2(local.a.y)));
 
-    // 5. Vibrance, fitted to Lightroom's slider at -100 / -50 / +50 / +100.
+    // 5. Vibrance.
     {
         let grey = dot(color, LUMA);
         let hi = max(color.r, max(color.g, color.b));
@@ -1296,7 +1290,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // Saturation: a plain scale on the distance from grey. -100 is fully grey; +100 is a
-    // little under double, which is where Lightroom's slider lands.
+    // little under double.
     {
         let grey = dot(color, LUMA);
         let s = clamp(params.basic.z + local.c.y, -1.0, 1.0);
@@ -1355,8 +1349,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = color_mixer(color);
     }
 
-    // 5c. Tone curve (parametric regions and point curve) on a gamma 2.2 scale (fitted to
-    // Lightroom's point-curve references), applied the way Adobe applies tone curves: the brightest and darkest
+    // 5c. Tone curve (parametric regions and point curve) on a gamma 2.2 scale:
+    // the brightest and darkest
     // channels go through it and the middle one keeps its place between them, so hues hold
     // (a plain per-channel curve turns a sunset pink when the highlights come down).
     if (params.curve_info.x > 0.5) {

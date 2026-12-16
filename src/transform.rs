@@ -1,4 +1,4 @@
-//! Perspective correction (Transform), as in Lightroom: Vertical and Horizontal tilt the
+//! Perspective correction (Transform): Vertical and Horizontal tilt the
 //! picture as if the camera had been pointed differently, Aspect stretches it, Scale and the
 //! offsets place it; Upright finds the photo's straight lines and sets Vertical, Horizontal and
 //! the angle so they stand straight; Guided does the same for lines the user draws.
@@ -155,7 +155,7 @@ pub fn solve(lines: &[Line], aspect: f32, focal: f32, mode: Upright) -> (f32, f3
     };
     // What may change: the angle always; Vertical and Horizontal by the mode, or for guides,
     // only as far as the guides pin them down (two upright guides set Vertical, two level ones
-    // Horizontal), as in Lightroom.
+    // Horizontal).
     let upright_lines = lines.iter().filter(|l| l.3).count();
     let level_lines = lines.len() - upright_lines;
     let (use_v, use_h) = match mode {

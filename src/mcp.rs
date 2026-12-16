@@ -1031,7 +1031,7 @@ const SETTING_NAMES: [&str; 43] = [
 
 const COLOUR_KEYS: [&str; 8] = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
 
-/// Contrast is stored as a factor; the slider shows Lightroom's -100..100.
+/// Contrast is stored as a factor; the slider shows -100..100.
 fn contrast_to_slider(factor: f32) -> f32 {
     // Rounded: the factor is stored, so the slider value comes back with float noise.
     ((crate::CONTRAST_UNITS * factor.max(0.01).log2()).clamp(-100.0, 100.0) * 100.0).round() / 100.0

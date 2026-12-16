@@ -714,9 +714,9 @@ pub enum Active {
     Embedded,
 }
 
-/// True when Lightroom corrects this lens's distortion even with profile corrections off:
+/// True when this lens's distortion is corrected even with profile corrections off:
 /// Nikon Z, Panasonic, Olympus / OM System and Fujifilm cameras carry the correction in the
-/// raw file and Adobe always applies it. The Lensfun profile stands in for that data.
+/// raw file. The Lensfun profile stands in for that data.
 pub fn builtin_distortion(make: &str, lens: &Lens) -> bool {
     let make = make.to_lowercase();
     if make.starts_with("nikon") {

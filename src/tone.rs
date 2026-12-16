@@ -1,9 +1,9 @@
 //! Tone Curve and Color Mixer settings, and what the shader needs from them.
 //!
-//! - Tone curve: Lightroom's four parametric regions (Highlights, Lights, Darks, Shadows,
+//! - Tone curve: four parametric regions (Highlights, Lights, Darks, Shadows,
 //!   -100..100) and a point curve through any number of points, both on 0..1 scales. They
 //!   are combined into one lookup table of `LUT_SIZE` entries, applied per channel to the
-//!   working-space colour on a gamma 2.2 scale (as Lightroom does, measured), after the
+//!   working-space colour on a gamma 2.2 scale, after the
 //!   profile's own tone curve.
 //! - Color Mixer (HSL): hue, saturation and luminance (-100..100) for eight colours.
 
@@ -112,12 +112,11 @@ impl Spline {
 /// Points across the tone range in `REGIONS` (0, 1/32 ... 1).
 const REGION_POINTS: usize = 33;
 
-/// How Lightroom's four regions move each tone, measured on its reference exports (photo
-/// DSC05736, grey areas, on the tone curve's gamma 2.2 scale): for Highlights, Lights, Darks
+/// How the four regions move each tone, on the tone curve's gamma 2.2 scale: for Highlights, Lights, Darks
 /// and Shadows, the change at -100, -50, +50 and +100, at `REGION_POINTS` evenly spaced
 /// tones. The regions are much wider than their names suggest (Darks reaches almost from
 /// black to white) and not symmetric between + and -. Pulled down, Highlights and Lights
-/// bring even pure white down a little, as Lightroom does.
+/// bring even pure white down a little.
 #[rustfmt::skip]
 const REGIONS: [[[f32; REGION_POINTS]; 4]; 4] = [
     [
@@ -170,8 +169,7 @@ pub fn parametric(x: f32, parametric: &[f32; 4]) -> f32 {
     y.clamp(0.0, 1.0)
 }
 
-/// The combined lookup table: the parametric regions, then the point curve (as Lightroom
-/// applies them).
+/// The combined lookup table: the parametric regions, then the point curve.
 pub fn lut(points: &[[f32; 2]], regions: &[f32; 4]) -> [f32; LUT_SIZE] {
     let spline = Spline::new(points);
     std::array::from_fn(|i| {
