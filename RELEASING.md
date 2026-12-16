@@ -15,7 +15,7 @@ everything new, changed or removed since the previous release:
 | `docs/USER-GUIDE.md` | Every feature, panel, option, shortcut and file location as it now is. New features get their own section; changed ones are rewritten; removed ones are taken out. |
 | `README.md` | The overview, "What it does well" / "What it does not have", the Features list, supported cameras and formats, install and build instructions. |
 | `docs/MCP.md` and `docs/develop-skill/SKILL.md` | Whenever the MCP server or what it can do changed: tools, settings, rules, examples, setup. Run the examples against the real server. |
-| `models/README.md`, `lensfun/README.md`, `lightroom/` | When the AI models, lens database or reference plugin changed. |
+| `models/README.md`, `lensfun/README.md` | When the AI models or lens database changed. |
 
 Every statement must be checked against the code or the running app, not written from memory.
 
