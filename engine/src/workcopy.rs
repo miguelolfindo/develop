@@ -48,6 +48,34 @@ pub struct Prepared {
     pub made_on: &'static str,
 }
 
+/// Temperature and Tint as the phone applies them, worked out the desktop's way: for Kelvin at
+/// 33 steps evenly spaced in mired from KELVIN_MIN to KELVIN_MAX, and Tint at -150, -75, 0, 75
+/// and 150 (Kelvin outer, Tint inner), the R, G, B factors to multiply the copy by. Each is the
+/// desktop's gains for that setting (divided by their smallest, as the editor does) over the
+/// same for the photo as it opens (as-shot Kelvin, Tint 0), so the as-opened setting is 1, 1, 1.
+fn wb_table(color: &crate::color::CameraColor) -> serde_json::Value {
+    use crate::color::{KELVIN_MAX, KELVIN_MIN};
+    let norm = |g: [f32; 3]| {
+        let m = g[0].min(g[1]).min(g[2]).max(1e-6);
+        [g[0] / m, g[1] / m, g[2] / m]
+    };
+    let base = norm(color.wb_gains_tinted(color.as_shot_kelvin, 0.0));
+    let (hi, lo) = (1e6 / KELVIN_MIN, 1e6 / KELVIN_MAX);
+    let mut gains = Vec::with_capacity(33 * 5);
+    for i in 0..33 {
+        let kelvin = 1e6 / (hi - (hi - lo) * i as f32 / 32.0);
+        for tint in [-150.0, -75.0, 0.0, 75.0, 150.0] {
+            let g = norm(color.wb_gains_tinted(kelvin, tint));
+            gains.push([0, 1, 2].map(|c| ((g[c] / base[c]) * 1e5).round() / 1e5));
+        }
+    }
+    serde_json::json!({
+        "kelvin": { "from": KELVIN_MIN, "to": KELVIN_MAX, "steps": 33, "spacing": "mired" },
+        "tint": [-150, -75, 0, 75, 150],
+        "gains": gains,
+    })
+}
+
 /// Decode the raw at `path` into a working copy's picture: the heavy part, done by the server
 /// or a desktop helper. A Bayer raw goes straight from the sensor data to the small size, on
 /// `gpu` when given (see `Maker`), else on the processor; other raws take the editor's path.
@@ -101,7 +129,7 @@ pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepar
         "xyz_to_cam": image.xyz_to_cam,
         "white_balance": wb,
         "as_shot_kelvin": color.as_shot_kelvin,
-        "as_shot_tint": color.as_shot_tint(),
+        "wb_table": wb_table(&color),
         "headroom": headroom,
         "curve": { "kind": "log2", "stops": CURVE_STOPS },
         "input_mode": image.input_mode,
@@ -241,5 +269,27 @@ mod tests {
         // Another engine's upload is refused.
         let other = Prepared { header: serde_json::json!({ "format": FORMAT, "engine": "0.0.1", "width": 6, "height": 4 }), width: 6, height: 4, data, made_on: "" };
         assert!(from_upload(&to_upload(&other).unwrap()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wb_table_tests {
+    /// Needs a real raw: set DEVELOP_TEST_RAW to one (skipped otherwise).
+    #[test]
+    fn the_table_is_one_at_the_photo_as_it_opens() {
+        let Ok(path) = std::env::var("DEVELOP_TEST_RAW") else { return };
+        let p = super::prepare(std::path::Path::new(&path), None).unwrap();
+        let t = &p.header["wb_table"];
+        let gains: Vec<[f64; 3]> = serde_json::from_value(t["gains"].clone()).unwrap();
+        assert_eq!(gains.len(), 165);
+        let k = p.header["as_shot_kelvin"].as_f64().unwrap();
+        let mired = |k: f64| 1e6 / k;
+        let step = (mired(2000.0) - mired(k)) / ((mired(2000.0) - mired(12000.0)) / 32.0);
+        let (i, f) = (step.floor() as usize, step.fract());
+        let at = |i: usize, c: usize| gains[i * 5 + 2][c];
+        let g: Vec<f64> = (0..3).map(|c| at(i, c) * (1.0 - f) + at(i + 1, c) * f).collect();
+        eprintln!("as shot {k} K -> {g:?}; 2000 K {:?}; 12000 K {:?}; tint +150 at shot {:?}", gains[2], gains[32 * 5 + 2], gains[i * 5 + 4]);
+        assert!(g.iter().all(|v| (v - 1.0).abs() < 0.03), "{g:?}");
+        assert!(gains[2][2] > gains[32 * 5 + 2][2], "a warmer setting adds blue");
     }
 }
