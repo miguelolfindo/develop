@@ -112,6 +112,56 @@ fn engine(model: Model) -> Result<&'static Engine, String> {
 }
 /// The GPU backend for this platform: DirectML on Windows (any DirectX 12 card), CoreML on
 /// macOS. Elsewhere there is none and the model runs on the processor.
+/// Open a model where it runs fastest on this computer: on the graphics chip (DirectML on
+/// Windows, CoreML on a Mac) and on the processor, each timed on a blank input of `shape` (twice;
+/// the first run sets things up). The graphics chip is kept when it is clearly faster; the
+/// processor otherwise, and whenever the graphics chip can't run it. `input` names the model's
+/// input when it has several. Returns the session and where it runs ("GPU" or "CPU").
+/// `DEVELOP_AI_DEVICE=cpu` or `gpu` chooses instead.
+pub fn open_fastest(path: &std::path::Path, shape: &[usize], input: Option<&str>) -> Result<(Session, &'static str), String> {
+    let environment = environment()?;
+    let text = |e: ort::Error| format!("ONNX Runtime: {e}");
+    let time = |session: &mut Session| -> Option<f32> {
+        let mut best = f32::MAX;
+        for _ in 0..2 {
+            let n: usize = shape.iter().product();
+            let tensor = Tensor::from_array((shape.to_vec(), vec![0f32; n].into_boxed_slice())).ok()?;
+            let t = std::time::Instant::now();
+            let ok = match input {
+                Some(name) => session.run(ort::inputs![name => tensor]).is_ok(),
+                None => session.run(ort::inputs![tensor]).is_ok(),
+            };
+            if !ok {
+                return None;
+            }
+            best = t.elapsed().as_secs_f32();
+        }
+        Some(best)
+    };
+    // DEVELOP_AI_DEVICE=cpu or gpu: the user's choice instead of the timing.
+    let choice = std::env::var("DEVELOP_AI_DEVICE").unwrap_or_default().to_ascii_lowercase();
+    let mut cpu = Session::builder(environment).map_err(text)?.commit_from_file(path).map_err(text)?;
+    if cfg!(not(any(windows, target_os = "macos"))) || choice == "cpu" {
+        return Ok((cpu, "CPU"));
+    }
+    let gpu = Session::builder(environment)
+        .map_err(text)
+        .and_then(|b| b.with_parallel_execution(false).map_err(|e| e.to_string()))
+        .and_then(|b| b.with_memory_pattern(false).map_err(|e| e.to_string()))
+        .and_then(|b| b.with_execution_providers([gpu_provider()]).map_err(|e| e.to_string()))
+        .and_then(|mut b| b.commit_from_file(path).map_err(text));
+    let Ok(mut gpu) = gpu else { return Ok((cpu, "CPU")) };
+    if choice == "gpu" {
+        return Ok((gpu, "GPU"));
+    }
+    let cpu_time = time(&mut cpu);
+    match (time(&mut gpu), cpu_time) {
+        (Some(g), Some(c)) if g < c * 0.85 => Ok((gpu, "GPU")),
+        (Some(_), None) => Ok((gpu, "GPU")),
+        _ => Ok((cpu, "CPU")),
+    }
+}
+
 #[cfg(windows)]
 fn gpu_provider() -> ort::ep::ExecutionProviderDispatch {
     ort::ep::DirectML::default().build().error_on_failure()

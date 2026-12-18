@@ -8510,6 +8510,7 @@ impl App {
             tag("AFTER", egui::pos2(x + 8.0, rect.top() + 8.0), egui::Align2::LEFT_TOP);
         } else {
             let draft = draft_size(ui.ctx(), rect);
+            library::DRAGGING.store(draft.is_some(), std::sync::atomic::Ordering::Relaxed);
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false, draft }));
         }
         if self.wb_pick {
@@ -8556,6 +8557,8 @@ impl eframe::App for App {
         let start = std::time::Instant::now();
         freeze::start();
         freeze::frame_begin();
+        // Set again by the photo canvas while something is dragged (it may not be showing).
+        library::DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.starting.is_some() {
             freeze::step("start-up box");
             self.starting_frame(ctx);
