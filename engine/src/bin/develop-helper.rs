@@ -1,10 +1,10 @@
 //! A desktop helper without the app, for tests: makes working copies for the Develop server
 //! that looks after the library.
 //!
-//! `develop-helper --library DIR [--server URL] [--name NAME] [--no-gpu]`
+//! `develop-helper --library FOLDER [--server URL] [--name NAME] [--no-gpu]`, FOLDER being one
+//! of the library's folders as this computer sees it.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use develop_engine::helper;
 
@@ -15,19 +15,20 @@ fn main() {
         eprintln!("usage: develop-helper --library DIR [--server URL] [--name NAME]");
         std::process::exit(2);
     };
-    let Some(key) = helper::library_key(&library) else {
-        eprintln!("no Develop server looks after this library (no key file)");
-        std::process::exit(1);
-    };
-    let Some(server) = value("--server").or_else(|| helper::discover(&key.id, Duration::from_secs(5))) else {
-        eprintln!("no server found on the network");
-        std::process::exit(1);
-    };
-    let speed = helper::rate();
     let name = value("--name").unwrap_or_else(|| std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "helper".into()));
-    println!("helper {name}: server {server}, speed test {speed:.2} s");
+    let folders = vec![library];
+    let joined = match value("--server") {
+        Some(server) => helper::join(&server, &folders, &name),
+        None => helper::find_and_join(&folders, &name),
+    };
+    let joined = joined.unwrap_or_else(|e| {
+        eprintln!("could not join a server: {e}");
+        std::process::exit(1);
+    });
+    let speed = helper::rate();
+    println!("helper {name}: server {}, library {}, speed test {speed:.2} s", joined.server, joined.library.display());
     let maker = develop_engine::workcopy::Maker::new(!args.iter().any(|a| a == "--no-gpu"));
-    let settings = helper::Settings { library, server, key: key.key, name, speed, temp: std::env::temp_dir().join("develop-helper"), maker };
+    let settings = helper::Settings { library: joined.library, server: joined.server, key: joined.key, name, speed, temp: std::env::temp_dir().join("develop-helper"), maker };
     let note = std::sync::atomic::AtomicBool::new(false);
     helper::run(&settings, &helper::Controls::default(), &|m| {
         println!("{m}");

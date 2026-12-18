@@ -6,9 +6,8 @@
 //! `develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb 20] [--threads N]
 //!                [--idle-below 25] [--no-self]`
 //!
-//! The library is only read, except its `.develop` folder: the key computers use to help, and
-//! the edits made on the phone. Everything else the server keeps (working copies, paired
-//! phones, Tailscale's sign-in) goes in the data folder.
+//! The library is only ever read. Everything the server keeps (working copies, the edits made on
+//! the phone, paired phones and computers, Tailscale's sign-in) goes in the data folder.
 
 mod page;
 mod phones;
@@ -66,15 +65,17 @@ struct Server {
     data: PathBuf,
     cache: PathBuf,
     id: String,
-    key: String,
-    /// The key is in the library's `.develop` folder, where helpers look for it.
-    helpers_can_find: bool,
+    /// Keys given to computers that showed they can read the library (key -> computer name),
+    /// kept in the data folder.
+    helper_keys: Mutex<HashMap<String, String>>,
+    /// Checks waiting for an answer from a computer offering to help.
+    checks: Mutex<HashMap<String, Check>>,
     queue: Mutex<Queue>,
     /// Paused from the setup page (kept between restarts).
     paused: AtomicBool,
     cache_limit: u64,
     cache_bytes: AtomicU64,
-    /// Where the phone's edits are kept: the library's `.develop/phone-edits` folder.
+    /// Where the phone's edits are kept (in the data folder).
     edits: PathBuf,
     phones: phones::Phones,
     tailscale: tailscale::Tailscale,
@@ -100,16 +101,17 @@ fn main() {
     if !library.is_dir() {
         die(&format!("library folder {} not found", library.display()));
     }
-    let (key, helpers_can_find) = library_key(&library, &data);
+    let id = server_id(&data);
     let paused = data.join("paused").exists();
+    let helper_keys = std::fs::read(data.join("helpers.json")).ok().and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok()).unwrap_or_default();
     let server = Arc::new(Server {
-        edits: library.join(".develop").join("phone-edits"),
+        edits: data.join("phone-edits"),
         library,
         cache_bytes: AtomicU64::new(folder_size(&cache)),
         cache,
-        id: key.id,
-        key: key.key,
-        helpers_can_find,
+        id,
+        helper_keys: Mutex::new(helper_keys),
+        checks: Mutex::new(HashMap::new()),
         queue: Mutex::new(Queue { next_id: 1, ..Default::default() }),
         paused: AtomicBool::new(paused),
         cache_limit,
@@ -120,9 +122,6 @@ fn main() {
 
     let http = Arc::new(tiny_http::Server::http(("0.0.0.0", port)).unwrap_or_else(|e| die(&format!("port {port}: {e}"))));
     println!("develop-server {} (working copies {}) on port {port}, library {}", env!("CARGO_PKG_VERSION"), workcopy::version(), server.library.display());
-    if !server.helpers_can_find {
-        println!("note: the library's .develop folder is not writable, so computers can't find the server's key and can't help");
-    }
     {
         let id = server.id.clone();
         std::thread::spawn(move || answer_discovery(&id, port));
@@ -160,25 +159,107 @@ fn die(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-/// The library's server identity and helper key, made on first start and kept in the data
-/// folder. A copy goes in the library's `.develop` folder, where computers that share the
-/// library find it: being able to read it is what lets them help. False when it can't be
-/// written there.
-fn library_key(library: &Path, data: &Path) -> (helper::LibraryKey, bool) {
-    let own = data.join("server.json");
-    let k = helper::library_key_file(&own).unwrap_or_else(|| {
-        use rand::Rng;
-        let hex = |n: usize| (0..n).map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>())).collect::<String>();
-        helper::LibraryKey { id: hex(8), key: hex(24) }
-    });
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "id": k.id, "helper_key": k.key, "note": "Kept by Develop server. Computers that share this library use it to help make working copies for the phone." })).unwrap_or_default();
-    if helper::library_key_file(&own).is_none() {
-        std::fs::write(&own, &text).unwrap_or_else(|e| die(&format!("could not write {}: {e}", own.display())));
+/// This server's identity, made on first start and kept in the data folder.
+fn server_id(data: &Path) -> String {
+    let file = data.join("server.json");
+    if let Some(id) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["id"].as_str().map(str::to_string)) {
+        return id;
     }
-    let shared = library.join(helper::LIBRARY_FILE);
-    let in_place = helper::library_key(library).is_some_and(|l| l.id == k.id && l.key == k.key);
-    let ok = in_place || (std::fs::create_dir_all(shared.parent().unwrap()).is_ok() && std::fs::write(&shared, &text).is_ok());
-    (k, ok)
+    let id = hex(8);
+    std::fs::write(&file, serde_json::to_vec_pretty(&serde_json::json!({ "id": id })).unwrap_or_default()).unwrap_or_else(|e| die(&format!("could not write {}: {e}", file.display())));
+    id
+}
+
+fn hex(n: usize) -> String {
+    use rand::Rng;
+    (0..n).map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>())).collect()
+}
+
+/// A check sent to a computer offering to help: which bytes of which photo, and the answer.
+struct Check {
+    name: String,
+    answer: String,
+    at: Instant,
+}
+
+/// A computer offers to help. It sends the last folder names of its library folders; the
+/// server picks a photo in one of those folders and asks for a fingerprint of part of it,
+/// which only a computer that can read the library can give.
+fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    use rand::Rng;
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let name: String = v["helper"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(60).collect();
+    if name.is_empty() || name == SELF {
+        return json(400, serde_json::json!({ "error": "helper needs a name" }));
+    }
+    if v["version"].as_str() != Some(workcopy::version().as_str()) {
+        return json(409, serde_json::json!({ "error": format!("this server makes working copies {}; update Develop to help", workcopy::version()) }));
+    }
+    // Folders of the computer's library that are also in this library (longest match first).
+    let mut dirs = Vec::new();
+    for tail in v["folders"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
+        let parts: Vec<&str> = tail.split('/').filter(|p| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.')).collect();
+        for k in 0..parts.len() {
+            let dir = s.library.join(parts[k..].join("/"));
+            if dir.is_dir() {
+                dirs.push((parts[k..].join("/"), dir));
+                break;
+            }
+        }
+    }
+    let mut photos = Vec::new();
+    for (rel_dir, dir) in &dirs {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if let Ok(m) = e.metadata() {
+                if m.is_file() && m.len() > helper::PROOF_BYTES * 2 && is_raw(&e.path()) {
+                    photos.push((format!("{rel_dir}/{}", e.file_name().to_string_lossy()), e.path(), m.len()));
+                }
+            }
+        }
+    }
+    if photos.is_empty() {
+        return json(404, serde_json::json!({ "error": "none of this computer's library folders are in the server's library" }));
+    }
+    let (rel, path, size) = &photos[rand::thread_rng().gen_range(0..photos.len())];
+    let offset = rand::thread_rng().gen_range(0..size - helper::PROOF_BYTES);
+    let mut bytes = vec![0u8; helper::PROOF_BYTES as usize];
+    let read = (|| -> std::io::Result<()> {
+        use std::io::Seek;
+        let mut f = std::fs::File::open(path)?;
+        f.seek(std::io::SeekFrom::Start(offset))?;
+        f.read_exact(&mut bytes)
+    })();
+    if read.is_err() {
+        return json(500, serde_json::json!({ "error": "could not read the library" }));
+    }
+    let (id, nonce) = (hex(12), hex(16));
+    let mut checks = s.checks.lock().unwrap();
+    checks.retain(|_, c| c.at.elapsed() < Duration::from_secs(60));
+    if checks.len() > 50 {
+        return json(429, serde_json::json!({ "error": "too many offers to help; try again in a minute" }));
+    }
+    checks.insert(id.clone(), Check { name, answer: helper::proof(&nonce, &bytes), at: Instant::now() });
+    json(200, serde_json::json!({ "id": id, "path": rel, "size": size, "offset": offset, "len": helper::PROOF_BYTES, "nonce": nonce }))
+}
+
+/// The computer's answer: a key if it is right.
+fn helper_prove(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let check = s.checks.lock().unwrap().remove(v["id"].as_str().unwrap_or(""));
+    let Some(check) = check.filter(|c| c.at.elapsed() < Duration::from_secs(60)) else {
+        return json(403, serde_json::json!({ "error": "check expired; offer again" }));
+    };
+    if v["answer"].as_str() != Some(check.answer.as_str()) {
+        return json(403, serde_json::json!({ "error": "this computer could not read the photo the server asked about" }));
+    }
+    let key = hex(24);
+    let mut keys = s.helper_keys.lock().unwrap();
+    // One key per computer name: an older one is replaced.
+    keys.retain(|_, n| *n != check.name);
+    keys.insert(key.clone(), check.name.clone());
+    let _ = std::fs::write(s.data.join("helpers.json"), serde_json::to_vec_pretty(&*keys).unwrap_or_default());
+    println!("{} can help now", check.name);
+    json(200, serde_json::json!({ "helper_key": key, "library_id": s.id }))
 }
 
 fn answer_discovery(library_id: &str, port: u16) {
@@ -274,6 +355,14 @@ fn handle(s: &Server, mut r: Request) {
             let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id })));
             return;
         }
+        (Method::Post, ["v1", "helpers", "join"]) => {
+            let _ = r.respond(helper_join(s, &body));
+            return;
+        }
+        (Method::Post, ["v1", "helpers", "prove"]) => {
+            let _ = r.respond(helper_prove(s, &body));
+            return;
+        }
         (Method::Post, ["v1", "pair"]) => {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let response = match s.phones.pair(v["code"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or("")) {
@@ -291,7 +380,7 @@ fn handle(s: &Server, mut r: Request) {
         return;
     }
 
-    let who = if header(&r, "X-Develop-Key").as_deref() == Some(s.key.as_str()) {
+    let who = if header(&r, "X-Develop-Key").is_some_and(|k| s.helper_keys.lock().unwrap().contains_key(&k)) {
         Who::Helper
     } else if let Some(name) = header(&r, "X-Develop-Device").and_then(|k| s.phones.check(&k)) {
         Who::Phone(name)
@@ -377,7 +466,6 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             v["paused"] = serde_json::json!(s.paused.load(Ordering::Relaxed));
             v["cache_bytes"] = serde_json::json!(s.cache_bytes.load(Ordering::Relaxed));
             v["cache_limit"] = serde_json::json!(s.cache_limit);
-            v["helpers_can_find"] = serde_json::json!(s.helpers_can_find);
             v["code"] = serde_json::json!(code.as_ref().map(|c| c.0.clone()));
             v["code_seconds"] = serde_json::json!(code.map(|c| c.1));
             v["phones"] = serde_json::json!(s.phones.list().iter().map(|p| serde_json::json!({ "name": p.name, "seen_seconds_ago": phones::now().saturating_sub(p.last_seen) })).collect::<Vec<_>>());

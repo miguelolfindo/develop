@@ -21,6 +21,7 @@ jpegxl-rs = { version = "0.11", features = ["vendored"], optional = true }
 serde_json = "1"
 # Desktop helper: talking to the file server.
 ureq = { version = "3", optional = true }
+sha1 = { version = "0.10", optional = true }
 
 [features]
 # AI noise reduction (onnxruntime). The desktop app has it; the file-server tool leaves it out.
@@ -29,7 +30,7 @@ ai = ["dep:ort"]
 # Compressing working copies (the server). Helpers send theirs back uncompressed.
 encode = ["dep:jpegxl-rs"]
 # Helping a file server make working copies (desktop app; the server uses it for tests).
-helper = ["dep:ureq"]
+helper = ["dep:ureq", "dep:sha1"]
 
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["directml"], optional = true }

@@ -5914,7 +5914,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             }
-            if let Some((made, problem)) = self.phone_helper.as_ref().and_then(|h| h.status.lock().ok().filter(|st| st.server).map(|st| (st.made, st.problem.clone()))) {
+            if let Some((made, edits, problem)) = self.phone_helper.as_ref().and_then(|h| h.status.lock().ok().filter(|st| st.server).map(|st| (st.made, st.phone_edits, st.problem.clone()))) {
                 let paused = phone_helper::user_paused();
                 ui.horizontal(|ui| {
                     let title = if paused { "Phone copies: paused" } else { "Helping make phone copies" };
@@ -5930,9 +5930,10 @@ impl App {
                     });
                 });
                 ui.add_space(2.0);
+                let edits = if edits > 0 { format!("  •  {edits} phone edits received") } else { String::new() };
                 let note = match problem {
-                    Some(p) if !paused => format!("{made} made this session  •  {p}"),
-                    _ => format!("{made} made this session"),
+                    Some(p) if !paused => format!("{made} made this session{edits}  •  {p}"),
+                    _ => format!("{made} made this session{edits}"),
                 };
                 ui.label(ui::dim(&note, 11.0));
                 ui.add_space(8.0);

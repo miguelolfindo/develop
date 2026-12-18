@@ -13,6 +13,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY develop-server /opt/develop/develop-server
 RUN chmod 755 /opt/develop/develop-server
-# Runs as the user given in docker-compose.yml (one that can read the photo library).
+# docker-compose.yml sets who it runs as and takes every right away except reading the library.
 EXPOSE 8740/tcp 8741/udp
 ENTRYPOINT ["/opt/develop/develop-server", "--library", "/library", "--data", "/data"]

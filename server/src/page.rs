@@ -25,7 +25,6 @@ a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;just
 <div class="row"><span>Waiting</span><span id="waiting">…</span></div>
 <div class="row"><span>Copies kept</span><span id="cache">…</span></div>
 <div id="helpers" class="dim"></div>
-<p id="keynote" class="warn" hidden></p>
 <button id="pause" onclick="post(paused?'/admin/resume':'/admin/pause')">Pause</button>
 </section>
 
@@ -57,7 +56,6 @@ async function refresh(){
  document.getElementById('cache').textContent=(s.cache_bytes/1e9).toFixed(1)+' of '+(s.cache_limit/1e9).toFixed(0)+' GB';
  document.getElementById('pause').textContent=s.paused?'Resume':'Pause';
  document.getElementById('helpers').innerHTML=s.helpers.length?'Helping: '+s.helpers.map(h=>esc(h.name==='server'?'this server':h.name)+' ('+h.made+', '+ago(h.last_seen_seconds_ago)+')').join(', '):'';
- const kn=document.getElementById('keynote');kn.hidden=s.helpers_can_find;kn.textContent='Computers cannot help yet: the library\'s .develop folder is not writable for the server.';
  const cb=document.getElementById('codebox');
  if(s.code){cb.hidden=false;document.getElementById('code').textContent=s.code;document.getElementById('codeleft').textContent='Works once, for '+Math.ceil(s.code_seconds/60)+' more min';}else cb.hidden=true;
  document.getElementById('phones').innerHTML=s.phones.map((p,i)=>'<li><span>'+esc(p.name)+' <span class="dim">· seen '+ago(p.seen_seconds_ago)+'</span></span><button class="quiet" onclick="if(confirm(\'Remove this phone? It will need a new code to connect again.\'))post(\'/admin/phones/remove\',\''+i+'\')">Remove</button></li>').join('');

@@ -4,8 +4,8 @@
 //! the phone's name and gets its own key back, which it sends with every request. The setup
 //! page lists paired phones and can remove one.
 //!
-//! Edits made on the phone are kept in the library's `.develop/phone-edits` folder, under the
-//! photo's path with `.dvlp` added, so the computers that share the library can see them.
+//! Edits made on the phone are kept in the data folder's `phone-edits`, under the photo's path
+//! with `.dvlp` added. Develop on the computers that share the library fetches them from here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

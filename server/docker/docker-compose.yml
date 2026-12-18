@@ -1,5 +1,5 @@
-# Develop server. Before the first start, see SETUP.md: the library's .develop folder must
-# exist, and the user below must be able to read the library and write .develop and ./data.
+# Develop server. Change PHOTOS below (or in a .env file) to your photo library folder, then
+# see SETUP.md. Your photos are only ever read.
 services:
   develop-server:
     build: .
@@ -9,7 +9,8 @@ services:
     # Home-network discovery (computers that help find the server by a broadcast) needs the
     # host's network.
     network_mode: host
-    user: "${DEVELOP_UID:-1026}:${DEVELOP_GID:-100}"
+    # Optional: run as a user of your own that can read the library, instead of root.
+    # user: "1026:100"
     cpuset: "1-3"          # never `cpus:` (not supported by the kernel on some file servers)
     cpu_shares: 256        # other services on the file server come first
     mem_limit: 3g          # no memswap_limit
@@ -17,9 +18,9 @@ services:
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]   # read the library whatever its folder permissions
     security_opt: ["no-new-privileges:true"]
     command: ["--port", "8740", "--threads", "3", "--cache-limit-gb", "20"]
     volumes:
       - ${PHOTOS:-/volume1/Photos}:/library:ro
-      - ${PHOTOS:-/volume1/Photos}/.develop:/library/.develop
       - ./data:/data

@@ -1,9 +1,12 @@
 //! Helping the Develop server make working copies for the phone, in the background: when the
 //! library is on a file server that runs Develop server, this computer takes jobs from its
 //! queue while the user is not busy in Develop. Nothing to set up: it finds the server by
-//! itself. It can be paused (remembered: a `phone-helper-paused` file in the settings folder).
+//! itself, and the server checks that this computer can read the library. It can be paused
+//! (remembered: a `phone-helper-paused` file in the settings folder).
+//!
+//! It also fetches the edits made on the phone, into the settings folder's `phone-edits`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,27 +48,14 @@ pub struct Status {
     /// Set once a server was found.
     pub server: bool,
     pub made: u32,
+    /// Phone edits fetched this session.
+    pub phone_edits: u32,
     pub problem: Option<String>,
 }
 
 pub struct PhoneHelper {
     controls: Controls,
     pub status: Arc<Mutex<Status>>,
-}
-
-/// The folder that holds the server's key: one of the library folders or a folder above it.
-fn server_library(folders: &[PathBuf]) -> Option<PathBuf> {
-    for folder in folders {
-        let mut dir: Option<&Path> = Some(folder);
-        for _ in 0..6 {
-            let Some(d) = dir else { break };
-            if d.join(helper::LIBRARY_FILE).is_file() {
-                return Some(d.to_path_buf());
-            }
-            dir = d.parent();
-        }
-    }
-    None
 }
 
 impl PhoneHelper {
@@ -91,18 +81,18 @@ impl Drop for PhoneHelper {
     }
 }
 
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "Develop".into())
+}
+
 fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
     // Look again now and then: the server may be set up after Develop started.
-    let (library, key, server) = loop {
+    let joined = loop {
         if controls.stop.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(library) = server_library(&folders) {
-            if let Some(key) = helper::library_key(&library) {
-                if let Some(server) = helper::discover(&key.id, Duration::from_secs(5)) {
-                    break (library, key, server);
-                }
-            }
+        if let Ok(j) = helper::find_and_join(&folders, &computer_name()) {
+            break j;
         }
         for _ in 0..300 {
             if controls.stop.load(Ordering::Relaxed) {
@@ -111,6 +101,11 @@ fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
             std::thread::sleep(Duration::from_secs(1));
         }
     };
+    let (library, key, server) = (joined.library.clone(), joined.key.clone(), joined.server.clone());
+    {
+        let (joined, controls, status) = (joined.clone(), controls.clone(), status.clone());
+        let _ = std::thread::Builder::new().name("phone edits".into()).spawn(move || fetch_phone_edits(&joined, &controls, &status));
+    }
     status.lock().unwrap().server = true;
     crate::timing(&format!("phone helper: found the server at {server}"), std::time::Instant::now());
 
@@ -125,8 +120,8 @@ fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
     let settings = helper::Settings {
         library,
         server,
-        key: key.key,
-        name: std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "Develop".into()),
+        key,
+        name: computer_name(),
         speed: helper::rate(),
         temp: std::env::temp_dir().join("develop-helper"),
         maker,
@@ -149,4 +144,37 @@ fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
             }
         }
     });
+}
+
+/// Fetch the edits made on the phone, every minute, into the settings folder's `phone-edits`
+/// (one folder per server, under each photo's path in the library). Using them in the library
+/// waits for the phone's edit format to be settled.
+fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, status: &Arc<Mutex<Status>>) {
+    let Some(dir) = crate::settings::settings_dir().map(|d| d.join("phone-edits").join(&joined.library_id)) else { return };
+    let since_file = dir.join("since.txt");
+    let mut since: u64 = std::fs::read_to_string(&since_file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    while !controls.stop.load(Ordering::Relaxed) {
+        if let Ok((now, edits)) = helper::phone_edits_since(joined, since) {
+            let mut kept = 0;
+            for (rel, bytes) in edits {
+                if rel.split(['/', '\\']).any(|p| p == ".." || p.is_empty() || p.contains(':')) {
+                    continue;
+                }
+                let path = dir.join(format!("{rel}.dvlp"));
+                if path.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(&path, bytes).is_ok() {
+                    kept += 1;
+                }
+            }
+            status.lock().unwrap().phone_edits += kept;
+            since = now;
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&since_file, since.to_string());
+        }
+        for _ in 0..60 {
+            if controls.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 }

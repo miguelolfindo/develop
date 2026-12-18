@@ -1219,6 +1219,7 @@ dependencies = [
  "rayon",
  "roxmltree",
  "serde_json",
+ "sha1",
  "tiff",
  "ureq",
  "wgpu",

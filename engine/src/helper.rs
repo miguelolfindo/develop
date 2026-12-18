@@ -18,53 +18,163 @@ use crate::workcopy;
 /// Where servers answer "is there a Develop server here?" on the home network.
 pub const DISCOVERY_PORT: u16 = 8741;
 pub const DISCOVERY_ASK: &[u8] = b"DEVELOP-SERVER?";
-/// The file in the library folder that says which server it belongs to, and its helper key.
-pub const LIBRARY_FILE: &str = ".develop/server.json";
 /// How long the server keeps a job for a helper that has gone quiet.
 pub const LEASE: Duration = Duration::from_secs(120);
 /// How often a helper tells the server it is still on the job.
 pub const RENEW: Duration = Duration::from_secs(30);
+/// Bytes of a photo read to show the server this computer can read the library.
+pub const PROOF_BYTES: u64 = 65536;
 
-/// The server identity and helper key kept in the library folder.
-#[derive(Clone, Debug)]
-pub struct LibraryKey {
-    pub id: String,
-    pub key: String,
+/// The answer to the server's check: a fingerprint of `len` bytes at `offset` of one of the
+/// library's photos, mixed with the server's one-time `nonce`.
+pub fn proof(nonce: &str, bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    let mut h = Sha1::new();
+    h.update(nonce.as_bytes());
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Read the key from the library folder; None when no server looks after this library.
-pub fn library_key(library: &Path) -> Option<LibraryKey> {
-    library_key_file(&library.join(LIBRARY_FILE))
+/// The last few folder names of each library folder (for example "2025/June"): the server
+/// looks for these in its library, to pick a photo for its check.
+pub fn folder_tails(folders: &[PathBuf]) -> Vec<String> {
+    folders
+        .iter()
+        .map(|f| {
+            let names: Vec<String> = f.components().filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                _ => None,
+            }).collect();
+            names[names.len().saturating_sub(4)..].join("/")
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
-/// Read a key file.
-pub fn library_key_file(file: &Path) -> Option<LibraryKey> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(LibraryKey { id: v["id"].as_str()?.to_string(), key: v["helper_key"].as_str()?.to_string() })
-}
-
-/// Ask the home network for the server that looks after `library_id`. Returns its address.
-pub fn discover(library_id: &str, wait: Duration) -> Option<String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.set_broadcast(true).ok()?;
-    socket.set_read_timeout(Some(Duration::from_millis(300))).ok()?;
+/// Ask the home network for Develop servers. Returns their addresses.
+pub fn discover(wait: Duration) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return found };
+    let _ = socket.set_broadcast(true);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(300)));
     let started = Instant::now();
     let mut buf = [0u8; 1024];
-    while started.elapsed() < wait {
+    while started.elapsed() < wait && found.is_empty() {
         let _ = socket.send_to(DISCOVERY_ASK, ("255.255.255.255", DISCOVERY_PORT));
         let _ = socket.send_to(DISCOVERY_ASK, ("127.0.0.1", DISCOVERY_PORT));
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
             let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
             let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else { continue };
-            if v["library_id"].as_str() == Some(library_id) {
-                let port = v["port"].as_u64().unwrap_or(8740);
-                return Some(format!("http://{}:{}", from.ip(), port));
+            if v["app"].as_str() == Some("develop-server") {
+                let url = format!("http://{}:{}", from.ip(), v["port"].as_u64().unwrap_or(8740));
+                if !found.contains(&url) {
+                    found.push(url);
+                }
             }
         }
     }
-    None
+    found
+}
+
+/// A server this computer may help: its address, the key it gave, and where its library is
+/// on this computer.
+#[derive(Clone, Debug)]
+pub struct Joined {
+    pub server: String,
+    pub key: String,
+    pub library: PathBuf,
+    pub library_id: String,
+}
+
+/// Offer to help `server`. It checks that this computer can read its library (by asking for a
+/// fingerprint of part of one photo in one of `folders`) and gives a key.
+pub fn join(server: &str, folders: &[PathBuf], name: &str) -> Result<Joined, String> {
+    let agent = agent();
+    let ask = serde_json::json!({ "helper": name, "version": workcopy::version(), "folders": folder_tails(folders) });
+    let mut r = agent.post(format!("{server}/v1/helpers/join")).send(serde_json::to_vec(&ask).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let body = r.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(v["error"].as_str().unwrap_or("refused").to_string());
+    }
+    let rel = v["path"].as_str().ok_or("no photo named")?;
+    let (size, offset, len) = (v["size"].as_u64().unwrap_or(0), v["offset"].as_u64().unwrap_or(0), v["len"].as_u64().unwrap_or(PROOF_BYTES));
+    // The library's top folder on this computer: the folder above one of ours that holds the photo.
+    let mut library = None;
+    'find: for f in folders {
+        let mut dir: Option<&Path> = Some(f);
+        for _ in 0..6 {
+            let Some(d) = dir else { break };
+            let candidate = d.join(rel);
+            if std::fs::metadata(&candidate).is_ok_and(|m| m.len() == size) {
+                library = Some((d.to_path_buf(), candidate));
+                break 'find;
+            }
+            dir = d.parent();
+        }
+    }
+    let (library, file) = library.ok_or("this computer's library folders are not in the server's library")?;
+    let mut bytes = vec![0u8; len as usize];
+    {
+        use std::io::{Read, Seek};
+        let mut f = std::fs::File::open(&file).map_err(|e| e.to_string())?;
+        f.seek(std::io::SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    }
+    let answer = serde_json::json!({ "id": v["id"], "answer": proof(v["nonce"].as_str().unwrap_or(""), &bytes) });
+    let mut r = agent.post(format!("{server}/v1/helpers/prove")).send(serde_json::to_vec(&answer).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let body = r.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(v["error"].as_str().unwrap_or("refused").to_string());
+    }
+    Ok(Joined { server: server.to_string(), key: v["helper_key"].as_str().ok_or("no key")?.to_string(), library, library_id: v["library_id"].as_str().unwrap_or("").to_string() })
+}
+
+/// Find a Develop server on the home network that looks after the library these folders are
+/// in, and join it.
+pub fn find_and_join(folders: &[PathBuf], name: &str) -> Result<Joined, String> {
+    let servers = discover(Duration::from_secs(5));
+    if servers.is_empty() {
+        return Err("no Develop server on the network".into());
+    }
+    let mut last = String::new();
+    for server in servers {
+        match join(&server, folders, name) {
+            Ok(j) => return Ok(j),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// The edits made on the phone since `since` (seconds since 1970), each with its photo's path
+/// in the library and the server's time now (the next `since`).
+pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<(String, Vec<u8>)>), String> {
+    let agent = agent();
+    let mut r = agent.get(format!("{}/v1/edits/changed?since={since}", j.server)).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(format!("server said {}", r.status()));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let now = v["now"].as_u64().unwrap_or(since);
+    let mut out = Vec::new();
+    for e in v["edits"].as_array().into_iter().flatten() {
+        let Some(rel) = e["photo"].as_str() else { continue };
+        let url = format!("{}/v1/edits?path={}", j.server, percent_encode(rel));
+        let Ok(mut r) = agent.get(url).header("X-Develop-Key", &j.key).call() else { continue };
+        if r.status().as_u16() == 200 {
+            if let Ok(bytes) = r.body_mut().read_to_vec() {
+                out.push((rel.to_string(), bytes));
+            }
+        }
+    }
+    Ok((now, out))
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// How fast this computer makes a working copy, in seconds: a short test of the heaviest step
