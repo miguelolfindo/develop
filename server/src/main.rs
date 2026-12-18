@@ -3,11 +3,21 @@
 //! decode the raws and send the pictures back. The server makes copies itself only while its
 //! host has nothing else to do.
 //!
-//! `develop-server --library DIR --cache DIR [--port 8740] [--idle-below 25] [--no-self]`
+//! `develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb 20] [--threads N]
+//!                [--idle-below 25] [--no-self]`
+//!
+//! The library is only read, except its `.develop` folder: the key computers use to help, and
+//! the edits made on the phone. Everything else the server keeps (working copies, paired
+//! phones, Tailscale's sign-in) goes in the data folder.
+
+mod page;
+mod phones;
+mod tailscale;
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,29 +63,66 @@ struct Queue {
 
 struct Server {
     library: PathBuf,
+    data: PathBuf,
     cache: PathBuf,
     id: String,
     key: String,
+    /// The key is in the library's `.develop` folder, where helpers look for it.
+    helpers_can_find: bool,
     queue: Mutex<Queue>,
+    /// Paused from the setup page (kept between restarts).
+    paused: AtomicBool,
+    cache_limit: u64,
+    cache_bytes: AtomicU64,
+    /// Where the phone's edits are kept: the library's `.develop/phone-edits` folder.
+    edits: PathBuf,
+    phones: phones::Phones,
+    tailscale: tailscale::Tailscale,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let Some(library) = value("--library").map(PathBuf::from) else {
-        eprintln!("usage: develop-server --library DIR --cache DIR [--port 8740] [--idle-below 25] [--no-self]");
+    let (Some(library), Some(data)) = (value("--library").map(PathBuf::from), value("--data").map(PathBuf::from)) else {
+        eprintln!("usage: develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb 20] [--threads N] [--idle-below 25] [--no-self]");
         std::process::exit(2);
     };
-    let cache = value("--cache").map(PathBuf::from).unwrap_or_else(|| library.join(".develop-cache"));
+    // How many processor threads the server's own copies may use (decoding, compressing).
+    if let Some(n) = value("--threads").and_then(|t| t.parse::<usize>().ok()).filter(|&n| n > 0) {
+        std::env::set_var("RAYON_NUM_THREADS", n.to_string());
+    }
     let port: u16 = value("--port").and_then(|p| p.parse().ok()).unwrap_or(8740);
     let idle_below: f32 = value("--idle-below").and_then(|p| p.parse().ok()).unwrap_or(25.0);
-    std::fs::create_dir_all(&cache).unwrap_or_else(|e| die(&format!("cache folder: {e}")));
-    let key = library_key(&library);
-    let server = Arc::new(Server { library, cache, id: key.id, key: key.key, queue: Mutex::new(Queue { next_id: 1, ..Default::default() }) });
+    let cache_limit = (value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok()).unwrap_or(20.0) * 1e9) as u64;
+    let cache = data.join("cache");
+    std::fs::create_dir_all(&cache).unwrap_or_else(|e| die(&format!("data folder {}: {e}", data.display())));
+    if !library.is_dir() {
+        die(&format!("library folder {} not found", library.display()));
+    }
+    let (key, helpers_can_find) = library_key(&library, &data);
+    let paused = data.join("paused").exists();
+    let server = Arc::new(Server {
+        edits: library.join(".develop").join("phone-edits"),
+        library,
+        cache_bytes: AtomicU64::new(folder_size(&cache)),
+        cache,
+        id: key.id,
+        key: key.key,
+        helpers_can_find,
+        queue: Mutex::new(Queue { next_id: 1, ..Default::default() }),
+        paused: AtomicBool::new(paused),
+        cache_limit,
+        phones: phones::Phones::load(&data),
+        tailscale: tailscale::Tailscale::start(&data),
+        data,
+    });
 
     let http = Arc::new(tiny_http::Server::http(("0.0.0.0", port)).unwrap_or_else(|e| die(&format!("port {port}: {e}"))));
     println!("develop-server {} (working copies {}) on port {port}, library {}", env!("CARGO_PKG_VERSION"), workcopy::version(), server.library.display());
+    if !server.helpers_can_find {
+        println!("note: the library's .develop folder is not writable, so computers can't find the server's key and can't help");
+    }
     {
         let id = server.id.clone();
         std::thread::spawn(move || answer_discovery(&id, port));
@@ -99,23 +146,39 @@ fn main() {
     }
 }
 
+fn folder_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries.flatten().map(|e| match e.metadata() {
+        Ok(m) if m.is_dir() => folder_size(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
 fn die(msg: &str) -> ! {
     eprintln!("develop-server: {msg}");
     std::process::exit(1);
 }
 
-/// The library's server identity and helper key, made on first start. Computers that share the
-/// library can read it, which is what lets them help.
-fn library_key(library: &Path) -> helper::LibraryKey {
-    if let Some(k) = helper::library_key(library) {
-        return k;
+/// The library's server identity and helper key, made on first start and kept in the data
+/// folder. A copy goes in the library's `.develop` folder, where computers that share the
+/// library find it: being able to read it is what lets them help. False when it can't be
+/// written there.
+fn library_key(library: &Path, data: &Path) -> (helper::LibraryKey, bool) {
+    let own = data.join("server.json");
+    let k = helper::library_key_file(&own).unwrap_or_else(|| {
+        use rand::Rng;
+        let hex = |n: usize| (0..n).map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>())).collect::<String>();
+        helper::LibraryKey { id: hex(8), key: hex(24) }
+    });
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "id": k.id, "helper_key": k.key, "note": "Kept by Develop server. Computers that share this library use it to help make working copies for the phone." })).unwrap_or_default();
+    if helper::library_key_file(&own).is_none() {
+        std::fs::write(&own, &text).unwrap_or_else(|e| die(&format!("could not write {}: {e}", own.display())));
     }
-    use rand::Rng;
-    let hex = |n: usize| (0..n).map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>())).collect::<String>();
-    let k = helper::LibraryKey { id: hex(8), key: hex(24) };
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "id": k.id, "helper_key": k.key, "note": "Kept by Develop server. Computers that share this library use it to help make working copies." })).unwrap_or_default();
-    std::fs::write(library.join(helper::LIBRARY_FILE), text).unwrap_or_else(|e| die(&format!("could not write the library key: {e}")));
-    k
+    let shared = library.join(helper::LIBRARY_FILE);
+    let in_place = helper::library_key(library).is_some_and(|l| l.id == k.id && l.key == k.key);
+    let ok = in_place || (std::fs::create_dir_all(shared.parent().unwrap()).is_ok() && std::fs::write(&shared, &text).is_ok());
+    (k, ok)
 }
 
 fn answer_discovery(library_id: &str, port: u16) {
@@ -174,25 +237,73 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Who sent a request.
+#[derive(PartialEq)]
+enum Who {
+    /// A computer that shares the library (it has the library key).
+    Helper,
+    /// A paired phone, by name.
+    Phone(String),
+    Nobody,
+}
+
+/// The setup page answers only on the home network (and through Tailscale, which reaches the
+/// server as if from the same machine).
+fn from_home(r: &Request) -> bool {
+    match r.remote_addr().map(|a| a.ip()) {
+        Some(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])),
+        Some(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+        None => false,
+    }
+}
+
 fn handle(s: &Server, mut r: Request) {
     let url = r.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let method = r.method().clone();
-    if path == "/v1/hello" {
-        let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id })));
-        return;
-    }
-    if header(&r, "X-Develop-Key").as_deref() != Some(s.key.as_str()) {
-        let _ = r.respond(json(401, serde_json::json!({ "error": "wrong or missing key" })));
-        return;
-    }
     let mut body = Vec::new();
-    if method == Method::Post && r.as_reader().take(512 << 20).read_to_end(&mut body).is_err() {
+    if matches!(method, Method::Post | Method::Put) && r.as_reader().take(512 << 20).read_to_end(&mut body).is_err() {
         let _ = r.respond(json(400, serde_json::json!({ "error": "could not read the request" })));
         return;
     }
-    let helper_name = header(&r, "X-Develop-Helper").unwrap_or_default();
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+
+    // Open to anyone who can reach the server: hello, and pairing (which needs the code).
+    match (&method, parts.as_slice()) {
+        (Method::Get, ["v1", "hello"]) => {
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id })));
+            return;
+        }
+        (Method::Post, ["v1", "pair"]) => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let response = match s.phones.pair(v["code"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or("")) {
+                Ok(key) => json(200, serde_json::json!({ "device_key": key, "library_id": s.id })),
+                Err(e) => json(403, serde_json::json!({ "error": e })),
+            };
+            let _ = r.respond(response);
+            return;
+        }
+        _ => {}
+    }
+    if parts.first() == Some(&"admin") || path == "/" {
+        let response = if from_home(&r) { admin(s, &method, &parts, &body) } else { json(403, serde_json::json!({ "error": "the setup page is only open on the home network" })) };
+        let _ = r.respond(response);
+        return;
+    }
+
+    let who = if header(&r, "X-Develop-Key").as_deref() == Some(s.key.as_str()) {
+        Who::Helper
+    } else if let Some(name) = header(&r, "X-Develop-Device").and_then(|k| s.phones.check(&k)) {
+        Who::Phone(name)
+    } else {
+        Who::Nobody
+    };
+    if who == Who::Nobody {
+        let _ = r.respond(json(401, serde_json::json!({ "error": "wrong or missing key" })));
+        return;
+    }
+    let helper_name = header(&r, "X-Develop-Helper").unwrap_or_default();
+    let helper_only = |resp: Response<std::io::Cursor<Vec<u8>>>| if who == Who::Helper { resp } else { json(403, serde_json::json!({ "error": "for computers that share the library" })) };
     let response = match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "status"]) => status(s),
         (Method::Get, ["v1", "list"]) => list(s, &query(&url, "dir").unwrap_or_default()),
@@ -203,33 +314,109 @@ fn handle(s: &Server, mut r: Request) {
                     let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
                     return;
                 }
-                Ok(None) => json(202, serde_json::json!({ "state": "queued" })),
+                Ok(None) => json(202, serde_json::json!({ "state": if s.paused.load(Ordering::Relaxed) { "paused" } else { "queued" } })),
                 Err((code, e)) => json(code, serde_json::json!({ "error": e })),
             }
         }
         (Method::Post, ["v1", "want"]) => want(s, &body),
-        (Method::Post, ["v1", "jobs", "claim"]) => claim_request(s, &body),
-        (Method::Get, ["v1", "jobs", id, "source"]) => {
-            match source(s, id.parse().unwrap_or(0), &helper_name) {
-                Ok(file) => {
-                    let _ = r.respond(Response::from_file(file));
-                    return;
-                }
-                Err((code, e)) => json(code, serde_json::json!({ "error": e })),
+        (Method::Get, ["v1", "edits"]) => {
+            let rel = query(&url, "path").unwrap_or_default();
+            match resolve(s, &rel) {
+                Err((c, e)) => json(c, serde_json::json!({ "error": e })),
+                Ok(_) => match phones::load_edit(&s.edits, &rel) {
+                    Some(bytes) => Response::from_data(bytes).with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+                    None => json(404, serde_json::json!({ "error": "no edit from the phone" })),
+                },
             }
         }
-        (Method::Post, ["v1", "jobs", id, "renew"]) => renew(s, id.parse().unwrap_or(0), &helper_name),
-        (Method::Post, ["v1", "jobs", id, "done"]) => done(s, id.parse().unwrap_or(0), &helper_name, &body),
-        (Method::Post, ["v1", "jobs", id, "fail"]) => fail(s, id.parse().unwrap_or(0), &helper_name, &String::from_utf8_lossy(&body)),
+        (Method::Put, ["v1", "edits"]) => {
+            let rel = query(&url, "path").unwrap_or_default();
+            let by = match &who {
+                Who::Phone(n) => n.clone(),
+                _ => helper_name.clone(),
+            };
+            match resolve(s, &rel).and_then(|p| if p.is_file() { Ok(()) } else { Err((404, "no such photo".into())) }) {
+                Err((c, e)) => json(c, serde_json::json!({ "error": e })),
+                Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by) {
+                    Ok(saved) => json(200, serde_json::json!({ "saved": saved })),
+                    Err(e) => json(400, serde_json::json!({ "error": e })),
+                },
+            }
+        }
+        (Method::Get, ["v1", "edits", "changed"]) => {
+            let since = query(&url, "since").and_then(|v| v.parse().ok()).unwrap_or(0);
+            json(200, serde_json::json!({ "now": phones::now(), "edits": phones::changed_since(&s.edits, since) }))
+        }
+        (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
+        (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {
+            Ok(file) => {
+                let _ = r.respond(Response::from_file(file));
+                return;
+            }
+            Err((code, e)) => json(code, serde_json::json!({ "error": e })),
+        },
+        (Method::Post, ["v1", "jobs", id, "renew"]) => helper_only(renew(s, id.parse().unwrap_or(0), &helper_name)),
+        (Method::Post, ["v1", "jobs", id, "done"]) => helper_only(done(s, id.parse().unwrap_or(0), &helper_name, &body)),
+        (Method::Post, ["v1", "jobs", id, "fail"]) => helper_only(fail(s, id.parse().unwrap_or(0), &helper_name, &String::from_utf8_lossy(&body))),
         _ => json(404, serde_json::json!({ "error": "no such page" })),
     };
     let _ = r.respond(response);
 }
 
+/// The setup page and what its buttons do.
+fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let ok = || json(200, serde_json::json!({ "ok": true }));
+    match (method, parts) {
+        (Method::Get, [""]) => Response::from_data(page::HTML.as_bytes().to_vec()).with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap()),
+        (Method::Get, ["admin", "status"]) => {
+            s.tailscale.refresh();
+            let mut v: serde_json::Value = status_value(s);
+            let code = s.phones.current_code();
+            let t = s.tailscale.state.lock().unwrap();
+            v["version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
+            v["paused"] = serde_json::json!(s.paused.load(Ordering::Relaxed));
+            v["cache_bytes"] = serde_json::json!(s.cache_bytes.load(Ordering::Relaxed));
+            v["cache_limit"] = serde_json::json!(s.cache_limit);
+            v["helpers_can_find"] = serde_json::json!(s.helpers_can_find);
+            v["code"] = serde_json::json!(code.as_ref().map(|c| c.0.clone()));
+            v["code_seconds"] = serde_json::json!(code.map(|c| c.1));
+            v["phones"] = serde_json::json!(s.phones.list().iter().map(|p| serde_json::json!({ "name": p.name, "seen_seconds_ago": phones::now().saturating_sub(p.last_seen) })).collect::<Vec<_>>());
+            v["remote"] = serde_json::json!({ "available": t.available, "running": t.running, "login_url": t.login_url, "name": t.name, "address": t.address, "problem": t.problem });
+            json(200, v)
+        }
+        (Method::Post, ["admin", "pause"]) => {
+            s.paused.store(true, Ordering::Relaxed);
+            let _ = std::fs::write(s.data.join("paused"), "");
+            ok()
+        }
+        (Method::Post, ["admin", "resume"]) => {
+            s.paused.store(false, Ordering::Relaxed);
+            let _ = std::fs::remove_file(s.data.join("paused"));
+            ok()
+        }
+        (Method::Post, ["admin", "pair-code"]) => json(200, serde_json::json!({ "code": s.phones.new_code() })),
+        (Method::Post, ["admin", "phones", "remove"]) => {
+            if let Ok(i) = String::from_utf8_lossy(body).trim().parse() {
+                s.phones.remove(i);
+            }
+            ok()
+        }
+        (Method::Post, ["admin", "remote", "connect"]) => {
+            s.tailscale.connect();
+            ok()
+        }
+        (Method::Post, ["admin", "remote", "off"]) => {
+            s.tailscale.disconnect();
+            ok()
+        }
+        _ => json(404, serde_json::json!({ "error": "no such page" })),
+    }
+}
+
 /// A path inside the library, refusing anything that would step outside it.
 fn resolve(s: &Server, rel: &str) -> Result<PathBuf, (u16, String)> {
     let rel = rel.trim_start_matches(['/', '\\']);
-    if rel.split(['/', '\\']).any(|p| p == ".." || p.contains(':')) {
+    if rel.split(['/', '\\']).any(|p| p == ".." || p.contains(':') || p.starts_with('.')) {
         return Err((400, "bad path".into()));
     }
     Ok(s.library.join(rel))
@@ -289,7 +476,10 @@ fn copy(s: &Server, rel: &str) -> Result<Option<std::fs::File>, (u16, String)> {
         return Err((400, "not a raw".into()));
     }
     let key = cache_key(rel, &meta);
-    if let Ok(f) = std::fs::File::open(cache_path(s, &key)) {
+    let cached = cache_path(s, &key);
+    if let Ok(f) = std::fs::File::open(&cached) {
+        // Recently used: kept longest when the copies are trimmed.
+        let _ = std::fs::File::options().write(true).open(&cached).and_then(|w| w.set_modified(std::time::SystemTime::now()));
         return Ok(Some(f));
     }
     let mut q = s.queue.lock().unwrap();
@@ -344,6 +534,9 @@ fn want(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
 /// Give the next job to `who`: the phone's first, then the oldest. Jobs whose holder has been
 /// quiet for two minutes go back on the queue.
 fn claim(s: &Server, who: &str) -> Option<(u64, String, u64)> {
+    if s.paused.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut q = s.queue.lock().unwrap();
     let mut dropped = Vec::new();
     for j in q.jobs.iter_mut() {
@@ -450,7 +643,49 @@ fn store(s: &Server, key: &str, prepared: &workcopy::Prepared) -> Result<u64, St
     let temp = path.with_extension("part");
     std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
+    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit {
+        trim_cache(s);
+    }
     Ok(bytes.len() as u64)
+}
+
+/// Keep the working copies under the size limit: the least recently used go first, down to
+/// 90% of the limit. They are made again if a phone asks for them.
+fn trim_cache(s: &Server) {
+    static TRIMMING: AtomicBool = AtomicBool::new(false);
+    if TRIMMING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut files = Vec::new();
+    if let Ok(dirs) = std::fs::read_dir(&s.cache) {
+        for d in dirs.flatten() {
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                if let Ok(m) = f.metadata() {
+                    if m.is_file() {
+                        files.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), f.path()));
+                    }
+                }
+            }
+        }
+    }
+    files.sort();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    let target = s.cache_limit / 10 * 9;
+    let mut removed = 0;
+    for (_, len, path) in files {
+        if total <= target {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            removed += 1;
+        }
+    }
+    s.cache_bytes.store(total, Ordering::Relaxed);
+    if removed > 0 {
+        println!("kept copies under {:.1} GB: removed {removed} least recently used", s.cache_limit as f64 / 1e9);
+    }
+    TRIMMING.store(false, Ordering::Relaxed);
 }
 
 fn fail(s: &Server, id: u64, who: &str, why: &str) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -467,6 +702,10 @@ fn fail(s: &Server, id: u64, who: &str, why: &str) -> Response<std::io::Cursor<V
 }
 
 fn status(s: &Server) -> Response<std::io::Cursor<Vec<u8>>> {
+    json(200, status_value(s))
+}
+
+fn status_value(s: &Server) -> serde_json::Value {
     let q = s.queue.lock().unwrap();
     let helpers: Vec<_> = q
         .helpers
@@ -474,14 +713,14 @@ fn status(s: &Server) -> Response<std::io::Cursor<Vec<u8>>> {
         .map(|(name, h)| serde_json::json!({ "name": name, "speed_test_seconds": h.speed, "made": h.made, "average_wait_seconds": if h.made > 0 { h.seconds / h.made as f32 } else { 0.0 }, "last_seen_seconds_ago": h.last_seen.map(|t| t.elapsed().as_secs()) }))
         .collect();
     let working: Vec<_> = q.jobs.iter().filter_map(|j| j.held.as_ref().map(|(h, _)| serde_json::json!({ "path": j.rel, "by": h }))).collect();
-    json(200, serde_json::json!({
+    serde_json::json!({
         "waiting": q.jobs.iter().filter(|j| j.held.is_none()).count(),
         "waiting_for_phone": q.jobs.iter().filter(|j| j.held.is_none() && j.urgent).count(),
         "working": working,
         "made": q.made,
         "failed": q.failed.len(),
         "helpers": helpers,
-    }))
+    })
 }
 
 // ---- the server's own work ---------------------------------------------------------------

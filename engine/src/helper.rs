@@ -19,7 +19,7 @@ use crate::workcopy;
 pub const DISCOVERY_PORT: u16 = 8741;
 pub const DISCOVERY_ASK: &[u8] = b"DEVELOP-SERVER?";
 /// The file in the library folder that says which server it belongs to, and its helper key.
-pub const LIBRARY_FILE: &str = ".develop-server.json";
+pub const LIBRARY_FILE: &str = ".develop/server.json";
 /// How long the server keeps a job for a helper that has gone quiet.
 pub const LEASE: Duration = Duration::from_secs(120);
 /// How often a helper tells the server it is still on the job.
@@ -34,7 +34,12 @@ pub struct LibraryKey {
 
 /// Read the key from the library folder; None when no server looks after this library.
 pub fn library_key(library: &Path) -> Option<LibraryKey> {
-    let text = std::fs::read_to_string(library.join(LIBRARY_FILE)).ok()?;
+    library_key_file(&library.join(LIBRARY_FILE))
+}
+
+/// Read a key file.
+pub fn library_key_file(file: &Path) -> Option<LibraryKey> {
+    let text = std::fs::read_to_string(file).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some(LibraryKey { id: v["id"].as_str()?.to_string(), key: v["helper_key"].as_str()?.to_string() })
 }
