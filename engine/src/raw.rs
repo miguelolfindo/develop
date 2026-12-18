@@ -781,8 +781,14 @@ pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, St
         return Err("Image does not fit in a GPU texture.".into());
     }
 
+    Ok(finish(path, mips, full_w, full_h, meta, input_mode, denoised, denoise_note))
+}
+
+/// The picture's details that come with every decoded image.
+#[allow(clippy::too_many_arguments)]
+fn finish(path: &Path, mips: Vec<MipLevel>, full_w: usize, full_h: usize, meta: Meta, input_mode: u8, denoised: bool, denoise_note: Option<String>) -> DecodedImage {
     let info = crate::files::tiff_info(path);
-    Ok(DecodedImage {
+    DecodedImage {
         mips,
         full_width: full_w as u32,
         full_height: full_h as u32,
@@ -810,8 +816,41 @@ pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, St
         exposure_compensation: exposure_compensation_of(info.as_ref()),
         exif: meta.exif,
         baseline_exposure: if crate::files::extension_of(path) == "dng" { info.and_then(|i| i.baseline_exposure) } else { None },
-    })
+    }
 }
+
+/// A small picture of a raw for a working copy: `long` pixels on the long side, interleaved
+/// linear RGB in camera colour. A Bayer raw goes straight from the sensor data to the small
+/// size (on `gpu` when given, else the processor), without the full-size picture the editor
+/// needs. None for other files: those take `load`.
+pub struct Small {
+    pub rgb: Vec<f32>,
+    pub width: usize,
+    pub height: usize,
+    /// The picture's details (`mips` is empty).
+    pub image: DecodedImage,
+    /// Where it was made: "GPU" or "processor".
+    pub made_on: &'static str,
+}
+
+pub fn load_small(path: &Path, long: usize, gpu: Option<&crate::shrink::OnGpu>) -> Result<Option<Small>, String> {
+    if !crate::files::is_raw(path) {
+        return Ok(None);
+    }
+    let (bayer, meta) = match decode(path)? {
+        (Pixels::Bayer(b), meta) if b.xtrans.is_none() => (b, meta),
+        _ => return Ok(None),
+    };
+    let sensor = crate::shrink::Sensor { data: &bayer.data, width: bayer.width, height: bayer.height, cfa: bayer.cfa, crop: bayer.crop };
+    let on_gpu = gpu.and_then(|g| g.run(&sensor, long).ok());
+    let made_on = if on_gpu.is_some() { "GPU" } else { "processor" };
+    let (rgb, width, height) = on_gpu.unwrap_or_else(|| crate::shrink::on_processor(&sensor, long));
+    let (_, _, cw, ch) = bayer.crop;
+    drop(bayer);
+    let image = finish(path, Vec::new(), cw, ch, meta, 0, false, None);
+    Ok(Some(Small { rgb, width, height, image, made_on }))
+}
+
 /// Fujifilm's RawExposureBias at DR100 (stops); anything below this is DR200 and up.
 const FUJI_NORMAL_BIAS: f32 = -0.72;
 

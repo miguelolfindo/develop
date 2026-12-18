@@ -13,6 +13,8 @@ pub mod denoise;
 pub mod dvlp;
 pub mod edit;
 pub mod files;
+#[cfg(feature = "helper")]
+pub mod helper;
 pub mod heic;
 pub mod lens;
 pub mod looks;
@@ -22,8 +24,10 @@ pub mod pipeline;
 pub mod profile;
 pub mod raw;
 pub mod render;
+pub mod shrink;
 pub mod spots;
 pub mod tone;
 pub mod transform;
+pub mod workcopy;
 
 pub use wgpu;

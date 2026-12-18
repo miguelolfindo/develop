@@ -16,11 +16,20 @@ tiff = "0.11"
 roxmltree = "0.20"
 wgpu = "0.19"
 ort = { version = "=2.0.0-rc.15", optional = true }
+# Working copies for the phone: JPEG XL (reference encoder, BSD-3, built from bundled source).
+jpegxl-rs = { version = "0.11", features = ["vendored"], optional = true }
+serde_json = "1"
+# Desktop helper: talking to the file server.
+ureq = { version = "3", optional = true }
 
 [features]
 # AI noise reduction (onnxruntime). The desktop app has it; the file-server tool leaves it out.
 default = ["ai"]
 ai = ["dep:ort"]
+# Compressing working copies (the server). Helpers send theirs back uncompressed.
+encode = ["dep:jpegxl-rs"]
+# Helping a file server make working copies (desktop app; the server uses it for tests).
+helper = ["dep:ureq"]
 
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["directml"], optional = true }
@@ -28,3 +37,13 @@ windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Im
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["coreml"], optional = true }
+
+[[bin]]
+name = "develop-engine"
+path = "src/bin/develop-engine.rs"
+
+# A desktop helper on its own, without the app (for tests).
+[[bin]]
+name = "develop-helper"
+path = "src/bin/develop-helper.rs"
+required-features = ["helper"]

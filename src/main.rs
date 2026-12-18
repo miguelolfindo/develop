@@ -47,6 +47,7 @@ mod spots {
 }
 mod screen_map;
 mod paint;
+mod phone_helper;
 mod theme;
 use develop_engine::tone;
 use develop_engine::transform;
@@ -1411,6 +1412,8 @@ struct App {
     export: export::Settings,
     export_open: bool,
     export_job: Option<Receiver<Result<String, String>>>,
+    /// Helping the file server make working copies for the phone, while the user isn't busy.
+    phone_helper: Option<phone_helper::PhoneHelper>,
     export_status: Option<Result<String, String>>,
     /// `--export <file>`: export as soon as the picture is ready, then quit.
     pending_export: Option<PathBuf>,
@@ -1685,6 +1688,7 @@ impl App {
             export: export::Settings::default(),
             export_open: false,
             export_job: None,
+            phone_helper: None,
             export_status: None,
             pending_export: {
                 let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -5910,6 +5914,29 @@ impl App {
                 ui.add_space(8.0);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             }
+            if let Some((made, problem)) = self.phone_helper.as_ref().and_then(|h| h.status.lock().ok().filter(|st| st.server).map(|st| (st.made, st.problem.clone()))) {
+                let paused = phone_helper::user_paused();
+                ui.horizontal(|ui| {
+                    let title = if paused { "Phone copies: paused" } else { "Helping make phone copies" };
+                    ui.label(egui::RichText::new(title).font(theme::font(12.0)).color(theme::TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let word = if paused { "Resume" } else { "Pause" };
+                        if ui::button(ui, word, egui::vec2(64.0, 20.0), ui::Look::bordered(), theme::font(11.5), None)
+                            .on_hover_text("Your file server runs Develop server, which makes copies of your raws for Develop on your phone. While you are not busy in Develop, this computer helps it, which is much faster. Paused, it stays paused (also after closing Develop) until you resume it.")
+                            .clicked()
+                        {
+                            phone_helper::set_user_paused(!paused);
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                let note = match problem {
+                    Some(p) if !paused => format!("{made} made this session  •  {p}"),
+                    _ => format!("{made} made this session"),
+                };
+                ui.label(ui::dim(&note, 11.0));
+                ui.add_space(8.0);
+            }
             ui::section(ui, "People", true, "Faces found across the library, grouped into people: click one to see and name them", |ui| {
                 if freeze::lock(&self.library.people, "the people data").map(|p| p.list_is_empty()).unwrap_or(true) {
                     ui.label(ui::dim("Faces found in the library's photos are grouped here, for you to name.", 11.5));
@@ -8542,6 +8569,7 @@ impl eframe::App for App {
         } else {
             self.frame(ctx);
             self.library_work(ctx);
+            self.phone_helper_work(ctx);
         }
         freeze::frame_end();
         if let Some(file) = std::env::var_os("DEVELOP_FRAMES") {
@@ -8554,6 +8582,22 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Start helping the file server once the library is in; tell the helper when the user is
+    /// busy (moving a slider or anything else, loading, exporting, moving photos), so it takes
+    /// no new job until they are done.
+    fn phone_helper_work(&mut self, ctx: &egui::Context) {
+        if !self.remember {
+            return;
+        }
+        if self.phone_helper.is_none() && !self.library.folders().is_empty() {
+            self.phone_helper = Some(phone_helper::PhoneHelper::start(self.library.folders().to_vec()));
+        }
+        if let Some(h) = &self.phone_helper {
+            let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
+            h.set_busy(busy);
+        }
+    }
+
     /// Share library folders, or take in ones another computer shared: with the library put away
     /// and the start-up box showing, when nothing else is under way.
     fn library_work(&mut self, ctx: &egui::Context) {

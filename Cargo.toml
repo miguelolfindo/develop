@@ -7,10 +7,10 @@ license = "GPL-3.0-or-later"
 authors = ["Miguel Olfindo"]
 
 [workspace]
-members = ["engine"]
+members = ["engine", "server"]
 
 [dependencies]
-develop-engine = { path = "engine" }
+develop-engine = { path = "engine", features = ["helper"] }
 # wgpu is used through eframe's re-export (eframe::wgpu) so the versions can never drift apart.
 eframe = { version = "0.27", features = ["wgpu"] }
 bytemuck = { version = "1.14", features = ["derive"] }

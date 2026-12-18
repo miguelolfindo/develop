@@ -1,0 +1,240 @@
+//! Working copies for the phone: a raw's decoded, unedited camera data at 2048 pixels on the
+//! long side, so the phone's engine applies the same edit the desktop would and a photo looks
+//! the same on both.
+//!
+//! File layout: `DVWC`, the header's length (u32, little-endian), the header (JSON), then the
+//! picture as JPEG XL: 16 bits per channel, camera RGB with the as-shot white balance applied,
+//! divided by `headroom` and stored on a log curve (`log2(1 + x * (2^stops - 1)) / stops`) so
+//! the shadows keep their detail through the lossy compression. Undo the curve, multiply by
+//! `headroom` and divide by `white_balance` to get the camera's linear data back.
+
+use std::path::Path;
+
+/// Bumped whenever what a working copy holds changes: a helper on another version leaves the job
+/// to the server, so a copy looks the same whichever machine made it.
+pub const FORMAT: u32 = 2;
+/// Long side in pixels.
+pub const LONG: u32 = 2048;
+/// Stops covered by the log curve.
+pub const CURVE_STOPS: f32 = 14.0;
+/// JPEG XL distance (lower = closer to the original; 1 = visually lossless at normal size).
+pub const DISTANCE: f32 = 0.5;
+const MAGIC: &[u8; 4] = b"DVWC";
+
+/// What a helper must match to make working copies for a server: the format and the engine.
+pub fn version() -> String {
+    format!("{FORMAT}/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The header and the JPEG XL picture of a working copy.
+pub fn split(bytes: &[u8]) -> Result<(serde_json::Value, &[u8]), String> {
+    if bytes.len() < 8 || &bytes[..4] != MAGIC {
+        return Err("not a working copy".into());
+    }
+    let len = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let header = bytes.get(8..8 + len).ok_or("working copy cut short")?;
+    let header: serde_json::Value = serde_json::from_slice(header).map_err(|e| format!("working copy header: {e}"))?;
+    Ok((header, &bytes[8 + len..]))
+}
+
+/// A working copy before compression: the header and the curve-encoded 16-bit picture.
+pub struct Prepared {
+    pub header: serde_json::Value,
+    pub width: u32,
+    pub height: u32,
+    /// RGB, 16 bits per channel, on the log curve.
+    pub data: Vec<u16>,
+    /// "GPU" or "processor" (for the helper's log; not sent).
+    pub made_on: &'static str,
+}
+
+/// Decode the raw at `path` into a working copy's picture: the heavy part, done by the server
+/// or a desktop helper. A Bayer raw goes straight from the sensor data to the small size, on
+/// `gpu` when given (see `Maker`), else on the processor; other raws take the editor's path.
+pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepared, String> {
+    let (rgb, w, h, image, made_on) = match crate::raw::load_small(path, LONG as usize, gpu)? {
+        Some(small) => (small.rgb, small.width as u32, small.height as u32, small.image, small.made_on),
+        None => {
+            let image = crate::raw::load(path, 16384, false)?;
+            if image.input_mode == 2 {
+                return Err("not a raw".into());
+            }
+            // The smallest level at least LONG pixels on the long side, then resized to LONG.
+            let mip = image.mips.iter().rev().find(|m| m.width.max(m.height) >= LONG).unwrap_or(&image.mips[0]);
+            let rgb: Vec<f32> = mip.rgba.chunks(4).flat_map(|p| [0, 1, 2].map(|c| half::f16::from_bits(p[c]).to_f32())).collect();
+            let buf = image::ImageBuffer::<image::Rgb<f32>, _>::from_raw(mip.width, mip.height, rgb).ok_or("bad picture size")?;
+            let s = (LONG as f32 / mip.width.max(mip.height) as f32).min(1.0);
+            let (w, h) = (((mip.width as f32 * s).round() as u32).max(1), ((mip.height as f32 * s).round() as u32).max(1));
+            let small = if (w, h) == (mip.width, mip.height) { buf } else { image::imageops::resize(&buf, w, h, image::imageops::FilterType::Lanczos3) };
+            (small.into_raw(), w, h, image, "processor")
+        }
+    };
+
+    let wb = image.as_shot_wb;
+    let headroom = wb.iter().cloned().fold(1.0f32, f32::max);
+    let top = 2f32.powf(CURVE_STOPS) - 1.0;
+    let data: Vec<u16> = rgb
+        .chunks_exact(3)
+        .flat_map(|p| {
+            [0, 1, 2].map(|c| {
+                let x = (p[c] * wb[c] / headroom).clamp(0.0, 1.0);
+                ((1.0 + x * top).log2() / CURVE_STOPS * 65535.0).round() as u16
+            })
+        })
+        .collect();
+    let source = std::fs::metadata(path).ok();
+    let header = serde_json::json!({
+        "format": FORMAT,
+        "engine": env!("CARGO_PKG_VERSION"),
+        "width": w,
+        "height": h,
+        "full_width": image.full_width,
+        "full_height": image.full_height,
+        "quarter_turns": image.quarter_turns,
+        "camera": image.camera,
+        "make": image.photo.make,
+        "model": image.photo.model,
+        "lens_model": image.photo.lens_model,
+        "xyz_to_cam": image.xyz_to_cam,
+        "white_balance": wb,
+        "headroom": headroom,
+        "curve": { "kind": "log2", "stops": CURVE_STOPS },
+        "input_mode": image.input_mode,
+        "baseline_exposure": image.baseline_exposure,
+        "exposure_compensation": image.exposure_compensation,
+        "source_bytes": source.as_ref().map(|m| m.len()),
+    });
+    Ok(Prepared { header, width: w, height: h, data, made_on })
+}
+
+/// Makes working copies on this computer, on the GPU only where that is faster: on a computer
+/// with a weak processor. The first photo is made both ways to decide; the choice is kept.
+pub struct Maker {
+    gpu: Option<crate::shrink::OnGpu>,
+    use_gpu: std::sync::OnceLock<bool>,
+    /// What the first-photo test found, for the log.
+    pub note: std::sync::Mutex<String>,
+}
+
+impl Maker {
+    /// `try_gpu`: false on a file server (its processor is all it should use).
+    pub fn new(try_gpu: bool) -> Self {
+        let gpu = if try_gpu { crate::shrink::OnGpu::new() } else { None };
+        Self { gpu, use_gpu: std::sync::OnceLock::new(), note: std::sync::Mutex::new(String::new()) }
+    }
+
+    /// Ask the maker to use the processor or the GPU from now on, skipping the test.
+    pub fn with_choice(self, use_gpu: bool) -> Self {
+        let _ = self.use_gpu.set(use_gpu && self.gpu.is_some());
+        self
+    }
+
+    /// The graphics chip's name, if there is a usable one.
+    pub fn gpu_name(&self) -> Option<&str> {
+        self.gpu.as_ref().map(|g| g.name.as_str())
+    }
+
+    /// Whether the GPU is used, once the first photo has decided it.
+    pub fn choice(&self) -> Option<bool> {
+        self.use_gpu.get().copied()
+    }
+
+    pub fn prepare(&self, path: &Path) -> Result<Prepared, String> {
+        let Some(gpu) = &self.gpu else { return prepare(path, None) };
+        if let Some(&use_gpu) = self.use_gpu.get() {
+            return prepare(path, use_gpu.then_some(gpu));
+        }
+        // The first photo: each way twice (the first run of each sets things up), keep the faster.
+        let time = |g: Option<&crate::shrink::OnGpu>| -> Result<(f32, Prepared), String> {
+            let _ = prepare(path, g)?;
+            let t = std::time::Instant::now();
+            let p = prepare(path, g)?;
+            Ok((t.elapsed().as_secs_f32(), p))
+        };
+        let (cpu, p) = time(None)?;
+        let use_gpu = match time(Some(gpu)) {
+            // The GPU must be clearly faster: otherwise the processor, which every computer has.
+            Ok((g, pg)) if pg.made_on == "GPU" && g < cpu * 0.85 => {
+                *self.note.lock().unwrap() = format!("GPU ({}) {g:.2} s vs processor {cpu:.2} s: using the GPU", gpu.name);
+                let _ = self.use_gpu.set(true);
+                return Ok(pg);
+            }
+            Ok((g, _)) => {
+                *self.note.lock().unwrap() = format!("GPU ({}) {g:.2} s vs processor {cpu:.2} s: using the processor", gpu.name);
+                false
+            }
+            Err(e) => {
+                *self.note.lock().unwrap() = format!("GPU failed ({e}): using the processor");
+                false
+            }
+        };
+        let _ = self.use_gpu.set(use_gpu);
+        Ok(p)
+    }
+}
+
+fn pack(magic: &[u8; 4], header: &serde_json::Value, body: &[u8]) -> Vec<u8> {
+    let header = serde_json::to_vec(header).unwrap_or_default();
+    let mut out = Vec::with_capacity(8 + header.len() + body.len());
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(body);
+    out
+}
+
+/// What a desktop helper sends back: the prepared picture, lossless (16-bit PNG), for the
+/// server to compress. Every copy is then compressed by the same encoder.
+pub fn to_upload(p: &Prepared) -> Result<Vec<u8>, String> {
+    let mut png = Vec::new();
+    let bytes: Vec<u8> = p.data.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Paeth);
+    image::ImageEncoder::write_image(encoder, &bytes, p.width, p.height, image::ExtendedColorType::Rgb16).map_err(|e| e.to_string())?;
+    Ok(pack(UPLOAD_MAGIC, &p.header, &png))
+}
+
+/// Read what a helper sent back, checking it was made by this format and engine.
+pub fn from_upload(bytes: &[u8]) -> Result<Prepared, String> {
+    if bytes.len() < 8 || &bytes[..4] != UPLOAD_MAGIC {
+        return Err("not a helper upload".into());
+    }
+    let len = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let header: serde_json::Value = serde_json::from_slice(bytes.get(8..8 + len).ok_or("upload cut short")?).map_err(|e| e.to_string())?;
+    if header["format"].as_u64() != Some(FORMAT as u64) || header["engine"].as_str() != Some(env!("CARGO_PKG_VERSION")) {
+        return Err(format!("made by another version ({} / {})", header["format"], header["engine"]));
+    }
+    let img = image::load_from_memory_with_format(&bytes[8 + len..], image::ImageFormat::Png).map_err(|e| e.to_string())?.into_rgb16();
+    let (width, height) = img.dimensions();
+    if header["width"].as_u64() != Some(width as u64) || header["height"].as_u64() != Some(height as u64) {
+        return Err("picture size does not match its header".into());
+    }
+    Ok(Prepared { header, width, height, data: img.into_raw(), made_on: "" })
+}
+
+const UPLOAD_MAGIC: &[u8; 4] = b"DVWU";
+
+/// Compress a prepared picture into the working copy sent to the phone.
+#[cfg(feature = "encode")]
+pub fn encode(p: &Prepared) -> Result<Vec<u8>, String> {
+    let runner = jpegxl_rs::ThreadsRunner::default();
+    let mut encoder = jpegxl_rs::encoder_builder().parallel_runner(&runner).quality(DISTANCE).build().map_err(|e| format!("JPEG XL encoder: {e}"))?;
+    let jxl: jpegxl_rs::encode::EncoderResult<u16> = encoder.encode::<u16, u16>(&p.data, p.width, p.height).map_err(|e| format!("JPEG XL encoding: {e}"))?;
+    Ok(pack(MAGIC, &p.header, &jxl.data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_round_trip() {
+        let data: Vec<u16> = (0..6 * 4 * 3).map(|i| (i * 900) as u16).collect();
+        let header = serde_json::json!({ "format": FORMAT, "engine": env!("CARGO_PKG_VERSION"), "width": 6, "height": 4 });
+        let p = Prepared { header, width: 6, height: 4, data: data.clone(), made_on: "" };
+        let back = from_upload(&to_upload(&p).unwrap()).unwrap();
+        assert_eq!(back.data, data);
+        // Another engine's upload is refused.
+        let other = Prepared { header: serde_json::json!({ "format": FORMAT, "engine": "0.0.1", "width": 6, "height": 4 }), width: 6, height: 4, data, made_on: "" };
+        assert!(from_upload(&to_upload(&other).unwrap()).is_err());
+    }
+}
