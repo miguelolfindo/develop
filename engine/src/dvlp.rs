@@ -241,6 +241,45 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
     out
 }
 
+/// A photo's edit as it opens before anyone edits it: Temperature at `kelvin` (0 = as shot,
+/// worked out when the photo opens), the profile new photos open with, and every other setting
+/// at its starting value. `finished`: a JPEG or other finished picture (already sharpened).
+/// Quarter turns 255: the camera's own orientation.
+pub fn starting(kelvin: f32, finished: bool) -> Saved {
+    let mut sharpen = SHARPEN_DEFAULT;
+    if finished {
+        sharpen[0] = 0.0;
+    }
+    let mut values = crate::edit::Adjust::default().to_array();
+    values[0] = kelvin;
+    Saved {
+        values,
+        quarter_turns: 255,
+        profile: DEFAULT_PROFILE.to_owned(),
+        denoise: false,
+        crop: crate::crop::FULL,
+        angle: 0.0,
+        sharpen,
+        tint: 0.0,
+        presence: [0.0; 3],
+        lens: crate::lens::LensSettings::default(),
+        spots: Vec::new(),
+        curve: crate::tone::identity_curve(),
+        regions: [0.0; 4],
+        hsl: [[0.0; 8]; 3],
+        mono: false,
+        mono_mix: [0.0; 8],
+        masks: Vec::new(),
+        transform: crate::transform::DEFAULT,
+        shadow_fade: SHADOW_FADE_DEFAULT,
+    }
+}
+
+/// `starting` as an edit file.
+pub fn starting_file(kelvin: f32, finished: bool) -> String {
+    format!("{SIDECAR_HEADER}\nsettings\t{}\n", saved_fields(&starting(kelvin, finished)))
+}
+
 /// Whether `text` is an edit file Develop can use: the header, then settings (or at least a
 /// rating, keywords or versions). What Develop mobile sends the server must be one.
 pub fn is_edit_file(text: &str) -> bool {

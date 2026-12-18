@@ -135,31 +135,8 @@ impl<'a> Photo<'a> {
 
         // The photo as it opens, then its saved edit on top.
         let mut adjust = Adjust { kelvin: color.as_shot_kelvin, ..Adjust::default() };
-        let mut sharpen = crate::dvlp::SHARPEN_DEFAULT;
-        if image.input_mode == 2 {
-            sharpen[0] = 0.0; // a finished picture has been sharpened already
-        }
-        let mut edit = Saved {
-            values: adjust.to_array(),
-            quarter_turns: image.quarter_turns,
-            profile: crate::dvlp::DEFAULT_PROFILE.to_owned(),
-            denoise: false,
-            crop: crop::FULL,
-            angle: 0.0,
-            sharpen,
-            tint: 0.0,
-            presence: [0.0; 3],
-            lens: lens::LensSettings::default(),
-            spots: Vec::new(),
-            curve: crate::tone::identity_curve(),
-            regions: [0.0; 4],
-            hsl: [[0.0; 8]; 3],
-            mono: false,
-            mono_mix: [0.0; 8],
-            masks: Vec::new(),
-            transform: crate::transform::DEFAULT,
-            shadow_fade: crate::dvlp::SHADOW_FADE_DEFAULT,
-        };
+        // The same starting edit the server gives a phone (see dvlp::starting).
+        let mut edit = Saved { quarter_turns: image.quarter_turns, ..crate::dvlp::starting(color.as_shot_kelvin, image.input_mode == 2) };
         let mut profile_choice = default;
         if let Some(saved) = saved {
             let mut values = saved.values;

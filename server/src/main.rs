@@ -694,15 +694,24 @@ fn handle(s: &Server, mut r: Request) {
         }
         (Method::Get, ["v1", "edits"]) => {
             let rel = query(&url, "path").unwrap_or_default();
-            match resolve(s, &rel) {
+            match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel)) { Ok(p) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
-                Ok(_) => match phones::load_edit_with(&s.edits, &rel) {
-                    Some((bytes, by, saved)) => Response::from_data(bytes)
+                Ok(path) => {
+                    // The phone's own edit; else the edit Develop keeps beside the photo in the
+                    // library; else the engine's starting edit (X-Develop-Saved 0 for both).
+                    let (bytes, by, saved, from) = match phones::load_edit_with(&s.edits, &rel) {
+                        Some((bytes, by, saved)) => (bytes, by, saved, "phone"),
+                        None => match std::fs::read_to_string(develop_engine::dvlp::sidecar_path(&path)).ok().filter(|t| develop_engine::dvlp::is_edit_file(t)) {
+                            Some(text) => (text.into_bytes(), String::new(), 0, "library"),
+                            None => (starting_edit(s, &rel, &path).into_bytes(), String::new(), 0, "start"),
+                        },
+                    };
+                    Response::from_data(bytes)
                         .with_header(Header::from_bytes("Content-Type", "text/plain; charset=utf-8").unwrap())
                         .with_header(Header::from_bytes("X-Develop-By", helper::percent_encode(&by)).unwrap())
-                        .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap()),
-                    None => json(404, serde_json::json!({ "error": "no edit from the phone" })),
-                },
+                        .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap())
+                        .with_header(Header::from_bytes("X-Develop-From", from).unwrap())
+                }
             }
         }
         (Method::Put, ["v1", "edits"]) => {
@@ -925,6 +934,17 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     photos.sort_by(|a, b| files::natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
     // "raws" stays for phone builds from before pictures were listed.
     json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "photos": photos, "raws": raws }))
+}
+
+/// The engine's starting edit of a photo nobody has edited: Temperature at the as-shot Kelvin
+/// from its working copy when made (else 0, which means as shot when it opens).
+fn starting_edit(s: &Server, rel: &str, path: &Path) -> String {
+    let kelvin = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| std::fs::read(cache_path(s, &cache_key(rel, &m))).ok())
+        .and_then(|b| workcopy::split(&b).ok().and_then(|(h, _)| h["as_shot_kelvin"].as_f64()))
+        .unwrap_or(0.0) as f32;
+    develop_engine::dvlp::starting_file(kelvin, is_picture(path))
 }
 
 /// A small JPEG of a photo for the phone's grid: the preview the camera put inside the raw (no
