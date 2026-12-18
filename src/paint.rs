@@ -8,9 +8,28 @@ use develop_engine::pipeline::ImageRenderer;
 pub struct ImageCallback {
     /// Draw with the "before" settings (A/B split) instead of the current ones.
     pub before: bool,
+    /// While a slider is dragged: draw at this smaller size (physical pixels) and stretch it over
+    /// the canvas, so the picture keeps up on a basic graphics chip. None: full size.
+    pub draft: Option<(u32, u32)>,
 }
 
 impl egui_wgpu::CallbackTrait for ImageCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let (Some(size), false) = (self.draft, self.before) {
+            if let Some(renderer) = resources.get_mut::<ImageRenderer>() {
+                renderer.render_draft(device, encoder, size);
+            }
+        }
+        Vec::new()
+    }
+
     fn paint<'a>(
         &'a self,
         _info: egui::PaintCallbackInfo,
@@ -18,6 +37,9 @@ impl egui_wgpu::CallbackTrait for ImageCallback {
         resources: &'a egui_wgpu::CallbackResources,
     ) {
         let Some(renderer) = resources.get::<ImageRenderer>() else { return };
+        if self.draft.is_some() && !self.before && renderer.draw_draft(render_pass) {
+            return;
+        }
         renderer.draw(render_pass, self.before);
     }
 }

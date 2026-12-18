@@ -611,7 +611,6 @@ pub fn fill_uniforms(spots: &[Spot], grids: &[Option<&HealGrid>], aspect: f32, u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bytemuck::Zeroable;
 
     #[test]
     fn field_round_trip() {

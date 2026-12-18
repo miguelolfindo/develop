@@ -133,7 +133,37 @@ pub struct ImageRenderer {
     before_bind_group: wgpu::BindGroup,
     /// True when the surface format is not sRGB, i.e. the shader must encode gamma itself.
     pub shader_encodes_srgb: bool,
+    /// Drawing at reduced size while a slider is dragged, then stretched over the canvas.
+    target_format: wgpu::TextureFormat,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    draft: Option<Draft>,
 }
+
+/// The reduced-size picture drawn while a slider is dragged.
+struct Draft {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+const BLIT_SHADER: &str = "
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var linear_sampler: sampler;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(picture, linear_sampler, in.uv);
+}
+";
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -273,6 +303,27 @@ impl ImageRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Stretching the reduced-size picture over the canvas while a slider is dragged.
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("draft blit shader"), source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()) });
+        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("draft blit layout"),
+            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2), sampler_entry(1)],
+        });
+        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("draft blit pipeline layout"), bind_group_layouts: &[&blit_layout], push_constant_ranges: &[] });
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("draft blit pipeline"),
+            layout: Some(&blit_pipeline_layout),
+            vertex: wgpu::VertexState { module: &blit_shader, entry_point: "vs_main", buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState { format: target_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
         let mut this = Self {
             before_bind_group: Self::placeholder_bind_group(device, &layout, &before_uniform_buf),
             before_uniform_buf,
@@ -295,6 +346,10 @@ impl ImageRenderer {
             mask_view,
             mask_size: (1, 1),
             shader_encodes_srgb: !target_format.is_srgb(),
+            target_format,
+            blit_pipeline,
+            blit_layout,
+            draft: None,
         };
         this.rebuild_bind_group(device);
         this
@@ -688,6 +743,59 @@ impl ImageRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, if before { &self.before_bind_group } else { &self.bind_group }, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Draw the picture at `size` (smaller than the canvas) into an off-screen texture, for
+    /// `draw_draft` to stretch over the canvas: while a slider is dragged, so a basic graphics
+    /// chip keeps up. Same shader and settings as `draw`, at fewer pixels.
+    pub fn render_draft(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
+        let size = (size.0.max(1), size.1.max(1));
+        if self.draft.as_ref().map(|d| d.size) != Some(size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("draft picture"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("draft blit bind group"),
+                layout: &self.blit_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            self.draft = Some(Draft { size, view, bind_group });
+        }
+        let Some(draft) = &self.draft else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("draft picture"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &draft.view,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Stretch the picture `render_draft` drew over the canvas; false when there is none.
+    pub fn draw_draft<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) -> bool {
+        let Some(draft) = &self.draft else { return false };
+        pass.set_pipeline(&self.blit_pipeline);
+        pass.set_bind_group(0, &draft.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        true
     }
 
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {

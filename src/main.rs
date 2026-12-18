@@ -123,6 +123,20 @@ pub fn started() -> std::time::Instant {
 }
 
 /// With DEVELOP_TIMING set to a file, note how long `what` took (for measuring slow folders).
+/// While a slider (or anything else outside the picture) is being dragged, the size to draw the
+/// picture at: half the canvas, at most 1280 pixels on the long side. The picture is drawn
+/// sharp again as soon as the drag ends. None when nothing is dragged or the canvas is small.
+fn draft_size(ctx: &egui::Context, canvas: egui::Rect) -> Option<(u32, u32)> {
+    let dragging = ctx.dragged_id().is_some() && ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|p| !canvas.contains(p)));
+    if !dragging {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point();
+    let (w, h) = (canvas.width() * ppp, canvas.height() * ppp);
+    let scale = 0.5_f32.min(1280.0 / w.max(h));
+    (w * scale >= 64.0).then(|| ((w * scale).round() as u32, (h * scale).round() as u32))
+}
+
 pub fn timing(what: &str, since: std::time::Instant) {
     if let Some(file) = std::env::var_os("DEVELOP_TIMING") {
         use std::io::Write;
@@ -1987,7 +2001,7 @@ impl App {
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.loading_path = Some(path.clone());
-        self.store.flush(true);
+        self.store.save_soon();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let max_texture = self.max_texture;
@@ -2842,6 +2856,7 @@ impl App {
                 }
             }
             Action::Copy(path) => {
+                self.store.read_folder_of(&path);
                 self.clipboard = if open.as_ref() == Some(&path) {
                     Some(self.storable(self.snapshot()))
                 } else {
@@ -3604,7 +3619,7 @@ impl App {
                 res.write_uniforms(&self.render_state.queue, &uniforms);
             }
         }
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false }));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false, draft: None }));
 
         let frame = frame_rect(self.crop_display(), span);
         // Whole pixels, so the four shaded panels meet without a visible seam.
@@ -8469,8 +8484,8 @@ impl App {
             // Before (the photo's defaults) left of the divider, after (the edit) right of it.
             let x = rect.left() + rect.width() * self.ab_pos;
             let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.bottom())), egui::Rect::from_min_max(egui::pos2(x, rect.top()), rect.max));
-            ui.painter().with_clip_rect(left).add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: true }));
-            ui.painter().with_clip_rect(right).add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false }));
+            ui.painter().with_clip_rect(left).add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: true, draft: None }));
+            ui.painter().with_clip_rect(right).add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false, draft: None }));
             let handle = ui.interact(egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(16.0, rect.height())), ui.id().with("ab_divider"), egui::Sense::drag());
             if handle.hovered() || handle.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -8494,7 +8509,8 @@ impl App {
             tag("BEFORE", egui::pos2(x - 8.0, rect.top() + 8.0), egui::Align2::RIGHT_TOP);
             tag("AFTER", egui::pos2(x + 8.0, rect.top() + 8.0), egui::Align2::LEFT_TOP);
         } else {
-            ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false }));
+            let draft = draft_size(ui.ctx(), rect);
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false, draft }));
         }
         if self.wb_pick {
             let painter = ui.painter().with_clip_rect(rect);
@@ -8798,7 +8814,12 @@ impl App {
         // then watch it for changes made by another program.
         if self.remember {
             if let Some(dir) = self.filmstrip.dir().map(Path::to_path_buf) {
-                self.store.load_folder(&dir);
+                // In the background, like search results' folders: a big folder on a network
+                // drive took a minute and more to read here. Any change to one of its photos
+                // reads it at once first (see `Store::read_folder_of`).
+                if !self.store.has_folder(&dir) && !self.folders_asked.contains(&dir) && !self.folders_wanted.contains(&dir) {
+                    self.folders_wanted.push(dir.clone());
+                }
                 self.read_result_folders(ctx);
                 self.filmstrip.busy = self.filmstrip_busy();
                 if self.folder_watch.as_ref().map(|w| w.dir()) != Some(dir.as_path()) {
