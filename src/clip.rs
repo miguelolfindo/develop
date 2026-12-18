@@ -29,6 +29,13 @@ static BPE: OnceLock<Result<Bpe, String>> = OnceLock::new();
 fn open(cell: &'static OnceLock<Result<Mutex<Session>, String>>, file: &str) -> Result<&'static Mutex<Session>, String> {
     cell.get_or_init(|| {
         let path = crate::denoise::find_model(file).ok_or_else(|| format!("The CLIP model ({file}) was not found."))?;
+        // The picture model on the graphics chip when it is clearly faster here; the small text
+        // model (one phrase per search) on the processor.
+        if file == VISION {
+            let (session, device) = crate::denoise::open_fastest(&path, &[1, 3, SIDE, SIDE], Some("pixel_values"))?;
+            eprintln!("photo search runs on the {device}");
+            return Ok(Mutex::new(session));
+        }
         let environment = crate::denoise::environment()?;
         let mut builder = Session::builder(environment).map_err(|e| format!("ONNX Runtime: {e}"))?;
         builder.commit_from_file(&path).map(Mutex::new).map_err(|e| format!("ONNX Runtime: {e}"))

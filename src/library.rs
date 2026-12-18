@@ -16,6 +16,9 @@ use eframe::egui;
 /// Set while a folder is being moved: finding faces and reading content wait, so the move
 /// (which reads the same photos) goes faster alone.
 pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while a slider (or anything else beside the photo) is being dragged: finding faces and
+/// reading content wait, so the picture keeps up on a basic machine.
+pub static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Paused by the user (remembered: a `faces-paused` file in the settings folder), until they
 /// resume it.
 static USER_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -46,7 +49,7 @@ pub fn set_user_paused(paused: bool) {
 
 /// Whether reading waits now (the user paused it, or a folder is being moved).
 pub fn waiting() -> bool {
-    user_paused() || PAUSED.load(std::sync::atomic::Ordering::Relaxed)
+    user_paused() || PAUSED.load(std::sync::atomic::Ordering::Relaxed) || DRAGGING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How often the library is checked for changes while Develop is open.

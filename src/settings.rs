@@ -43,6 +43,77 @@ pub struct Store {
     /// Each sidecar's text as Develop last wrote or read it ("" = no sidecar), so a change
     /// to the file can be told apart from Develop's own saves.
     known: HashMap<PathBuf, String>,
+    /// Writes sidecars on its own thread, so the window never waits on the disk or network.
+    writer: Writer,
+}
+
+/// A sidecar to write (or, with no text, to remove) on the writer's thread.
+struct WriteJob {
+    photo: PathBuf,
+    sidecar: PathBuf,
+    legacy: PathBuf,
+    text: Option<String>,
+    /// What `known` held before, put back if the write fails.
+    before: Option<String>,
+}
+
+/// One thread writing sidecars in the order they were handed over (a later change to the
+/// same photo always lands last), and the results coming back.
+#[derive(Default)]
+struct Writer {
+    jobs: Option<std::sync::mpsc::Sender<WriteJob>>,
+    done: Option<std::sync::mpsc::Receiver<(WriteJob, bool)>>,
+    in_flight: usize,
+    /// Photos with a write handed over and not yet done (how many).
+    busy: HashMap<PathBuf, usize>,
+}
+
+impl Writer {
+    fn send(&mut self, job: WriteJob) {
+        if self.jobs.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<WriteJob>();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for job in rx {
+                    let ok = match &job.text {
+                        Some(text) => {
+                            let ok = write_whole(&job.sidecar, text);
+                            if ok {
+                                let _ = std::fs::remove_file(&job.legacy);
+                            }
+                            ok
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&job.sidecar);
+                            let _ = std::fs::remove_file(&job.legacy);
+                            true
+                        }
+                    };
+                    if done_tx.send((job, ok)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.jobs = Some(tx);
+            self.done = Some(done_rx);
+        }
+        let photo = job.photo.clone();
+        let job = match self.jobs.as_ref() {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => {
+                    self.in_flight += 1;
+                    *self.busy.entry(photo).or_default() += 1;
+                    return;
+                }
+                Err(std::sync::mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        // The thread is gone (it never stops on its own): write here instead.
+        if let Some(text) = &job.text {
+            write_whole(&job.sidecar, text);
+        }
+    }
 }
 
 /// The app's settings folder: `%APPDATA%\Develop` on Windows,
@@ -254,7 +325,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new() }
+        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -308,6 +379,11 @@ impl Store {
     /// is remembered, even changes not yet written: the newer change wins. Returns true when
     /// anything changed; Develop's own saves and unchanged files return false.
     pub fn reload_sidecar(&mut self, photo: &Path) -> bool {
+        // Develop's own save of it is still on its way: what is on disk is older.
+        self.collect();
+        if self.writer.busy.contains_key(photo) {
+            return false;
+        }
         let text = std::fs::read_to_string(sidecar_path(photo)).unwrap_or_default();
         // No sidecar and none known: nothing was removed (a photo kept in the central file
         // because its folder cannot be written has none).
@@ -394,6 +470,7 @@ impl Store {
 
     /// Replace the photo's keywords.
     pub fn set_keywords(&mut self, photo: &Path, words: Vec<String>) {
+        self.read_folder_of(photo);
         let words = clean_words(words);
         if words.as_slice() == self.keywords(photo) {
             return;
@@ -412,6 +489,7 @@ impl Store {
 
     /// Replace the names of the people in the photo.
     pub fn set_people(&mut self, photo: &Path, names: Vec<String>) {
+        self.read_folder_of(photo);
         let names = clean_words(names);
         if names.as_slice() == self.people(photo) {
             return;
@@ -421,6 +499,17 @@ impl Store {
             false => self.people.insert(photo.to_path_buf(), names),
         };
         self.touch(photo);
+    }
+
+    /// Before a photo's edit, rating, keywords or names change: its folder's sidecars must have
+    /// been read (folders are read in the background), or the photo's sidecar would be written
+    /// without what it already says. Read at once if not yet.
+    pub fn read_folder_of(&mut self, photo: &Path) {
+        if let Some(dir) = photo.parent() {
+            if !self.folders.contains(dir) {
+                self.load_folder(dir);
+            }
+        }
     }
 
     fn touch(&mut self, photo: &Path) {
@@ -434,6 +523,7 @@ impl Store {
 
     /// Store settings for a photo that is not open (pasted settings).
     pub fn put(&mut self, photo: &Path, saved: Saved) {
+        self.read_folder_of(photo);
         self.photos.insert(photo.to_path_buf(), saved);
         self.touch(photo);
     }
@@ -444,6 +534,7 @@ impl Store {
     }
 
     pub fn set_rating(&mut self, photo: &Path, stars: u8) {
+        self.read_folder_of(photo);
         let changed = if stars == 0 {
             self.ratings.remove(photo).is_some()
         } else {
@@ -461,6 +552,7 @@ impl Store {
 
     /// Replace the photo's saved versions.
     pub fn set_versions(&mut self, photo: &Path, versions: Vec<Version>) {
+        self.read_folder_of(photo);
         if versions.as_slice() == self.versions(photo) {
             return;
         }
@@ -477,6 +569,7 @@ impl Store {
 
     /// Record `photo`'s current settings; a photo back at its defaults is forgotten.
     pub fn update(&mut self, photo: &Path, current: &Saved, defaults: &Saved) {
+        self.read_folder_of(photo);
         if current == defaults {
             if self.photos.remove(photo).is_some() {
                 self.phone.remove(photo);
@@ -495,13 +588,31 @@ impl Store {
         self.phone.get(photo)
     }
 
-    /// True while there are changes not yet written.
+    /// True while there are changes not yet written (or still being written).
     pub fn pending(&self) -> bool {
-        self.changed.is_some()
+        self.changed.is_some() || self.writer.in_flight > 0
     }
 
-    /// Write changed photos' sidecars once changes have settled, or at once with `now`.
+    /// Write changed photos' sidecars once changes have settled, or at once with `now`. The
+    /// writing happens on the writer's thread; with `now` this waits until it is done (for
+    /// quitting, and before sidecars are copied or moved).
     pub fn flush(&mut self, now: bool) {
+        self.send(now);
+        if now {
+            self.wait();
+        }
+        self.collect();
+        self.write_central();
+    }
+
+    /// Hand every change to the writer at once, without waiting for it (opening another photo).
+    pub fn save_soon(&mut self) {
+        self.send(true);
+        self.collect();
+        self.write_central();
+    }
+
+    fn send(&mut self, now: bool) {
         let Some(changed) = self.changed else { return };
         if !now && changed.elapsed() < WRITE_DELAY {
             return;
@@ -511,17 +622,16 @@ impl Store {
         let count = dirty.len();
         for (i, photo) in dirty.into_iter().enumerate() {
             let sidecar = sidecar_path(&photo);
-            crate::freeze::step(format!("writing .dvlp file {} of {count}: {}", i + 1, sidecar.display()));
+            crate::freeze::step(format!("handing .dvlp file {} of {count} to the writer: {}", i + 1, sidecar.display()));
             let (saved, rating) = (self.photos.get(&photo), self.rating(&photo));
             let legacy = sidecar_with(&photo, LEGACY_SIDECAR_EXTENSION);
             let versions = self.versions(&photo);
             let (keywords, people) = (self.keywords(&photo), self.people(&photo));
             if saved.is_none() && rating == 0 && versions.is_empty() && keywords.is_empty() && people.is_empty() {
                 // Nothing left to remember: no sidecar, no central entry.
-                let _ = std::fs::remove_file(&sidecar);
-                let _ = std::fs::remove_file(&legacy);
                 self.central_changed |= self.central.remove(&photo);
-                self.known.insert(photo, String::new());
+                let before = self.known.insert(photo.clone(), String::new());
+                self.writer.send(WriteJob { photo, sidecar, legacy, text: None, before });
                 continue;
             }
             let mut text = format!("{SIDECAR_HEADER}\n");
@@ -543,16 +653,58 @@ impl Store {
             if let Some((name, time)) = self.phone.get(&photo) {
                 text.push_str(&format!("phone\t{}\t{time}\n", clean_name(name)));
             }
-            if write_whole(&sidecar, &text) {
-                self.central_changed |= self.central.remove(&photo);
-                let _ = std::fs::remove_file(&legacy);
-                self.known.insert(photo, text);
-            } else {
-                // The folder cannot be written (a card, a read-only disk): keep it centrally.
-                self.central.insert(photo);
-                self.central_changed = true;
+            // Known now, so the folder watcher doesn't take Develop's own save for a change.
+            let before = self.known.insert(photo.clone(), text.clone());
+            self.writer.send(WriteJob { photo, sidecar, legacy, text: Some(text), before });
+        }
+    }
+
+    /// Wait until the writer has written everything handed to it.
+    fn wait(&mut self) {
+        while self.writer.in_flight > 0 {
+            crate::freeze::step(format!("waiting for {} .dvlp files to be written", self.writer.in_flight));
+            let Some(result) = self.writer.done.as_ref().and_then(|rx| rx.recv().ok()) else {
+                self.writer.in_flight = 0;
+                break;
+            };
+            self.writer.in_flight -= 1;
+            self.written(result);
+        }
+    }
+
+    /// Take in what the writer has finished.
+    fn collect(&mut self) {
+        while let Some(result) = self.writer.done.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.writer.in_flight = self.writer.in_flight.saturating_sub(1);
+            self.written(result);
+        }
+    }
+
+    fn written(&mut self, (job, ok): (WriteJob, bool)) {
+        if let Some(n) = self.writer.busy.get_mut(&job.photo) {
+            *n -= 1;
+            if *n == 0 {
+                self.writer.busy.remove(&job.photo);
             }
         }
+        if job.text.is_none() {
+            return;
+        }
+        if ok {
+            self.central_changed |= self.central.remove(&job.photo);
+        } else {
+            // The folder cannot be written (a card, a read-only disk): keep it centrally, and
+            // the file still says what it said before.
+            match job.before {
+                Some(before) => self.known.insert(job.photo.clone(), before),
+                None => self.known.remove(&job.photo),
+            };
+            self.central.insert(job.photo);
+            self.central_changed = true;
+        }
+    }
+
+    fn write_central(&mut self) {
         if !self.central_changed {
             return;
         }
@@ -985,6 +1137,7 @@ people	Talia	Miguel
             dirty: HashSet::new(),
             changed: None,
             known: HashMap::new(),
+            writer: Writer::default(),
         };
         // Develop's own save is not a change.
         let mut mine = sample();
@@ -1016,6 +1169,92 @@ rating	4
         assert!(store.photos_in(&dir).contains(&central));
         assert!(!store.reload_sidecar(&central));
         assert!(store.contains(&central));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidecars_are_written_off_the_window_thread() {
+        let dir = std::env::temp_dir().join(format!("develop-test-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store {
+            file: None,
+            phone: HashMap::new(),
+            photos: HashMap::new(),
+            ratings: HashMap::new(),
+            versions: HashMap::new(),
+            keywords: HashMap::new(),
+            people: HashMap::new(),
+            central: HashSet::new(),
+            central_changed: false,
+            folders: HashSet::new(),
+            dirty: HashSet::new(),
+            changed: None,
+            known: HashMap::new(),
+            writer: Writer::default(),
+        };
+        // Naming someone in 800 photos: the window only hands the files over.
+        let photos: Vec<PathBuf> = (0..800).map(|i| dir.join(format!("DSC{i:05}.ARW"))).collect();
+        for photo in &photos {
+            store.set_people(photo, vec!["Ana".to_owned()]);
+        }
+        store.save_soon();
+        // Develop's own saves, even those still being written, are not outside changes.
+        assert!(!store.reload_sidecar(&photos[799]));
+        store.flush(true);
+        assert!(!store.pending());
+        for photo in &photos {
+            let text = std::fs::read_to_string(sidecar_path(photo)).unwrap();
+            assert!(text.contains("people\tAna"), "{}", photo.display());
+            assert!(!store.reload_sidecar(photo));
+        }
+        // A later change to the same photo lands last.
+        store.set_people(&photos[0], vec!["Ben".to_owned()]);
+        store.save_soon();
+        store.set_people(&photos[0], vec!["Cy".to_owned()]);
+        store.flush(true);
+        assert!(std::fs::read_to_string(sidecar_path(&photos[0])).unwrap().contains("people\tCy"));
+        // A folder that cannot be written keeps the photo centrally.
+        let gone = dir.join("not-there").join("DSC99999.ARW");
+        store.set_rating(&gone, 3);
+        store.flush(true);
+        assert!(store.central.contains(&gone));
+        assert!(!store.known.contains_key(&gone));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_before_the_folder_is_read_keeps_the_sidecar() {
+        let dir = std::env::temp_dir().join(format!("develop-test-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        std::fs::write(&photo, b"").unwrap();
+        let mut edit = sample();
+        edit.values[1] = 0.7;
+        std::fs::write(sidecar_path(&photo), format!("{SIDECAR_HEADER}\nsettings\t{}\n", saved_fields(&edit))).unwrap();
+        let mut store = Store {
+            file: None,
+            phone: HashMap::new(),
+            photos: HashMap::new(),
+            ratings: HashMap::new(),
+            versions: HashMap::new(),
+            keywords: HashMap::new(),
+            people: HashMap::new(),
+            central: HashSet::new(),
+            central_changed: false,
+            folders: HashSet::new(),
+            dirty: HashSet::new(),
+            changed: None,
+            known: HashMap::new(),
+            writer: Writer::default(),
+        };
+        // Rated while its folder is still being read in the background.
+        store.set_rating(&photo, 4);
+        store.flush(true);
+        let text = std::fs::read_to_string(sidecar_path(&photo)).unwrap();
+        assert!(text.contains("rating\t4"));
+        assert_eq!(parse_sidecar(&text).saved, Some(edit));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

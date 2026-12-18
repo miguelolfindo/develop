@@ -29,9 +29,10 @@ fn session() -> Result<&'static Mutex<Session>, String> {
     SESSION
         .get_or_init(|| {
             let path = crate::denoise::find_model(MODEL).ok_or_else(|| format!("The face recognition model ({MODEL}) was not found."))?;
-            let environment = crate::denoise::environment()?;
-            let mut builder = Session::builder(environment).map_err(|e| format!("ONNX Runtime: {e}"))?;
-            builder.commit_from_file(&path).map(Mutex::new).map_err(|e| format!("ONNX Runtime: {e}"))
+            // On the graphics chip when it is clearly faster here, else the processor.
+            let (session, device) = crate::denoise::open_fastest(&path, &[1, 3, SIDE, SIDE], None)?;
+            eprintln!("face recognition runs on the {device}");
+            Ok(Mutex::new(session))
         })
         .as_ref()
         .map_err(|e| e.clone())

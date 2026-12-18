@@ -620,6 +620,85 @@ pub fn new_id() -> String {
     out
 }
 
+/// A file to write, planned by `Files::plan_folders` or `Files::plan_all`.
+pub struct PlannedFile {
+    pub name: String,
+    hash: Option<u64>,
+    pub body: String,
+    /// What this copy last read or wrote of it (a hash, and in a shared place the text itself).
+    known: Option<u64>,
+    base: Option<String>,
+}
+
+/// What to write to one place and what to remove there.
+pub struct Planned {
+    dir: PathBuf,
+    pub place: Place,
+    kind: String,
+    pub write: Vec<PlannedFile>,
+    gone: Vec<(Option<u64>, String)>,
+}
+
+/// What `write_planned` did: files written (name, summary, the text written, which may hold
+/// another computer's changes merged in) and files removed; and the merged texts, to be taken
+/// into memory.
+#[derive(Default)]
+pub struct Written {
+    pub wrote: Vec<(String, Option<u64>, String)>,
+    pub removed: Vec<String>,
+    pub merged: Vec<String>,
+    /// Whole files (not per-folder) left as another computer wrote them, being newer there.
+    pub kept: Vec<(String, String)>,
+}
+
+/// Write planned files: the slow half of saving, which reads and writes the disk (a network
+/// share, often), so it needs nothing locked. A file in a shared place that another computer
+/// changed since this copy last saw it is merged with it (per-folder files) or left alone.
+pub fn write_planned(plan: Planned) -> Written {
+    write_planned_with(plan, &|_, _| false)
+}
+
+/// `write_planned`, where a whole file another computer changed meanwhile is left as it is when
+/// `theirs_newer(ours, theirs)`.
+pub fn write_planned_with(plan: Planned, theirs_newer: &dyn Fn(&str, &str) -> bool) -> Written {
+    let mut done = Written::default();
+    let _ = std::fs::create_dir_all(&plan.dir);
+    let changed_on_disk = |name: &str, known: Option<u64>| -> Option<String> {
+        let text = std::fs::read_to_string(plan.dir.join(name)).ok()?;
+        (known != Some(fnv(&text))).then_some(text)
+    };
+    for f in plan.write {
+        let mut body = f.body;
+        if plan.place.shared() {
+            if let Some(theirs) = changed_on_disk(&f.name, f.known) {
+                if f.hash.is_some() {
+                    body = merge(f.base.as_deref().unwrap_or(""), &body, &theirs);
+                    done.merged.push(body.clone());
+                } else if theirs_newer(&body, &theirs) {
+                    done.kept.push((f.name, theirs));
+                    continue;
+                }
+            }
+        }
+        let tmp = plan.dir.join(format!("{}.{}.tmp", f.name, instance()));
+        if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, plan.dir.join(&f.name)).is_ok() {
+            WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            note_change(&plan.place, &plan.kind, &f.name);
+            done.wrote.push((f.name, f.hash, body));
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    for (known, name) in plan.gone {
+        if !(plan.place.shared() && changed_on_disk(&name, known).is_some()) {
+            let _ = std::fs::remove_file(plan.dir.join(&name));
+            note_change(&plan.place, &plan.kind, &name);
+        }
+        done.removed.push(name);
+    }
+    done
+}
+
 /// One kind of data files (a subfolder of the library data): read them all, and write back only
 /// those whose text changed, removing the ones no longer needed.
 pub struct Files {
@@ -693,6 +772,60 @@ impl Files {
         }
     }
 
+    /// The first half of `save_folders`, with no reading or writing of files: what to write
+    /// (built by `text` for the folders whose summary changed) and what to remove, each with what
+    /// this copy last knew of it. `write_planned` does the rest, on any thread, and `take_written`
+    /// takes its result in.
+    pub fn plan_folders(&self, summaries: &HashMap<PathBuf, u64>, text: impl Fn(&Path) -> String) -> Option<Planned> {
+        let dir = self.dir.clone()?;
+        let mut wanted = std::collections::HashSet::new();
+        let mut write = Vec::new();
+        for (folder, hash) in summaries {
+            let name = self.place.file_name(folder);
+            wanted.insert(name.clone());
+            if self.summaries.get(&name) == Some(hash) {
+                continue;
+            }
+            let body = text(folder);
+            write.push(PlannedFile { known: self.known.get(&name).copied(), base: self.base.get(&name).cloned(), name, hash: Some(*hash), body });
+        }
+        let mut gone: Vec<String> = self.summaries.keys().chain(self.known.keys()).filter(|n| !wanted.contains(*n)).cloned().collect();
+        gone.sort();
+        gone.dedup();
+        let gone = gone.into_iter().map(|name| (self.known.get(&name).copied(), name)).collect();
+        Some(Planned { dir, place: self.place.clone(), kind: self.kind.clone(), write, gone })
+    }
+
+    /// The first half of `write_all`, with no reading or writing of files.
+    pub fn plan_all(&self, files: HashMap<String, String>) -> Option<Planned> {
+        let dir = self.dir.clone()?;
+        let gone = self.known.keys().filter(|n| !files.contains_key(*n)).map(|n| (self.known.get(n).copied(), n.clone())).collect();
+        let write = files
+            .into_iter()
+            .filter(|(name, text)| self.known.get(name) != Some(&fnv(text)))
+            .map(|(name, body)| PlannedFile { known: self.known.get(&name).copied(), base: None, name, hash: None, body })
+            .collect();
+        Some(Planned { dir, place: self.place.clone(), kind: self.kind.clone(), write, gone })
+    }
+
+    /// Take in what `write_planned` did with this place's files.
+    pub fn take_written(&mut self, done: &Written) {
+        for (name, text) in &done.kept {
+            self.remember(name, text);
+        }
+        for (name, hash, body) in &done.wrote {
+            if let Some(h) = hash {
+                self.summaries.insert(name.clone(), *h);
+            }
+            self.remember(name, body);
+        }
+        for name in &done.removed {
+            self.summaries.remove(name);
+            self.known.remove(name);
+            self.base.remove(name);
+        }
+    }
+
     /// Save per-folder files efficiently: `summaries` holds a cheap hash of what each folder's
     /// file should hold; only folders whose hash changed are built (by `text`) and written, and
     /// files of folders no longer there are removed. In a shared place, a file another computer
@@ -763,37 +896,6 @@ impl Files {
             self.remember(name, text);
         }
         out
-    }
-
-    /// Make the files exactly `files` (name -> text), touching only those that differ. In a
-    /// shared place, a file another computer wrote since this one last read it is not removed.
-    pub fn write_all(&mut self, files: HashMap<String, String>) {
-        let Some(dir) = self.dir.clone() else { return };
-        let _ = std::fs::create_dir_all(&dir);
-        for (name, text) in &files {
-            let hash = fnv(text);
-            if self.known.get(name) == Some(&hash) {
-                continue;
-            }
-            // Write beside, then swap in, so a crash never leaves half a file.
-            let tmp = dir.join(format!("{name}.{}.tmp", instance()));
-            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok() {
-                self.remember(name, text);
-                WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                note_change(&self.place, &self.kind, name);
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-        let gone: Vec<String> = self.known.keys().filter(|n| !files.contains_key(*n)).cloned().collect();
-        for name in gone {
-            if !(self.place.shared() && self.changed_on_disk(&name).is_some()) {
-                let _ = std::fs::remove_file(dir.join(&name));
-                note_change(&self.place, &self.kind, &name);
-            }
-            self.known.remove(&name);
-            self.base.remove(&name);
-        }
     }
 }
 
