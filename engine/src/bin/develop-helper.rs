@@ -27,7 +27,7 @@ fn main() {
     });
     let speed = helper::rate();
     println!("helper {name}: server {}, folders {:?}, speed test {speed:.2} s", joined.server, joined.folders);
-    let maker = develop_engine::workcopy::Maker::new(!args.iter().any(|a| a == "--no-gpu"));
+    let maker = std::sync::Arc::new(develop_engine::workcopy::Maker::new(!args.iter().any(|a| a == "--no-gpu")));
     let settings = helper::Settings { folders: joined.folders, server: joined.server, key: joined.key, name, speed, temp: std::env::temp_dir().join("develop-helper"), maker };
     let note = std::sync::atomic::AtomicBool::new(false);
     helper::run(&settings, &helper::Controls::default(), &|m| {
@@ -35,5 +35,6 @@ fn main() {
         if !note.swap(true, std::sync::atomic::Ordering::Relaxed) {
             println!("first-photo test: {}", settings.maker.note.lock().unwrap());
         }
-    });
+    }, std::time::Duration::MAX);
+    println!("the server stopped answering or no longer knows this computer; run again to join it again");
 }

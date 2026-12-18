@@ -170,7 +170,12 @@ pub fn join(server: &str, folders: &[PathBuf], name: &str) -> Result<Joined, Str
 /// Find a Develop server on the home network that looks after the library these folders are
 /// in, and join it.
 pub fn find_and_join(folders: &[PathBuf], name: &str) -> Result<Joined, String> {
-    let servers = discover(Duration::from_secs(5));
+    // DEVELOP_SERVER (an address such as http://192.168.1.20:8740) uses that server only: for
+    // networks where it can't be found by itself, and for tests that must not reach another.
+    let servers = match std::env::var("DEVELOP_SERVER").ok().filter(|s| !s.trim().is_empty()) {
+        Some(one) => vec![one.trim().trim_end_matches('/').to_string()],
+        None => discover(Duration::from_secs(5)),
+    };
     if servers.is_empty() {
         return Err("no Develop server on the network".into());
     }
@@ -247,7 +252,7 @@ pub struct Settings {
     /// Where downloaded raws are kept while they are worked on.
     pub temp: PathBuf,
     /// Makes the pictures (on the GPU where that is faster).
-    pub maker: workcopy::Maker,
+    pub maker: Arc<workcopy::Maker>,
 }
 
 fn agent() -> ureq::Agent {
@@ -259,10 +264,16 @@ fn agent() -> ureq::Agent {
 }
 
 /// Take and make jobs until `controls.stop` is set. `log` hears about each job.
-pub fn run(settings: &Settings, controls: &Controls, log: &dyn Fn(String)) {
+/// Take jobs until stopped, for at most `for_at_most` (then the caller joins again, which
+/// tells the server about any change in this computer's library folders), or until the server
+/// stops answering or no longer knows this computer's key (it restarted without its data):
+/// the caller then looks for it and joins again.
+pub fn run(settings: &Settings, controls: &Controls, log: &dyn Fn(String), for_at_most: Duration) {
     let agent = agent();
     let mut quiet = Duration::from_secs(2);
-    while !controls.stop.load(Ordering::Relaxed) {
+    let started = Instant::now();
+    let mut failures = 0;
+    while !controls.stop.load(Ordering::Relaxed) && started.elapsed() < for_at_most {
         if controls.busy.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
@@ -271,12 +282,21 @@ pub fn run(settings: &Settings, controls: &Controls, log: &dyn Fn(String)) {
             Ok(Some(msg)) => {
                 log(msg);
                 quiet = Duration::from_secs(2);
+                failures = 0;
             }
             Ok(None) => {
                 std::thread::sleep(quiet);
                 quiet = (quiet * 2).min(Duration::from_secs(15));
+                failures = 0;
             }
             Err(e) => {
+                if e.starts_with("server said 401") || e.starts_with("server said 403") {
+                    return;
+                }
+                failures += 1;
+                if failures >= 4 {
+                    return;
+                }
                 log(format!("helper: {e}"));
                 std::thread::sleep(Duration::from_secs(15));
             }

@@ -8594,6 +8594,7 @@ impl App {
             self.phone_helper = Some(phone_helper::PhoneHelper::start(self.library.folders().to_vec()));
         }
         if let Some(h) = &self.phone_helper {
+            h.set_folders(self.library.folders());
             let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
             h.set_busy(busy);
         }
