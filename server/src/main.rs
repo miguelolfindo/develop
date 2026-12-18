@@ -696,8 +696,11 @@ fn handle(s: &Server, mut r: Request) {
             let rel = query(&url, "path").unwrap_or_default();
             match resolve(s, &rel) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
-                Ok(_) => match phones::load_edit(&s.edits, &rel) {
-                    Some(bytes) => Response::from_data(bytes).with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+                Ok(_) => match phones::load_edit_with(&s.edits, &rel) {
+                    Some((bytes, by, saved)) => Response::from_data(bytes)
+                        .with_header(Header::from_bytes("Content-Type", "text/plain; charset=utf-8").unwrap())
+                        .with_header(Header::from_bytes("X-Develop-By", helper::percent_encode(&by)).unwrap())
+                        .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap()),
                     None => json(404, serde_json::json!({ "error": "no edit from the phone" })),
                 },
             }

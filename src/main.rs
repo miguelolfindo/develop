@@ -5453,6 +5453,11 @@ impl App {
             ui.label(ui::dim("Open a photo to save versions of its edit.", 11.5));
             return;
         };
+        if let Some((phone, at)) = self.store.edited_on_phone(&path) {
+            ui.label(egui::RichText::new(format!("Edited on {phone}, {}", develop_engine::files::date_text(*at as i64).get(..10).unwrap_or("").replace(':', "-"))).font(theme::font(11.5)).color(theme::TEAL))
+                .on_hover_text("This edit was made in Develop mobile and saved to your Develop server. The edit it replaced is kept below as a version.");
+            ui.add_space(4.0);
+        }
         let mut versions = self.store.versions(&path).to_vec();
         let mut changed = false;
         let mut restore = None;
@@ -8523,6 +8528,14 @@ impl App {
             tag("AFTER", egui::pos2(x + 8.0, rect.top() + 8.0), egui::Align2::LEFT_TOP);
         } else {
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, ImageCallback { before: false }));
+            // A photo last edited on a phone says so on the canvas.
+            if let Some((phone, _)) = self.loaded.as_ref().and_then(|l| self.store.edited_on_phone(&l.path)) {
+                let painter = ui.painter().with_clip_rect(rect);
+                let galley = painter.layout_no_wrap(format!("Edited on {phone}"), theme::font(11.0), theme::TEAL);
+                let back = egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), galley.size() + egui::vec2(12.0, 6.0));
+                painter.rect_filled(back, 4.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
+                painter.galley(back.min + egui::vec2(6.0, 3.0), galley, theme::TEAL);
+            }
         }
         if self.wb_pick {
             let painter = ui.painter().with_clip_rect(rect);

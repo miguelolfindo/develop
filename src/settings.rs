@@ -30,6 +30,8 @@ pub struct Store {
     /// Keywords and people's names per photo (photos without any are absent).
     keywords: HashMap<PathBuf, Vec<String>>,
     people: HashMap<PathBuf, Vec<String>>,
+    /// Photos whose current edit was made on a phone: its name and when (see dvlp::Sidecar).
+    phone: HashMap<PathBuf, (String, u64)>,
     /// Photos whose data is in the central file rather than a sidecar.
     central: HashSet<PathBuf>,
     central_changed: bool,
@@ -183,6 +185,21 @@ pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
     ok
 }
 
+/// Take an edit made on a phone into the photo's `.dvlp` (see `dvlp::with_phone_edit`: the
+/// photo's earlier edit is kept as a version). Runs off the window's thread; the window sees the
+/// changed file as it sees any outside change. Returns whether the file was changed.
+pub fn apply_phone_edit(photo: &Path, phone_text: &str, phone: &str, saved_at: u64) -> bool {
+    let sidecar = sidecar_path(photo);
+    let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
+    let ours = std::fs::read_to_string(&sidecar).or_else(|_| std::fs::read_to_string(&legacy)).unwrap_or_default();
+    let Some(text) = develop_engine::dvlp::with_phone_edit(&ours, phone_text, phone, saved_at) else { return false };
+    let ok = write_whole(&sidecar, &text);
+    if ok {
+        let _ = std::fs::remove_file(&legacy);
+    }
+    ok
+}
+
 /// A folder's sidecars as read from the disk, not yet taken into a `Store`.
 pub struct FolderRead {
     pub dir: PathBuf,
@@ -236,7 +253,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new() }
+        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -302,7 +319,8 @@ impl Store {
             || self.rating(photo) != side.rating
             || self.versions(photo) != side.versions.as_slice()
             || self.keywords(photo) != side.keywords.as_slice()
-            || self.people(photo) != side.people.as_slice();
+            || self.people(photo) != side.people.as_slice()
+            || self.phone.get(photo) != side.phone.as_ref();
         self.take_sidecar(photo, side);
         self.dirty.remove(photo);
         if !text.is_empty() && self.central.remove(photo) {
@@ -357,6 +375,10 @@ impl Store {
         match side.keywords.is_empty() {
             true => self.keywords.remove(&photo),
             false => self.keywords.insert(photo.clone(), side.keywords),
+        };
+        match side.phone {
+            Some(p) => self.phone.insert(photo.clone(), p),
+            None => self.phone.remove(&photo),
         };
         match side.people.is_empty() {
             true => self.people.remove(&photo),
@@ -456,12 +478,20 @@ impl Store {
     pub fn update(&mut self, photo: &Path, current: &Saved, defaults: &Saved) {
         if current == defaults {
             if self.photos.remove(photo).is_some() {
+                self.phone.remove(photo);
                 self.touch(photo);
             }
         } else if self.photos.get(photo) != Some(current) {
             self.photos.insert(photo.to_path_buf(), current.clone());
+            // Edited here now: no longer the phone's edit.
+            self.phone.remove(photo);
             self.touch(photo);
         }
+    }
+
+    /// The phone that made the photo's current edit, and when (seconds since 1970).
+    pub fn edited_on_phone(&self, photo: &Path) -> Option<&(String, u64)> {
+        self.phone.get(photo)
     }
 
     /// True while there are changes not yet written.
@@ -508,6 +538,9 @@ impl Store {
             }
             for v in versions {
                 text.push_str(&format!("version\t{}\t{}\t{}\n", clean_name(&v.name), v.time, saved_fields(&v.saved)));
+            }
+            if let Some((name, time)) = self.phone.get(&photo) {
+                text.push_str(&format!("phone\t{}\t{time}\n", clean_name(name)));
             }
             if write_whole(&sidecar, &text) {
                 self.central_changed |= self.central.remove(&photo);
@@ -941,6 +974,7 @@ people	Talia	Miguel
             file: None,
             photos: HashMap::from([(central.clone(), sample())]),
             ratings: HashMap::new(),
+            phone: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),

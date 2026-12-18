@@ -149,28 +149,44 @@ fn edit_path(edits: &Path, rel: &str) -> PathBuf {
     edits.join(format!("{}.dvlp", rel.trim_start_matches(['/', '\\'])))
 }
 
-/// Keep the phone's edit of a photo. It must be a Develop settings file (JSON).
+/// Keep the phone's edit of a photo: a Develop edit file (`.dvlp`, the same one Develop writes
+/// beside each photo), kept as it is, with which phone sent it and when beside it (`.dvlp.json`).
 pub fn save_edit(edits: &Path, rel: &str, body: &[u8], phone: &str) -> Result<u64, String> {
     if body.len() > MAX_EDIT_BYTES {
         return Err("edit too big".into());
     }
-    let settings: serde_json::Value = serde_json::from_slice(body).map_err(|_| "not a Develop settings file".to_string())?;
-    if !settings.is_object() {
-        return Err("not a Develop settings file".into());
+    let text = std::str::from_utf8(body).map_err(|_| "not a Develop edit file (.dvlp)".to_string())?;
+    if !develop_engine::dvlp::is_edit_file(text) {
+        return Err("not a Develop edit file (.dvlp)".into());
     }
     let path = edit_path(edits, rel);
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("could not keep the edit: {e}"))?;
     let saved = now();
-    let wrapped = serde_json::json!({ "photo": rel, "saved": saved, "by": phone, "settings": settings });
-    let temp = path.with_extension("part");
-    std::fs::write(&temp, serde_json::to_vec_pretty(&wrapped).unwrap_or_default()).map_err(|e| format!("could not keep the edit: {e}"))?;
-    std::fs::rename(&temp, &path).map_err(|e| format!("could not keep the edit: {e}"))?;
+    let about = serde_json::json!({ "photo": rel, "saved": saved, "by": phone });
+    let keep = |path: &Path, bytes: &[u8]| -> Result<(), String> {
+        let temp = path.with_extension("part");
+        std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, path)).map_err(|e| format!("could not keep the edit: {e}"))
+    };
+    keep(&path, text.as_bytes())?;
+    keep(&about_path(&path), &serde_json::to_vec_pretty(&about).unwrap_or_default())?;
     Ok(saved)
 }
 
-pub fn load_edit(edits: &Path, rel: &str) -> Option<Vec<u8>> {
-    std::fs::read(edit_path(edits, rel)).ok()
+/// Where the note of which phone sent an edit, and when, is kept.
+fn about_path(edit: &Path) -> PathBuf {
+    let mut name = edit.as_os_str().to_owned();
+    name.push(".json");
+    PathBuf::from(name)
 }
+
+/// The phone's edit file of a photo, with which phone sent it and when (seconds since 1970).
+pub fn load_edit_with(edits: &Path, rel: &str) -> Option<(Vec<u8>, String, u64)> {
+    let path = edit_path(edits, rel);
+    let bytes = std::fs::read(&path).ok()?;
+    let about: serde_json::Value = std::fs::read(about_path(&path)).ok().and_then(|b| serde_json::from_slice(&b).ok())?;
+    Some((bytes, about["by"].as_str().unwrap_or("a phone").to_owned(), about["saved"].as_u64().unwrap_or(0)))
+}
+
 
 /// The photos whose phone edits changed after `since` (seconds since 1970), for a phone or a
 /// computer catching up.
@@ -182,10 +198,10 @@ pub fn changed_since(edits: &Path, since: u64) -> Vec<serde_json::Value> {
             let Ok(meta) = e.metadata() else { continue };
             if meta.is_dir() {
                 walk(&path, since, out);
-            } else if path.extension().is_some_and(|x| x == "dvlp") {
-                let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-                if modified > since {
-                    if let Some(v) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+            } else if path.to_string_lossy().ends_with(".dvlp.json") {
+                // The note beside each edit: which photo, which phone, when.
+                if let Some(v) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+                    if v["saved"].as_u64().is_some_and(|t| t > since) {
                         out.push(serde_json::json!({ "photo": v["photo"], "saved": v["saved"], "by": v["by"] }));
                     }
                 }

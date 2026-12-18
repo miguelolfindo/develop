@@ -1141,6 +1141,13 @@ impl Filmstrip {
                 painter.rect(icon, 1.0, egui::Color32::from_rgb(0x11, 0x13, 0x17), egui::Stroke::new(1.0_f32, theme::TEAL));
                 painter.galley(egui::pos2(back.min.x + 15.0, back.min.y + 2.0), galley, theme::TEAL);
             }
+            // Edited on a phone (Develop mobile) and not since here.
+            if store.edited_on_phone(&item.path).is_some() {
+                let galley = painter.layout_no_wrap("PHONE".to_owned(), theme::bold(8.5), theme::TEAL);
+                let back = egui::Rect::from_min_size(card.left_top() + egui::vec2(5.0, 5.0), galley.size() + egui::vec2(8.0, 4.0));
+                painter.rect(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.5)));
+                painter.galley(back.min + egui::vec2(4.0, 2.0), galley, theme::TEAL);
+            }
             let rating = store.rating(&item.path);
             if rating > 0 {
                 let galley = painter.layout_no_wrap(stars(rating), theme::font(10.0), theme::ACCENT);

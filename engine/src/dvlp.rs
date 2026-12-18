@@ -196,6 +196,9 @@ pub struct Sidecar {
     pub keywords: Vec<String>,
     /// Names of the people in the photo (see people.rs); plain words, no face data.
     pub people: Vec<String>,
+    /// The edit came from Develop mobile: the phone's name and when it was saved there
+    /// (seconds since 1970). A `phone` line; cleared when the photo is edited here again.
+    pub phone: Option<(String, u64)>,
 }
 
 /// Words for the keywords and people lines: no tabs or line breaks, at most 60 characters, no
@@ -222,6 +225,9 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             out.keywords = clean_words(rest.split('\t').map(str::to_owned));
         } else if let Some(rest) = line.strip_prefix("people\t") {
             out.people = clean_words(rest.split('\t').map(str::to_owned));
+        } else if let Some(rest) = line.strip_prefix("phone\t") {
+            let (name, time) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
+            out.phone = Some((clean_name(name), time.trim().parse().unwrap_or(0)));
         } else if let Some(rest) = line.strip_prefix("version\t") {
             // version <tab> name <tab> time <tab> settings fields
             let mut parts = rest.splitn(3, '\t');
@@ -233,4 +239,81 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
         }
     }
     out
+}
+
+/// Whether `text` is an edit file Develop can use: the header, then settings (or at least a
+/// rating, keywords or versions). What Develop mobile sends the server must be one.
+pub fn is_edit_file(text: &str) -> bool {
+    if text.lines().next().map(str::trim_end) != Some(SIDECAR_HEADER) {
+        return false;
+    }
+    let side = parse_sidecar(text);
+    side.saved.is_some() || side.rating > 0 || !side.keywords.is_empty() || !side.versions.is_empty()
+}
+
+/// A photo's edit file with an edit made on a phone taken in: the phone's settings become the
+/// photo's, and what the photo had before is kept as a saved version (nothing is lost); a rating
+/// or keywords given on the phone are added; a `phone` line says which phone and when. None when
+/// `ours` already holds this phone edit or a newer one.
+pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64) -> Option<String> {
+    let mine = parse_sidecar(ours);
+    if mine.phone.as_ref().is_some_and(|(_, t)| *t >= saved_at) {
+        return None;
+    }
+    let theirs = parse_sidecar(phone_text);
+    let mut lines = vec![SIDECAR_HEADER.to_owned()];
+    let settings = theirs.saved.clone().or_else(|| mine.saved.clone());
+    if let Some(s) = &settings {
+        lines.push(format!("settings\t{}", saved_fields(s)));
+    }
+    let rating = if theirs.rating > 0 { theirs.rating } else { mine.rating };
+    if rating > 0 {
+        lines.push(format!("rating\t{rating}"));
+    }
+    let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
+    if !keywords.is_empty() {
+        lines.push(format!("keywords\t{}", keywords.join("\t")));
+    }
+    if !mine.people.is_empty() {
+        lines.push(format!("people\t{}", mine.people.join("\t")));
+    }
+    let mut versions = mine.versions.clone();
+    if let (Some(before), Some(after)) = (&mine.saved, &theirs.saved) {
+        if before != after {
+            versions.push(Version { name: clean_name(&format!("Before the edit on {phone}")), time: now_seconds(), saved: before.clone() });
+        }
+    }
+    let new: Vec<Version> = theirs.versions.iter().filter(|v| !versions.iter().any(|m| m.name == v.name && m.time == v.time)).cloned().collect();
+    versions.extend(new);
+    for v in &versions {
+        lines.push(format!("version\t{}\t{}\t{}", clean_name(&v.name), v.time, saved_fields(&v.saved)));
+    }
+    lines.push(format!("phone\t{}\t{saved_at}", clean_name(phone)));
+    Some(lines.join("\n") + "\n")
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_edit_keeps_the_earlier_edit_as_a_version() {
+        let mut desk = Saved { values: [0.0; VALUES], ..parse_sidecar(&format!("{SIDECAR_HEADER}\n")).saved.unwrap_or_else(|| parse_line("p\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tDefault").unwrap().1) };
+        desk.values[1] = 0.5;
+        let mut phone = desk.clone();
+        phone.values[1] = -1.0;
+        let ours = format!("{SIDECAR_HEADER}\nsettings\t{}\nrating\t2\nkeywords\tbeach\n", saved_fields(&desk));
+        let theirs = format!("{SIDECAR_HEADER}\nsettings\t{}\nkeywords\tsunset\n", saved_fields(&phone));
+        let text = with_phone_edit(&ours, &theirs, "Pixel", 100).unwrap();
+        let side = parse_sidecar(&text);
+        assert_eq!(side.saved.as_ref(), Some(&phone), "the phone's edit is the photo's now");
+        assert_eq!(side.versions.len(), 1);
+        assert_eq!(side.versions[0].saved, desk, "the desktop edit is kept");
+        assert_eq!(side.rating, 2);
+        assert_eq!(side.keywords, vec!["beach".to_owned(), "sunset".to_owned()]);
+        assert_eq!(side.phone, Some(("Pixel".to_owned(), 100)));
+        assert!(with_phone_edit(&text, &theirs, "Pixel", 100).is_none(), "the same phone edit is taken in once");
+        assert!(!is_edit_file("{\"exposure\": 1}"));
+        assert!(is_edit_file(&theirs));
+    }
 }

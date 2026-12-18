@@ -188,26 +188,44 @@ fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &At
     let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
     while !stopped() {
         if let Ok((now, edits)) = helper::phone_edits_since(joined, since) {
-            let mut kept = 0;
-            for (rel, bytes) in edits {
-                if rel.split(['/', '\\']).any(|p| p == ".." || p.is_empty() || p.contains(':')) {
+            let mut applied = 0;
+            for edit in edits {
+                if edit.photo.split(['/', '\\']).any(|p| p == ".." || p.is_empty() || p.contains(':')) {
                     continue;
                 }
-                let path = dir.join(format!("{rel}.dvlp"));
-                if path.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(&path, bytes).is_ok() {
-                    kept += 1;
+                // The photo here: the server's path through the folders matched when joining.
+                let Some(photo) = local_photo(joined, &edit.photo) else { continue };
+                if photo.is_file() && crate::settings::apply_phone_edit(&photo, &edit.text, &edit.by, edit.saved) {
+                    applied += 1;
                 }
             }
-            status.lock().unwrap().phone_edits += kept;
+            status.lock().unwrap().phone_edits += applied;
             since = now;
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(&since_file, since.to_string());
         }
-        for _ in 0..60 {
+        // Every 20 seconds: a phone edit shows here soon after it is saved.
+        for _ in 0..20 {
             if stopped() {
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+}
+
+/// Where a photo on the server (its path there) is on this computer: through the longest
+/// matching folder of those matched when joining.
+fn local_photo(joined: &helper::Joined, rel: &str) -> Option<PathBuf> {
+    let rel = rel.replace('\\', "/");
+    joined
+        .folders
+        .iter()
+        .filter_map(|(server, local)| {
+            let server = server.trim_matches('/');
+            let rest = if server.is_empty() { Some(rel.as_str()) } else { rel.strip_prefix(server).and_then(|r| r.strip_prefix('/')) }?;
+            Some((server.len(), rest.split('/').fold(local.clone(), |p, part| p.join(part))))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, p)| p)
 }

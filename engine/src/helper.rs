@@ -193,7 +193,16 @@ pub fn find_and_join(folders: &[PathBuf], name: &str) -> Result<Joined, String> 
 
 /// The edits made on the phone since `since` (seconds since 1970), each with its photo's path
 /// in the library and the server's time now (the next `since`).
-pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<(String, Vec<u8>)>), String> {
+/// An edit made on a phone, as the server keeps it: the photo (its path on the server), the edit
+/// file (`.dvlp`), which phone, and when it was saved there.
+pub struct PhoneEdit {
+    pub photo: String,
+    pub text: String,
+    pub by: String,
+    pub saved: u64,
+}
+
+pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<PhoneEdit>), String> {
     let agent = agent();
     let mut r = agent.get(format!("{}/v1/edits/changed?since={since}", j.server)).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
     if r.status().as_u16() != 200 {
@@ -207,15 +216,18 @@ pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<(String, Ve
         let url = format!("{}/v1/edits?path={}", j.server, percent_encode(rel));
         let Ok(mut r) = agent.get(url).header("X-Develop-Key", &j.key).call() else { continue };
         if r.status().as_u16() == 200 {
-            if let Ok(bytes) = r.body_mut().read_to_vec() {
-                out.push((rel.to_string(), bytes));
+            if let Ok(text) = r.body_mut().read_to_string() {
+                // Edits from phone builds before the shared format (JSON) are not edit files.
+                if crate::dvlp::is_edit_file(&text) {
+                    out.push(PhoneEdit { photo: rel.to_string(), text, by: e["by"].as_str().unwrap_or("a phone").to_owned(), saved: e["saved"].as_u64().unwrap_or(0) });
+                }
             }
         }
     }
     Ok((now, out))
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
