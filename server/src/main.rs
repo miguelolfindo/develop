@@ -28,7 +28,6 @@ use develop_engine::helper::{self, LEASE};
 use develop_engine::{files, workcopy};
 use tiny_http::{Header, Method, Request, Response};
 
-const RAW_EXTENSIONS: &[&str] = &["arw", "srf", "sr2", "dng", "cr2", "cr3", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "3fr", "iiq", "erf", "kdc", "mos", "mrw", "x3f"];
 /// After this many helpers dropped a job, the server stops handing it out and reports it.
 const MAX_TRIES: u32 = 3;
 /// Name the server uses for itself in the queue.
@@ -645,6 +644,21 @@ fn handle(s: &Server, mut r: Request) {
         (Method::Get, ["v1", "list"]) => list(s, &query(&url, "dir").unwrap_or_default()),
         (Method::Get, ["v1", "copy"]) => {
             let rel = query(&url, "path").unwrap_or_default();
+            if who != Who::Helper && shown(s, &rel) {
+                if let Ok(path) = resolve(s, &rel).and_then(|p| if is_picture(&p) { Ok(p) } else { Err((0, String::new())) }) {
+                    let answer = std::fs::metadata(&path).map_err(|_| (404, "no such photo".to_string())).and_then(|m| picture_copy(s, &rel, &path, &m));
+                    match answer.and_then(|(f, t)| std::fs::File::open(&f).map(|f| (f, t)).map_err(|e| (500, e.to_string()))) {
+                        Ok((file, mime)) => {
+                            let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", mime).unwrap()).with_header(Header::from_bytes("X-Develop-Copy", "picture").unwrap()));
+                            return;
+                        }
+                        Err((code, e)) => {
+                            let _ = r.respond(json(code, serde_json::json!({ "error": e })));
+                            return;
+                        }
+                    }
+                }
+            }
             match if who == Who::Helper || shown(s, &rel) { copy(s, &rel) } else { Err((404, "no such photo".into())) } {
                 Ok(Some(file)) => {
                     let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
@@ -813,8 +827,45 @@ fn resolve(s: &Server, rel: &str) -> Result<PathBuf, (u16, String)> {
     Ok(s.real(rel))
 }
 
+/// A finished picture (JPEG, HEIC, PNG, TIFF): shown and opened as it is, no working copy to make.
+fn is_picture(p: &Path) -> bool {
+    files::PICTURE_EXTENSIONS.contains(&files::extension_of(p).as_str())
+}
+
+/// A camera raw (every format Develop's decoder reads, and DNG): its working copy is made on the queue.
 fn is_raw(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| RAW_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    !is_picture(p) && files::is_raw(p)
+}
+
+/// HEIC can't be decoded on every system the server runs on, but every phone opens it: it is sent as it is.
+fn is_heic(p: &Path) -> bool {
+    matches!(files::extension_of(p).as_str(), "heic" | "heif")
+}
+
+/// The copy of a finished picture for the phone: HEIC as it is; anything else upright, at most
+/// the working copy's size, as a JPEG (kept with the working copies). Fast, so made when asked.
+fn picture_copy(s: &Server, rel: &str, path: &Path, meta: &std::fs::Metadata) -> Result<(PathBuf, &'static str), (u16, String)> {
+    if is_heic(path) {
+        return Ok((path.to_path_buf(), "image/heic"));
+    }
+    let key = cache_key(&format!("picture|{rel}"), meta);
+    let file = s.cache.join(&key[..2]).join(format!("{key}.jpg"));
+    if file.exists() {
+        let _ = std::fs::File::options().write(true).open(&file).and_then(|w| w.set_modified(std::time::SystemTime::now()));
+        return Ok((file, "image/jpeg"));
+    }
+    // Never enlarged: a smaller picture keeps its own size.
+    let long = image::image_dimensions(path).map_or(workcopy::LONG, |(w, h)| w.max(h).min(workcopy::LONG));
+    let picture = files::preview(path, long).ok_or((500, "could not open the picture".to_string()))?;
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&picture).map_err(|e| (500, e.to_string()))?;
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| (500, e.to_string()))?;
+    let temp = file.with_extension("part");
+    std::fs::write(&temp, &bytes).and_then(|_| std::fs::rename(&temp, &file)).map_err(|e| (500, e.to_string()))?;
+    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit.load(Ordering::Relaxed) {
+        trim_cache(s);
+    }
+    Ok((file, "image/jpeg"))
 }
 
 /// Where the working copy of a raw is kept: named after the file's path, size and date, so an
@@ -836,7 +887,7 @@ fn cache_path(s: &Server, key: &str) -> PathBuf {
 fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let photo = s.photo_folders.lock().unwrap().clone();
     if dir.trim_matches(['/', '\\']).is_empty() && !photo.is_empty() {
-        return json(200, serde_json::json!({ "dir": "", "dirs": photo, "raws": [] }));
+        return json(200, serde_json::json!({ "dir": "", "dirs": photo, "photos": [], "raws": [] }));
     }
     if !shown(s, dir) {
         return json(404, serde_json::json!({ "error": "no such folder" }));
@@ -846,7 +897,7 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         Err((c, e)) => return json(c, serde_json::json!({ "error": e })),
     };
     let Ok(entries) = std::fs::read_dir(&folder) else { return json(404, serde_json::json!({ "error": "no such folder" })) };
-    let (mut dirs, mut raws) = (Vec::new(), Vec::new());
+    let (mut dirs, mut raws, mut photos) = (Vec::new(), Vec::new(), Vec::new());
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name.starts_with('@') || name.starts_with('#') {
@@ -855,15 +906,22 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
             dirs.push(serde_json::json!(name));
-        } else if is_raw(&e.path()) {
+        } else if is_raw(&e.path()) || is_picture(&e.path()) {
+            let raw = is_raw(&e.path());
             let rel = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
-            let ready = cache_path(s, &cache_key(&rel, &meta)).exists();
-            raws.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready }));
+            let ready = !raw || cache_path(s, &cache_key(&rel, &meta)).exists();
+            let kind = files::extension_of(&e.path()).to_uppercase();
+            photos.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw }));
+            if raw {
+                raws.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready }));
+            }
         }
     }
     dirs.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     raws.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "raws": raws }))
+    photos.sort_by(|a, b| files::natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
+    // "raws" stays for phone builds from before pictures were listed.
+    json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "photos": photos, "raws": raws }))
 }
 
 /// A small JPEG of a photo for the phone's grid: the preview the camera put inside the raw (no
@@ -989,6 +1047,11 @@ fn want(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
             bad += 1;
             continue;
         };
+        if is_picture(&path) {
+            // Made when the phone asks, in a moment.
+            ready += 1;
+            continue;
+        }
         if !is_raw(&path) {
             bad += 1;
             continue;
