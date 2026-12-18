@@ -1,6 +1,6 @@
 # Develop server: makes working copies of a photo library's raws for Develop on the phone.
-# The develop-server program is built beforehand and copied in (building Rust on a small file
-# server takes too long). Tailscale is installed from its own Debian package source, for the
+# The develop-server program is built beforehand and copied in (by the "Server image" workflow;
+# see .github/workflows/server-image.yml). Tailscale comes from its own Debian package source, for the
 # optional remote access.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update \
