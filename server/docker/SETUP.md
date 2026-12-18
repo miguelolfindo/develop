@@ -103,8 +103,11 @@ rights beyond reading files). Optional `cpuset` and `mem_limit` lines are there 
 - Threads follow the cores and memory available inside the container. `--threads`,
   `--cache-limit-gb` and `--idle-below` (percent busy, default 25) can be added as the command;
   the space chosen on the page wins over `--cache-limit-gb`.
-- Ports: 8740 (TCP, or `--port`) for the page, phones and computers; 8741 (UDP) for computers
-  finding the server. That's why the container uses the host's network. The server's own
-  Tailscale uses any free port.
+- Ports: 8740 (TCP, or `--port`) for the page, phones and computers; 8741 (UDP, or
+  `--discovery-port`) for computers and phones finding the server. That's why the container uses
+  the host's network. If you change the discovery port, start Develop on computers with
+  `DEVELOP_DISCOVERY_PORT` set to it, or give them the server's address with `DEVELOP_SERVER`
+  (for example `http://192.168.1.20:8740`); the phone can always take a typed address. The
+  server's own Tailscale uses any free port.
 - Computers prove they can read the library before they may help: the server finds their
   library folders by a few photos they name, then asks for a fingerprint of part of one.

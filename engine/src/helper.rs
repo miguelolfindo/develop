@@ -86,6 +86,8 @@ fn find_samples(root: &Path, dir: &Path, depth: u32, out: &mut Vec<serde_json::V
 
 /// Ask the home network for Develop servers. Returns their addresses.
 pub fn discover(wait: Duration) -> Vec<String> {
+    // DEVELOP_DISCOVERY_PORT: for a server started with another --discovery-port.
+    let port = std::env::var("DEVELOP_DISCOVERY_PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(DISCOVERY_PORT);
     let mut found = Vec::new();
     let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return found };
     let _ = socket.set_broadcast(true);
@@ -93,8 +95,8 @@ pub fn discover(wait: Duration) -> Vec<String> {
     let started = Instant::now();
     let mut buf = [0u8; 1024];
     while started.elapsed() < wait && found.is_empty() {
-        let _ = socket.send_to(DISCOVERY_ASK, ("255.255.255.255", DISCOVERY_PORT));
-        let _ = socket.send_to(DISCOVERY_ASK, ("127.0.0.1", DISCOVERY_PORT));
+        let _ = socket.send_to(DISCOVERY_ASK, ("255.255.255.255", port));
+        let _ = socket.send_to(DISCOVERY_ASK, ("127.0.0.1", port));
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
             let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };

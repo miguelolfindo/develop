@@ -503,3 +503,101 @@ pub fn capture_date(path: &Path) -> String {
     date_text(seconds)
 }
 
+// ---- previews inside raw files (no raw decoding) ----
+
+/// Turn a picture upright by its EXIF orientation.
+pub fn upright(image: image::DynamicImage, orientation: u16) -> image::DynamicImage {
+    match orientation {
+        3 => image.rotate180(),
+        6 => image.rotate90(),
+        8 => image.rotate270(),
+        _ => image,
+    }
+}
+
+/// The width and height a JPEG says it has, from its frame header (no decoding).
+pub fn jpeg_size(head: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2;
+    while i + 9 < head.len() {
+        if head[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = head[i + 1];
+        // Start of frame (baseline, progressive...), not DHT (C4), JPG (C8) or DAC (CC).
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            let h = u16::from_be_bytes([head[i + 5], head[i + 6]]) as u32;
+            let w = u16::from_be_bytes([head[i + 7], head[i + 8]]) as u32;
+            return Some((w, h));
+        }
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) || marker == 0xFF {
+            i += if marker == 0xFF { 1 } else { 2 };
+            continue;
+        }
+        let len = u16::from_be_bytes([head[i + 2], head[i + 3]]) as usize;
+        i += 2 + len;
+    }
+    None
+}
+
+/// A picture of the photo for analysis (faces, content), long side at most `max_side`, upright:
+/// the smallest preview inside a raw file that is still at least that big (many raw files hold
+/// a full-size one too, which takes ten times as long to decode), or the picture itself. Fast:
+/// no raw decoding.
+pub fn preview(path: &Path, max_side: u32) -> Option<image::RgbImage> {
+    preview_as(path, max_side, true)
+}
+
+/// The same picture with more detail, for small faces: the smallest preview at least `side`
+/// across (the biggest there is when none are), at its own size.
+pub fn preview_large(path: &Path, side: u32) -> Option<image::RgbImage> {
+    preview_as(path, side, false)
+}
+
+fn preview_as(path: &Path, max_side: u32, resize: bool) -> Option<image::RgbImage> {
+    let info = tiff_info(path);
+    let orientation = info.as_ref().map_or(1, |i| i.orientation);
+    let finish = |decoded: image::DynamicImage| upright(if resize { decoded.thumbnail(max_side, max_side) } else { decoded }, orientation).to_rgb8();
+    if !is_raw(path) {
+        return crate::heic::open_picture(path).ok().map(finish);
+    }
+    let mut file = File::open(path).ok()?;
+    // Each preview's size, from the start of its header.
+    let mut sized: Vec<(u64, u64, Option<(u32, u32)>)> = info?
+        .jpegs
+        .into_iter()
+        .map(|(offset, len)| {
+            let mut head = vec![0u8; (len as usize).min(64 * 1024)];
+            let size = (file.seek(SeekFrom::Start(offset)).is_ok() && file.read_exact(&mut head).is_ok()).then(|| jpeg_size(&head)).flatten();
+            (offset, len, size)
+        })
+        .collect();
+    // Big enough ones first, smallest of those first; then the rest, largest first.
+    let big_enough = |s: &Option<(u32, u32)>| s.is_some_and(|(w, h)| w.max(h) >= max_side);
+    sized.sort_by_key(|(_, len, size)| {
+        let area = size.map_or(*len, |(w, h)| w as u64 * h as u64);
+        if big_enough(size) { (0, area) } else { (1, u64::MAX - area) }
+    });
+    for (offset, len, _) in sized {
+        let mut bytes = vec![0u8; len as usize];
+        if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut bytes).is_err() {
+            continue;
+        }
+        if let Ok(decoded) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg) {
+            return Some(finish(decoded));
+        }
+    }
+    decoder_preview(path).map(finish)
+}
+
+/// The embedded preview of a raw file, as the decoder finds it.
+pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
+    let source = rawler::rawsource::RawSource::new(path).ok()?;
+    let decoder = rawler::get_decoder(&source).ok()?;
+    let params = rawler::decoders::RawDecodeParams::default();
+    decoder
+        .preview_image(&source, &params)
+        .ok()
+        .flatten()
+        .or_else(|| decoder.thumbnail_image(&source, &params).ok().flatten())
+}

@@ -61,7 +61,7 @@ async function refresh(){
  document.getElementById('made').textContent=s.made+' since the server started';
  document.getElementById('waiting').textContent=s.waiting+(s.waiting_for_phone?' ('+s.waiting_for_phone+' for the phone now)':'');
  limitGb=s.cache_limit/1e9;
- document.getElementById('cache').textContent=(s.cache_bytes/1e9).toFixed(1)+' of '+(s.cache_limit/1e9).toFixed(0)+' GB';
+ document.getElementById('cache').textContent=(s.cache_bytes<1e9?Math.round(s.cache_bytes/1e6)+' MB':(s.cache_bytes/1e9).toFixed(1)+' GB')+' of '+(s.cache_limit/1e9).toFixed(0)+' GB';
  document.getElementById('pause').textContent=s.paused?'Resume':'Pause';
  document.getElementById('helpers').innerHTML=s.helpers.length?'Helping: '+s.helpers.map(h=>esc(h.name==='server'?'this server':h.name)+' ('+h.made+', '+ago(h.last_seen_seconds_ago)+')').join(', '):'';
  const cb=document.getElementById('codebox');

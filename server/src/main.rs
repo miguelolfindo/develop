@@ -3,8 +3,8 @@
 //! decode the raws and send the pictures back. The server makes copies itself only while its
 //! host has nothing else to do.
 //!
-//! `develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb N] [--threads N]
-//!                [--idle-below 25] [--no-self]`
+//! `develop-server --library DIR --data DIR [--port 8740] [--discovery-port 8741]
+//!                [--cache-limit-gb N] [--threads N] [--idle-below 25] [--no-self] [--find-mounts]`
 //!
 //! Nothing about the machine is assumed: the threads follow its processor cores and memory, and
 //! the space kept for copies follows the free space (both can be set; the space also on the
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use develop_engine::helper::{self, LEASE};
-use develop_engine::workcopy;
+use develop_engine::{files, workcopy};
 use tiny_http::{Header, Method, Request, Response};
 
 const RAW_EXTENSIONS: &[&str] = &["arw", "srf", "sr2", "dng", "cr2", "cr3", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "3fr", "iiq", "erf", "kdc", "mos", "mrw", "x3f"];
@@ -45,6 +45,10 @@ struct Job {
     held: Option<(String, Instant)>,
     tries: u32,
     queued: Instant,
+    /// When a phone last opened this photo: the most recently opened is made first.
+    asked: Option<Instant>,
+    /// When the one making it started.
+    started: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -62,6 +66,11 @@ struct Queue {
     helpers: HashMap<String, HelperInfo>,
     failed: HashMap<String, String>,
     made: u32,
+    /// Copies made, newest last, numbered: phones ask for those after the number they last saw.
+    ready: std::collections::VecDeque<(u64, String)>,
+    ready_seq: u64,
+    /// About how long making one copy takes here (seconds, a running average).
+    per_copy: f32,
 }
 
 struct Server {
@@ -81,6 +90,10 @@ struct Server {
     /// the whole library. Kept in the data folder.
     photo_folders: Mutex<Vec<String>>,
     queue: Mutex<Queue>,
+    /// Woken when a copy is made, for phones waiting to hear about it.
+    made_signal: std::sync::Condvar,
+    /// Whether computers can find the server by themselves (its discovery port was free).
+    discoverable: AtomicBool,
     /// Paused from the setup page (kept between restarts).
     paused: AtomicBool,
     cache_limit: AtomicU64,
@@ -96,7 +109,7 @@ fn main() {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (Some(library), Some(data)) = (value("--library").map(PathBuf::from), value("--data").map(PathBuf::from)) else {
-        eprintln!("usage: develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb N] [--threads N] [--idle-below 25] [--no-self]");
+        eprintln!("usage: develop-server --library DIR --data DIR [--port 8740] [--discovery-port 8741] [--cache-limit-gb N] [--threads N] [--idle-below 25] [--no-self] [--find-mounts]");
         std::process::exit(2);
     };
     // How many processor threads the server's own copies may use (decoding, compressing): as
@@ -104,6 +117,7 @@ fn main() {
     let threads = value("--threads").and_then(|t| t.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or_else(auto_threads);
     std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
     let port: u16 = value("--port").and_then(|p| p.parse().ok()).unwrap_or(8740);
+    let discovery_port: u16 = value("--discovery-port").and_then(|p| p.parse().ok()).unwrap_or(helper::DISCOVERY_PORT);
     let idle_below: f32 = value("--idle-below").and_then(|p| p.parse().ok()).unwrap_or(25.0);
     let cache = data.join("cache");
     std::fs::create_dir_all(&cache).unwrap_or_else(|e| die(&format!("data folder {}: {e}", data.display())));
@@ -128,6 +142,8 @@ fn main() {
         checks: Mutex::new(HashMap::new()),
         photo_folders: Mutex::new(std::fs::read(data.join("photo-folders.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
         queue: Mutex::new(Queue { next_id: 1, ..Default::default() }),
+        made_signal: std::sync::Condvar::new(),
+        discoverable: AtomicBool::new(true),
         paused: AtomicBool::new(paused),
         cache_limit: AtomicU64::new(cache_limit),
         phones: phones::Phones::load(&data),
@@ -139,13 +155,15 @@ fn main() {
     println!("develop-server {} (working copies {}) on port {port}, photo folders [{}], {threads} threads, {:.0} GB for copies", env!("CARGO_PKG_VERSION"), workcopy::version(), server.roots.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(", "), cache_limit as f64 / 1e9);
     {
         let id = server.id.clone();
-        std::thread::spawn(move || answer_discovery(&id, port));
+        let server = server.clone();
+        std::thread::spawn(move || answer_discovery(&server, &id, port, discovery_port));
     }
     if !has("--no-self") {
         let server = server.clone();
         std::thread::spawn(move || self_worker(&server, idle_below));
     }
-    let threads: Vec<_> = (0..8)
+    // Enough for phones waiting to hear about new copies, beside everything else.
+    let threads: Vec<_> = (0..16)
         .map(|_| {
             let (http, server) = (http.clone(), server.clone());
             std::thread::spawn(move || {
@@ -488,9 +506,12 @@ fn shown(s: &Server, rel: &str) -> bool {
     list.is_empty() || list.iter().any(|p| inside(&rel, p))
 }
 
-fn answer_discovery(library_id: &str, port: u16) {
-    let Ok(socket) = std::net::UdpSocket::bind(("0.0.0.0", helper::DISCOVERY_PORT)) else {
-        eprintln!("develop-server: discovery port {} is taken; helpers need the address", helper::DISCOVERY_PORT);
+/// Answer computers and phones looking for the server. If the port is taken, the server still
+/// works; Develop then needs its address (DEVELOP_SERVER on computers, typed on the phone).
+fn answer_discovery(s: &Server, library_id: &str, port: u16, discovery_port: u16) {
+    let Ok(socket) = std::net::UdpSocket::bind(("0.0.0.0", discovery_port)) else {
+        eprintln!("develop-server: discovery port {discovery_port} is taken, so computers can't find the server by themselves; give them its address, or choose another port with --discovery-port");
+        s.discoverable.store(false, Ordering::Relaxed);
         return;
     };
     let reply = serde_json::to_vec(&serde_json::json!({ "app": "develop-server", "library_id": library_id, "port": port, "workcopy": workcopy::version() })).unwrap_or_default();
@@ -629,11 +650,34 @@ fn handle(s: &Server, mut r: Request) {
                     let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
                     return;
                 }
-                Ok(None) => json(202, serde_json::json!({ "state": if s.paused.load(Ordering::Relaxed) { "paused" } else { "queued" } })),
+                Ok(None) => {
+                    let q = s.queue.lock().unwrap();
+                    let rel = rel.trim_start_matches(['/', '\\']);
+                    let mine = queue_state(&q).into_iter().find(|j| j["path"].as_str() == Some(rel)).unwrap_or_default();
+                    let mut v = serde_json::json!({ "state": if s.paused.load(Ordering::Relaxed) { "paused" } else { "queued" }, "seconds_per_copy": q.per_copy });
+                    for k in ["place", "by", "seconds"] {
+                        if !mine[k].is_null() {
+                            v[k] = mine[k].clone();
+                        }
+                    }
+                    if mine["state"] == "making" {
+                        v["state"] = serde_json::json!("making");
+                    }
+                    json(202, v)
+                }
                 Err((code, e)) => json(code, serde_json::json!({ "error": e })),
             }
         }
         (Method::Post, ["v1", "want"]) => want(s, &body),
+        (Method::Get, ["v1", "changes"]) => changes(s, query(&url, "since").and_then(|v| v.parse().ok()).unwrap_or(0), query(&url, "wait").and_then(|v| v.parse().ok()).unwrap_or(0)),
+        (Method::Get, ["v1", "thumb"]) => {
+            let rel = query(&url, "path").unwrap_or_default();
+            let size = query(&url, "size").and_then(|v| v.parse::<u32>().ok()).unwrap_or(320).clamp(64, 1024);
+            match if shown(s, &rel) { thumb(s, &rel, size) } else { Err((404, "no such photo".into())) } {
+                Ok(bytes) => Response::from_data(bytes).with_header(Header::from_bytes("Content-Type", "image/jpeg").unwrap()),
+                Err((c, e)) => json(c, serde_json::json!({ "error": e })),
+            }
+        }
         (Method::Get, ["v1", "edits"]) => {
             let rel = query(&url, "path").unwrap_or_default();
             match resolve(s, &rel) {
@@ -692,6 +736,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             v["paused"] = serde_json::json!(s.paused.load(Ordering::Relaxed));
             v["cache_bytes"] = serde_json::json!(s.cache_bytes.load(Ordering::Relaxed));
             v["cache_limit"] = serde_json::json!(s.cache_limit.load(Ordering::Relaxed));
+            v["discoverable"] = serde_json::json!(s.discoverable.load(Ordering::Relaxed));
             v["code"] = serde_json::json!(code.as_ref().map(|c| c.0.clone()));
             v["code_seconds"] = serde_json::json!(code.map(|c| c.1));
             v["phones"] = serde_json::json!(s.phones.list().iter().map(|p| serde_json::json!({ "name": p.name, "seen_seconds_ago": phones::now().saturating_sub(p.last_seen) })).collect::<Vec<_>>());
@@ -821,6 +866,25 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "raws": raws }))
 }
 
+/// A small JPEG of a photo for the phone's grid: the preview the camera put inside the raw (no
+/// raw decoding), long side at most `size`, kept in the data folder's `thumbs`.
+fn thumb(s: &Server, rel: &str, size: u32) -> Result<Vec<u8>, (u16, String)> {
+    let path = resolve(s, rel)?;
+    let meta = std::fs::metadata(&path).map_err(|_| (404, "no such photo".to_string()))?;
+    let key = cache_key(&format!("thumb{size}|{rel}"), &meta);
+    let file = s.data.join("thumbs").join(&key[..2]).join(format!("{key}.jpg"));
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Ok(bytes);
+    }
+    let picture = files::preview(&path, size).ok_or((404, "no preview in this photo".to_string()))?;
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&picture).map_err(|e| (500, e.to_string()))?;
+    if file.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) {
+        let _ = std::fs::write(&file, &bytes);
+    }
+    Ok(bytes)
+}
+
 /// The working copy if it is made, else queued for the phone (ahead of everything else).
 fn copy(s: &Server, rel: &str) -> Result<Option<std::fs::File>, (u16, String)> {
     let path = resolve(s, rel)?;
@@ -843,14 +907,73 @@ fn copy(s: &Server, rel: &str) -> Result<Option<std::fs::File>, (u16, String)> {
     Ok(None)
 }
 
+/// Put a copy on the queue. `urgent`: a phone has the photo open now, so it goes ahead of copies
+/// asked for in advance (and of photos opened before it).
 fn enqueue(q: &mut Queue, rel: &str, key: String, bytes: u64, urgent: bool) {
     if let Some(j) = q.jobs.iter_mut().find(|j| j.key == key) {
-        j.urgent |= urgent;
+        if urgent {
+            j.urgent = true;
+            j.asked = Some(Instant::now());
+        }
         return;
     }
     let id = q.next_id;
     q.next_id += 1;
-    q.jobs.push(Job { id, rel: rel.trim_start_matches(['/', '\\']).to_string(), key, bytes, urgent, held: None, tries: 0, queued: Instant::now() });
+    q.jobs.push(Job { id, rel: rel.trim_start_matches(['/', '\\']).to_string(), key, bytes, urgent, held: None, tries: 0, queued: Instant::now(), asked: urgent.then(Instant::now), started: None });
+}
+
+/// The order copies are made in: photos open on a phone first, the most recently opened first;
+/// then the rest in the order asked.
+fn order(j: &Job) -> (bool, std::cmp::Reverse<Option<Instant>>, Instant) {
+    (!j.urgent, std::cmp::Reverse(j.asked), j.queued)
+}
+
+/// Record a finished copy, for phones waiting to hear.
+fn finished(s: &Server, q: &mut Queue, rel: &str, took: Option<Duration>) {
+    q.ready_seq += 1;
+    let seq = q.ready_seq;
+    q.ready.push_back((seq, rel.to_string()));
+    while q.ready.len() > 2000 {
+        q.ready.pop_front();
+    }
+    if let Some(t) = took {
+        let t = t.as_secs_f32();
+        q.per_copy = if q.per_copy == 0.0 { t } else { q.per_copy * 0.8 + t * 0.2 };
+    }
+    s.made_signal.notify_all();
+}
+
+/// Where each waiting copy stands: its place in the queue (1 = next), or who is making it and
+/// for how long.
+fn queue_state(q: &Queue) -> Vec<serde_json::Value> {
+    let mut jobs: Vec<&Job> = q.jobs.iter().collect();
+    jobs.sort_by_key(|j| (j.held.is_none(), order(j)));
+    let mut place = 0;
+    jobs.iter().map(|j| match &j.held {
+        Some((by, _)) => serde_json::json!({ "path": j.rel, "state": "making", "by": by, "seconds": j.started.map_or(0.0, |t| t.elapsed().as_secs_f32()) }),
+        None => {
+            place += 1;
+            serde_json::json!({ "path": j.rel, "state": "waiting", "place": place })
+        }
+    }).collect()
+}
+
+/// What phones poll: the copies made since `since` (a number from the last answer), and where
+/// every waiting copy stands. With `wait`, holds the answer up to that many seconds (at most
+/// 10) until a copy is made.
+fn changes(s: &Server, since: u64, wait: u64) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut q = s.queue.lock().unwrap();
+    if wait > 0 && q.ready_seq <= since {
+        q = s.made_signal.wait_timeout_while(q, Duration::from_secs(wait.min(10)), |q| q.ready_seq <= since).unwrap().0;
+    }
+    let ready: Vec<&String> = q.ready.iter().filter(|(n, _)| *n > since).map(|(_, r)| r).collect();
+    json(200, serde_json::json!({
+        "seq": q.ready_seq,
+        "ready": ready,
+        "queue": queue_state(&q),
+        "seconds_per_copy": q.per_copy,
+        "paused": s.paused.load(Ordering::Relaxed),
+    }))
 }
 
 /// The phone asks for working copies ahead of time (for example, a whole folder).
@@ -908,9 +1031,10 @@ fn claim(s: &Server, who: &str) -> Option<(u64, String, u64)> {
         q.jobs.retain(|j| j.key != key);
         q.failed.insert(key, "every computer that tried it stopped answering".into());
     }
-    let pick = q.jobs.iter().enumerate().filter(|(_, j)| j.held.is_none()).min_by_key(|(_, j)| (!j.urgent, j.queued)).map(|(i, _)| i)?;
+    let pick = q.jobs.iter().enumerate().filter(|(_, j)| j.held.is_none()).min_by_key(|(_, j)| order(j)).map(|(i, _)| i)?;
     let j = &mut q.jobs[pick];
     j.held = Some((who.to_string(), Instant::now()));
+    j.started = Some(Instant::now());
     Some((j.id, j.rel.clone(), j.bytes))
 }
 
@@ -964,10 +1088,10 @@ fn renew(s: &Server, id: u64, who: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 
 /// A helper sent its picture back: compress it and keep it.
 fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
-    let (key, rel, queued) = {
+    let (key, rel, queued, started) = {
         let q = s.queue.lock().unwrap();
         let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return json(404, serde_json::json!({ "error": "no such job (made already?)" })) };
-        (j.key.clone(), j.rel.clone(), j.queued)
+        (j.key.clone(), j.rel.clone(), j.queued, j.started)
     };
     let prepared = match workcopy::from_upload(body) {
         Ok(p) => p,
@@ -978,6 +1102,7 @@ fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor
             let mut q = s.queue.lock().unwrap();
             q.jobs.retain(|j| j.id != id);
             q.made += 1;
+            finished(s, &mut q, &rel, started.map(|t| t.elapsed()));
             let h = q.helpers.entry(who.to_string()).or_default();
             h.made += 1;
             h.seconds += queued.elapsed().as_secs_f32();
@@ -1100,6 +1225,7 @@ fn self_worker(s: &Server, idle_below: f32) {
                     let mut q = s.queue.lock().unwrap();
                     q.jobs.retain(|j| j.id != id);
                     q.made += 1;
+                    finished(s, &mut q, &rel, Some(started.elapsed()));
                     let h = q.helpers.entry(SELF.into()).or_default();
                     h.made += 1;
                     h.seconds += started.elapsed().as_secs_f32();

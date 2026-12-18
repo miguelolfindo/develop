@@ -1231,6 +1231,7 @@ name = "develop-server"
 version = "0.5.5"
 dependencies = [
  "develop-engine",
+ "image 0.25.10",
  "libc",
  "rand",
  "serde_json",
