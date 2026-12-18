@@ -72,6 +72,39 @@ pub struct People {
     /// they were confirmed as. Only counts while the face is still with that person. Saved as a
     /// "+" among the face's "not" entries (which older versions skip).
     sure: std::collections::HashMap<(String, u8), u32>,
+    /// Saving in the background (in the app): the files are written on their own thread, so the
+    /// window never waits on the disk or network. None: saved at once (tools, tests).
+    saver: Option<Saver>,
+}
+
+struct Saver {
+    jobs: std::sync::mpsc::Sender<SaveJob>,
+    /// Saves handed over and not yet taken back in.
+    busy: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// What a save writes, planned under the lock (no disk) by `plan_save`.
+pub struct SaveJob {
+    people: Vec<crate::store::Planned>,
+    faces: Vec<crate::store::Planned>,
+}
+
+/// What a save wrote, for `finish_save`.
+pub struct SaveDone {
+    people: Vec<(crate::store::Place, crate::store::Written)>,
+    faces: Vec<(crate::store::Place, crate::store::Written)>,
+}
+
+impl SaveJob {
+    /// Write the files (slow: the disk or network), with nothing locked.
+    pub fn write(self) -> SaveDone {
+        // A person renamed on another computer since this one read the file is newer there: that
+        // file is left as it is, and its name taken in (see `finish_save`).
+        let newer = |ours: &str, theirs: &str| parse_person(theirs).zip(parse_person(ours)).is_some_and(|(t, o)| t.named.0 > o.named.0);
+        let people = self.people.into_iter().map(|p| (p.place.clone(), crate::store::write_planned_with(p, &newer))).collect();
+        let faces = self.faces.into_iter().map(|p| (p.place.clone(), crate::store::write_planned(p))).collect();
+        SaveDone { people, faces }
+    }
 }
 
 /// A face found again in a photo whose faces were set aside is the set-aside face at least this
@@ -96,7 +129,7 @@ struct Summary {
 
 impl Default for People {
     fn default() -> Self {
-        Self { faces: Vec::new(), people: Vec::new(), next_id: 0, seen: Default::default(), changed: false, face_files: vec![crate::store::Files::new("faces")], people_files: vec![crate::store::Files::new("people")], cache: Default::default(), set_aside: Default::default(), aside_changed: false, sure: Default::default() }
+        Self { faces: Vec::new(), people: Vec::new(), next_id: 0, seen: Default::default(), changed: false, face_files: vec![crate::store::Files::new("faces")], people_files: vec![crate::store::Files::new("people")], cache: Default::default(), set_aside: Default::default(), aside_changed: false, sure: Default::default(), saver: None }
     }
 }
 
@@ -1221,70 +1254,148 @@ impl People {
         if !self.changed {
             return;
         }
-        self.changed = false;
-        // A name given on another computer since this one read it is newer: take it first.
-        for files in &self.people_files {
-            if !files.place.shared() {
-                continue;
+        let Some(saver) = &self.saver else {
+            let done = self.plan_save().write();
+            self.finish_save(done);
+            return;
+        };
+        // One save at a time: changes made meanwhile are saved when this one is taken back in.
+        if saver.busy.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            return;
+        }
+        let busy = saver.busy.clone();
+        let jobs = saver.jobs.clone();
+        let job = self.plan_save();
+        busy.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Err(back) = jobs.send(job) {
+            busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            self.saver = None;
+            let done = back.0.write();
+            self.finish_save(done);
+        }
+    }
+
+    /// Save in the background from now on: a thread writes what `save` plans, then takes it back
+    /// in under the lock (briefly).
+    pub fn start_saver(people: &std::sync::Arc<std::sync::Mutex<People>>) {
+        let Ok(mut p) = people.lock() else { return };
+        if p.saver.is_some() {
+            return;
+        }
+        let (jobs, rx) = std::sync::mpsc::channel::<SaveJob>();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let weak = std::sync::Arc::downgrade(people);
+        let left = busy.clone();
+        std::thread::spawn(move || {
+            for job in rx {
+                let done = job.write();
+                let Some(people) = weak.upgrade() else { return };
+                let mut p = people.lock().unwrap_or_else(|e| e.into_inner());
+                left.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                p.finish_save(done);
+                // Changes made while this was being written.
+                p.save();
             }
-            for p in self.people.iter_mut().filter(|p| p.name.is_some()) {
-                if let Some(theirs) = files.changed_on_disk(&format!("{}.tsv", p.uid)).as_deref().and_then(parse_person) {
+        });
+        p.saver = Some(Saver { jobs, busy });
+    }
+
+    /// Wait until saves handed to the background are written (for quitting), at most `limit`.
+    /// Call without holding the lock.
+    pub fn wait_saved(people: &std::sync::Arc<std::sync::Mutex<People>>, limit: std::time::Duration) {
+        let busy = match people.lock() {
+            Ok(p) => p.saver.as_ref().map(|s| s.busy.clone()),
+            Err(_) => None,
+        };
+        let Some(busy) = busy else { return };
+        let start = std::time::Instant::now();
+        while busy.load(std::sync::atomic::Ordering::Acquire) > 0 && start.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Quitting: wait for the background save, then save what is left here, at once.
+    pub fn save_before_quitting(people: &std::sync::Arc<std::sync::Mutex<People>>) {
+        Self::wait_saved(people, std::time::Duration::from_secs(20));
+        if let Ok(mut p) = people.lock() {
+            p.saver = None;
+            p.save();
+        }
+    }
+
+    /// The first half of a save, with no disk work: every file's text.
+    fn plan_save(&mut self) -> SaveJob {
+        self.changed = false;
+        // One file per named person, in every place (the shared library, and this computer's
+        // copy for when it can't be reached); unnamed groups are rebuilt from their faces.
+        let mut texts = std::collections::HashMap::new();
+        for p in self.people.iter().filter(|p| p.name.is_some()) {
+            let text = format!("person\t{}\nname\t{}\ncentre\t{}\nnamed\t{}\t{}\n", p.uid, p.name.as_deref().unwrap_or(""), crate::store::pack(&p.centre), p.named.0, p.named.1);
+            texts.insert(format!("{}.tsv", p.uid), text);
+        }
+        let people = self.people_files.iter().filter_map(|f| f.plan_all(texts.clone())).collect();
+        // One file per photo folder, in the place that keeps it: each photo looked at, then its
+        // faces. Only folders whose summary changed are written; a shared file another computer
+        // changed meanwhile is merged with it. This computer's own files last: what moves to a
+        // shared folder is written there before it is removed here.
+        let places: Vec<crate::store::Place> = self.face_files.iter().map(|f| f.place.clone()).collect();
+        let summaries = self.summaries();
+        let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
+        for f in &self.faces {
+            by_key.entry(f.key.as_str()).or_default().push(f);
+        }
+        let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
+        let mut faces = Vec::new();
+        for (i, files) in self.face_files.iter().enumerate().rev() {
+            let place = files.place.clone();
+            let hashes: std::collections::HashMap<PathBuf, u64> = summaries.iter().filter(|(f, _)| crate::store::place_of(&places, f) == i).map(|(f, (h, _))| (f.clone(), *h)).collect();
+            let text = |folder: &Path| -> String {
+                let mut text = format!("folder\t{}\n", place.written(folder));
+                for k in summaries.get(folder).map(|(_, keys)| keys.as_slice()).unwrap_or(&[]) {
+                    let (photo, day) = &self.seen[*k];
+                    text.push_str(&format!("P\t{k}\t{}\t{day}\n", photo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+                    for f in by_key.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+                        let Some(person) = uid.get(&f.person) else { continue };
+                        let mut not: Vec<&str> = f.not.iter().filter_map(|n| uid.get(n).copied()).collect();
+                        if self.is_sure(f) {
+                            not.push(SURE);
+                        }
+                        text.push_str(&format!("F\t{}\t{}\t{:.4},{:.4},{:.4},{:.4}\t{}\t{person}\t{}\n", f.key, f.n, f.area[0], f.area[1], f.area[2], f.area[3], crate::store::pack(&f.print), not.join(",")));
+                    }
+                }
+                text
+            };
+            if let Some(plan) = files.plan_folders(&hashes, text) {
+                faces.push(plan);
+            }
+        }
+        SaveJob { people, faces }
+    }
+
+    /// The last half of a save: take in what was written, the names given on another computer
+    /// meanwhile, and what another computer changed in a shared faces file (merged).
+    fn finish_save(&mut self, done: SaveDone) {
+        for (place, written) in &done.people {
+            if let Some(files) = self.people_files.iter_mut().find(|f| f.place == *place) {
+                files.take_written(written);
+            }
+            for theirs in written.kept.iter().filter_map(|(_, text)| parse_person(text)) {
+                if let Some(p) = self.people.iter_mut().find(|p| p.uid == theirs.uid) {
                     if theirs.named.0 > p.named.0 {
                         p.name = theirs.name;
                         p.named = theirs.named;
+                        self.cache.replace(None);
                     }
                 }
             }
         }
-        // One file per named person, in every place (the shared library, and this computer's
-        // copy for when it can't be reached); unnamed groups are rebuilt from their faces.
-        let mut people = std::collections::HashMap::new();
-        for p in self.people.iter().filter(|p| p.name.is_some()) {
-            let text = format!("person\t{}\nname\t{}\ncentre\t{}\nnamed\t{}\t{}\n", p.uid, p.name.as_deref().unwrap_or(""), crate::store::pack(&p.centre), p.named.0, p.named.1);
-            people.insert(format!("{}.tsv", p.uid), text);
-        }
-        for files in &mut self.people_files {
-            files.write_all(people.clone());
-        }
-        // One file per photo folder, in the place that keeps it: each photo looked at, then its
-        // faces. Only folders whose summary changed are written; a shared file another computer
-        // changed meanwhile is merged with it.
-        let mut all = std::mem::take(&mut self.face_files);
-        let places: Vec<crate::store::Place> = all.iter().map(|f| f.place.clone()).collect();
-        let mut merged: Vec<(crate::store::Place, String)> = Vec::new();
-        {
-            let summaries = self.summaries();
-            let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
-            for f in &self.faces {
-                by_key.entry(f.key.as_str()).or_default().push(f);
+        let mut merged = Vec::new();
+        for (place, written) in done.faces {
+            if let Some(files) = self.face_files.iter_mut().find(|f| f.place == place) {
+                files.take_written(&written);
             }
-            let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
-            // This computer's own files last: what moves to a shared folder is written there before
-            // it is removed here.
-            for (i, files) in all.iter_mut().enumerate().rev() {
-                let place = files.place.clone();
-                let hashes: std::collections::HashMap<PathBuf, u64> = summaries.iter().filter(|(f, _)| crate::store::place_of(&places, f) == i).map(|(f, (h, _))| (f.clone(), *h)).collect();
-                let text = |folder: &Path| -> String {
-                    let mut text = format!("folder\t{}\n", place.written(folder));
-                    for k in summaries.get(folder).map(|(_, keys)| keys.as_slice()).unwrap_or(&[]) {
-                        let (photo, day) = &self.seen[*k];
-                        text.push_str(&format!("P\t{k}\t{}\t{day}\n", photo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-                        for f in by_key.get(k).map(Vec::as_slice).unwrap_or(&[]) {
-                            let Some(person) = uid.get(&f.person) else { continue };
-                            let mut not: Vec<&str> = f.not.iter().filter_map(|n| uid.get(n).copied()).collect();
-                            if self.is_sure(f) {
-                                not.push(SURE);
-                            }
-                            text.push_str(&format!("F\t{}\t{}\t{:.4},{:.4},{:.4},{:.4}\t{}\t{person}\t{}\n", f.key, f.n, f.area[0], f.area[1], f.area[2], f.area[3], crate::store::pack(&f.print), not.join(",")));
-                        }
-                    }
-                    text
-                };
-                merged.extend(files.save_folders(&hashes, text).into_iter().map(|m| (place.clone(), m)));
-            }
+            merged.extend(written.merged.into_iter().map(|m| (place.clone(), m)));
         }
-        self.face_files = all;
-        // What another computer changed meanwhile, merged in: take it into memory too.
         if !merged.is_empty() {
             let mut ids = self.ids();
             for (place, text) in merged {
@@ -1910,15 +2021,20 @@ impl People {
         if touched.is_empty() {
             return touched;
         }
-        for from in &from_people {
-            self.recentre(*from);
-        }
-        self.recentre(to);
+        // Hundreds of photos dragged onto a face come from hundreds of groups: every group is
+        // worked out in one pass over the faces, not one pass (and one network check) per group.
+        let mut ids: Vec<u32> = from_people.iter().copied().collect();
+        ids.push(to);
+        self.recentre_all(&ids);
         let used: std::collections::HashSet<u32> = self.faces.iter().map(|f| f.person).collect();
         self.people.retain(|p| used.contains(&p.id) || p.name.is_some());
         self.changed = true;
-        for from in from_people {
-            self.remove_emptied(from);
+        let emptied: std::collections::HashSet<u32> = from_people.into_iter().filter(|id| !used.contains(id) && self.people.iter().any(|p| p.id == *id)).collect();
+        if !emptied.is_empty() && self.face_files.iter().all(|f| !f.place.shared() || f.place.data.is_dir()) {
+            self.people.retain(|p| !emptied.contains(&p.id));
+            for f in self.faces.iter_mut().filter(|f| !f.not.is_empty()) {
+                f.not.retain(|x| !emptied.contains(x));
+            }
         }
         touched.sort();
         touched.dedup();
@@ -2363,6 +2479,58 @@ mod tests {
         assert_eq!(p.names_in(Path::new("y")), vec!["Talia".to_owned()]);
         assert!(!p.people.iter().any(|x| x.id == ib), "the emptied unnamed group goes");
         assert_eq!(p.faces_of(ia).len(), 2);
+    }
+
+    #[test]
+    fn many_photos_move_at_once_quickly() {
+        let mut p = People::default();
+        let target = p.assign(&print(1.0));
+        p.rename(target, "Talia");
+        // 100,000 faces in 20,000 groups; 500 of them, each its own group, dragged onto Talia.
+        let mut items = Vec::new();
+        for i in 0..100_000u32 {
+            let group = if i < 500 { p.assign(&print(2.0 + i as f32 * 0.37)) } else { 1_000_000 + i / 5 };
+            let photo = PathBuf::from(format!("p{i}"));
+            p.faces.push(Face { key: format!("p{i}|1"), n: 0, photo: photo.clone(), area: [0.0; 4], print: print(3.0 + i as f32 * 0.11), person: group, not: Vec::new() });
+            if i < 500 {
+                items.push((group, photo));
+            }
+        }
+        let t = std::time::Instant::now();
+        let touched = p.move_photos(&items, target);
+        let took = t.elapsed();
+        assert_eq!(touched.len(), 500);
+        assert_eq!(p.faces_of(target).len(), 500);
+        assert!(items.iter().all(|(g, _)| !p.people.iter().any(|x| x.id == *g)), "the emptied groups go");
+        assert!(took.as_secs_f32() < 1.0, "moving 500 photos took {took:?}");
+        println!("moved 500 photos among 100,000 faces in {took:?}");
+    }
+
+    #[test]
+    fn saving_in_the_background_keeps_every_change() {
+        let dir = std::env::temp_dir().join(format!("develop-saver-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let place = crate::store::Place { photos: None, data: dir.clone() };
+        let mut p = People::default();
+        p.people_files = vec![crate::store::Files::at(&place, "people")];
+        p.face_files = vec![crate::store::Files::at(&place, "faces")];
+        let a = p.assign(&print(1.0));
+        p.faces.push(Face { key: "x|1".into(), n: 0, photo: "x".into(), area: [0.0; 4], print: print(1.0), person: a, not: Vec::new() });
+        let people = std::sync::Arc::new(std::sync::Mutex::new(p));
+        People::start_saver(&people);
+        let uid = {
+            let mut p = people.lock().unwrap();
+            p.rename(a, "Talia");
+            p.save();
+            // Renamed again while the first save may still be on its way: saved after it.
+            p.rename(a, "Talia Grace");
+            p.save();
+            p.uid_of(a).unwrap().to_owned()
+        };
+        People::save_before_quitting(&people);
+        let text = std::fs::read_to_string(dir.join("people").join(format!("{uid}.tsv"))).unwrap();
+        assert!(text.contains("name\tTalia Grace\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

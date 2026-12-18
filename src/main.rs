@@ -8547,6 +8547,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        people::People::save_before_quitting(&self.library.people);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // DEVELOP_FRAMES=<file>: note every frame, how long it took (for measuring stutter).
         let start = std::time::Instant::now();
@@ -8620,6 +8624,8 @@ impl App {
         }
         if let Some((library, told)) = done {
             self.library = library;
+            // The window never waits on saving faces and names (hundreds of photos dragged onto a face).
+            people::People::start_saver(&self.library.people);
             let sorted = std::mem::take(&mut self.library.sorted);
             if sorted > 0 {
                 self.regroup_note = Some((format!("Sorted {sorted} unnamed groups that held different people into smaller ones."), std::time::Instant::now()));
