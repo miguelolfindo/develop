@@ -1,0 +1,505 @@
+//! File types, and the shot details read straight from a photo file (EXIF and TIFF tags), without
+//! decoding the picture.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Seconds since 1970 as the capture date's text form ("YYYY:MM:DD HH:MM:SS").
+pub fn date_text(seconds: i64) -> String {
+    let (days, rem) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}:{month:02}:{day:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// File types the app opens, lower case.
+/// Finished pictures the app opens, lower case (raw formats come from the decoder: see
+/// `raw_extensions`).
+pub const PICTURE_EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "tif", "tiff", "heic", "heif"];
+
+/// Every camera raw format the decoder (rawler) reads, lower case, plus DNG.
+pub fn raw_extensions() -> Vec<String> {
+    let mut list: Vec<String> = rawler::decoders::supported_extensions().iter().map(|e| e.to_lowercase()).collect();
+    if !list.iter().any(|e| e == "dng") {
+        list.push("dng".to_owned());
+    }
+    list
+}
+
+/// Everything the app opens: raw formats and finished pictures, lower case.
+pub fn all_extensions() -> Vec<String> {
+    let mut list = raw_extensions();
+    list.extend(PICTURE_EXTENSIONS.iter().map(|e| e.to_string()));
+    list
+}
+
+pub fn extension_of(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+pub fn is_supported(path: &Path) -> bool {
+    is_raw(path) || PICTURE_EXTENSIONS.contains(&extension_of(path).as_str())
+}
+
+/// True for the camera raw formats (as opposed to finished pictures such as JPEG).
+pub fn is_raw(path: &Path) -> bool {
+    let ext = extension_of(path);
+    ext == "dng" || rawler::decoders::supported_extensions().iter().any(|e| e.eq_ignore_ascii_case(&ext))
+}
+
+/// Compare names the way people read them: "IMG_9" before "IMG_10".
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let (si, sj) = (i, j);
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let strip = |s: &[u8]| {
+                let zeros = s.iter().take_while(|&&c| c == b'0').count();
+                s[zeros.min(s.len().saturating_sub(1))..].to_vec()
+            };
+            let (x, y) = (strip(&a[si..i]), strip(&b[sj..j]));
+            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+            if order != Ordering::Equal {
+                return order;
+            }
+        } else {
+            let order = a[i].to_ascii_lowercase().cmp(&b[j].to_ascii_lowercase());
+            if order != Ordering::Equal {
+                return order;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
+}
+
+/// What a TIFF-structured file (ARW, NEF, DNG, TIFF, or the EXIF block of a JPEG) says about
+/// itself, as far as the app needs.
+#[derive(Default)]
+pub struct TiffInfo {
+    /// Embedded JPEG previews: offset and length.
+    pub jpegs: Vec<(u64, u64)>,
+    /// EXIF orientation (1 = as is, 3, 6, 8 = rotated).
+    pub orientation: u16,
+    /// Capture date, "YYYY:MM:DD HH:MM:SS".
+    pub date: Option<String>,
+    /// DNG BaselineExposure, in stops.
+    pub baseline_exposure: Option<f32>,
+    /// Fujifilm RAF RawExposureBias, in stops: how far the camera underexposed the raw
+    /// (about -0.72 normally, a stop more in DR200 and so on).
+    pub raw_exposure_bias: Option<f32>,
+    /// DNG LinearizationTable: stored value -> linear value.
+    pub linearization: Option<Vec<u16>>,
+    /// Camera and lens, for lens-profile matching.
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens_make: Option<String>,
+    pub lens_model: Option<String>,
+    pub focal: Option<f32>,
+    pub fnumber: Option<f32>,
+    /// The camera's embedded lens corrections (tags 0x7037, 0x7035, 0x7032), each starting with
+    /// its count.
+    pub embedded_distortion: Vec<i32>,
+    pub embedded_ca: Vec<i32>,
+    pub embedded_vignetting: Vec<i32>,
+}
+
+/// Walk the directories of a TIFF structure that starts at `base` in `r`.
+pub fn scan_tiff<R: Read + Seek>(r: &mut R, base: u64) -> Option<TiffInfo> {
+    scan_tiff_as(r, base, false)
+}
+
+/// `scan_tiff`, treating the first directory as an EXIF directory when `root_is_exif` (Canon
+/// CR3 keeps the EXIF directory in a TIFF structure of its own).
+pub fn scan_tiff_as<R: Read + Seek>(r: &mut R, base: u64, root_is_exif: bool) -> Option<TiffInfo> {
+    let mut head = [0u8; 8];
+    r.seek(SeekFrom::Start(base)).ok()?;
+    r.read_exact(&mut head).ok()?;
+    let little = match &head[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |b: &[u8]| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+    let u32_at = |b: &[u8]| {
+        let four = [b[0], b[1], b[2], b[3]];
+        if little {
+            u32::from_le_bytes(four)
+        } else {
+            u32::from_be_bytes(four)
+        }
+    };
+    // 42 for TIFF; Panasonic RW2 uses 0x55 and Olympus ORF "RO" / "RS" with the same layout.
+    if !matches!(u16_at(&head[2..]), 42 | 0x55 | 0x4F52 | 0x5352) {
+        return None;
+    }
+    let mut info = TiffInfo { orientation: 1, ..Default::default() };
+    // Directories still to read: (offset, is the EXIF directory).
+    let mut queue = vec![(u32_at(&head[4..]) as u64, root_is_exif)];
+    let mut date_time = None;
+    let mut visited = 0;
+    while let Some((ifd, is_exif)) = queue.pop() {
+        visited += 1;
+        if ifd == 0 || visited > 16 || r.seek(SeekFrom::Start(base + ifd)).is_err() {
+            continue;
+        }
+        let mut count = [0u8; 2];
+        if r.read_exact(&mut count).is_err() {
+            continue;
+        }
+        let count = u16_at(&count) as usize;
+        let mut entries = vec![0u8; count * 12 + 4];
+        if r.read_exact(&mut entries).is_err() {
+            continue;
+        }
+        let read_at = |r: &mut R, offset: u64, len: usize| -> Option<Vec<u8>> {
+            let mut bytes = vec![0u8; len.min(1 << 17)];
+            r.seek(SeekFrom::Start(base + offset)).ok()?;
+            r.read_exact(&mut bytes).ok()?;
+            Some(bytes)
+        };
+        let (mut jpeg_start, mut jpeg_len, mut strip_start, mut strip_len, mut compression) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        for entry in entries[..count * 12].chunks_exact(12) {
+            let (tag, kind, n) = (u16_at(entry), u16_at(&entry[2..]), u32_at(&entry[4..]) as usize);
+            let value = if kind == 3 { u16_at(&entry[8..]) as u64 } else { u32_at(&entry[8..]) as u64 };
+            let text = |r: &mut R| -> Option<String> {
+                let bytes = if n <= 4 { entry[8..8 + n].to_vec() } else { read_at(r, value, n)? };
+                Some(String::from_utf8_lossy(&bytes).trim_end_matches('\0').trim().to_owned()).filter(|s| !s.is_empty())
+            };
+            match tag {
+                0x0201 => jpeg_start = value,
+                // Panasonic RW2: the embedded full JPEG preview (JpgFromRaw).
+                0x002E if !is_exif && n > 1024 => info.jpegs.push((value, n as u64)),
+                0x0202 => jpeg_len = value,
+                0x0103 => compression = value,
+                0x0111 if n == 1 => strip_start = value,
+                0x0117 if n == 1 => strip_len = value,
+                0x0112 if !is_exif && info.orientation == 1 => info.orientation = value as u16,
+                0x0132 if !is_exif => date_time = text(r),
+                0x9003 if is_exif => info.date = text(r),
+                0x8769 => queue.push((value, true)),
+                0x014A => {
+                    // Sub-directories (DNG keeps its previews and the raw data there).
+                    if n == 1 {
+                        queue.push((value, false));
+                    } else if let Some(bytes) = read_at(r, value, n.min(8) * 4) {
+                        queue.extend(bytes.chunks_exact(4).map(|b| (u32_at(b) as u64, false)));
+                    }
+                }
+                0x010F if !is_exif && info.make.is_none() => info.make = text(r),
+                0x0110 if !is_exif && info.model.is_none() => info.model = text(r),
+                0xA433 => info.lens_make = text(r),
+                0xA434 => info.lens_model = text(r),
+                0x920A | 0x829D if kind == 5 || kind == 10 => {
+                    if let Some(b) = read_at(r, value, 8) {
+                        let (num, den) = (u32_at(&b) as f32, u32_at(&b[4..]) as f32);
+                        if den > 0.0 {
+                            if tag == 0x920A {
+                                info.focal = Some(num / den);
+                            } else {
+                                info.fnumber = Some(num / den);
+                            }
+                        }
+                    }
+                }
+                0x7037 | 0x7035 | 0x7032 if matches!(kind, 3 | 8 | 4 | 9) && (1..=64).contains(&n) => {
+                    let size = if kind == 3 || kind == 8 { 2 } else { 4 };
+                    let bytes = if n * size <= 4 { Some(entry[8..8 + n * size].to_vec()) } else { read_at(r, value, n * size) };
+                    if let Some(bytes) = bytes {
+                        let values: Vec<i32> = bytes
+                            .chunks_exact(size)
+                            .map(|b| match kind {
+                                3 => u16_at(b) as i32,
+                                8 => u16_at(b) as i16 as i32,
+                                4 => u32_at(b) as i32,
+                                _ => u32_at(b) as i32,
+                            })
+                            .collect();
+                        match tag {
+                            0x7037 => info.embedded_distortion = values,
+                            0x7035 => info.embedded_ca = values,
+                            _ => info.embedded_vignetting = values,
+                        }
+                    }
+                }
+                0xC618 if kind == 3 && n >= 2 && info.linearization.is_none() => {
+                    if let Some(bytes) = read_at(r, value, n * 2) {
+                        info.linearization = Some(bytes.chunks_exact(2).map(u16_at).collect());
+                    }
+                }
+                0xC62A => {
+                    if let Some(b) = read_at(r, value, 8) {
+                        let (num, den) = (u32_at(&b) as i32, u32_at(&b[4..]) as i32);
+                        if den != 0 {
+                            info.baseline_exposure = Some(num as f32 / den as f32);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if jpeg_start > 0 && jpeg_len > 0 && jpeg_len < (64 << 20) {
+            info.jpegs.push((jpeg_start, jpeg_len));
+        } else if compression == 7 && strip_start > 0 && strip_len > 0 && strip_len < (64 << 20) {
+            info.jpegs.push((strip_start, strip_len));
+        }
+        if !is_exif {
+            queue.push((u32_at(&entries[count * 12..]) as u64, false));
+        }
+    }
+    info.date = info.date.or(date_time);
+    // Best preview first: the smallest that is still a real picture (not a postage stamp).
+    info.jpegs.sort_by_key(|&(_, len)| (len < 30_000, len));
+    Some(info)
+}
+
+/// Fill whatever `info` lacks from `other` (a second source of EXIF for the same photo).
+pub fn fill_missing(info: &mut TiffInfo, other: TiffInfo) {
+    info.date = info.date.take().or(other.date);
+    info.make = info.make.take().or(other.make);
+    info.model = info.model.take().or(other.model);
+    info.lens_make = info.lens_make.take().or(other.lens_make);
+    info.lens_model = info.lens_model.take().or(other.lens_model);
+    info.focal = info.focal.or(other.focal);
+    info.fnumber = info.fnumber.or(other.fnumber);
+    if info.orientation == 1 {
+        info.orientation = other.orientation;
+    }
+}
+
+/// The EXIF of a JPEG held in memory (its offsets are relative to the EXIF block).
+pub fn exif_of_jpeg(bytes: &[u8]) -> Option<TiffInfo> {
+    let at = bytes.windows(6).take(256 * 1024).position(|w| w == b"Exif\0\0")? + 6;
+    let mut info = scan_tiff(&mut std::io::Cursor::new(bytes), at as u64)?;
+    info.jpegs.clear();
+    Some(info)
+}
+
+/// Read `len` bytes of `file` at `offset`.
+pub fn read_range(file: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0u8; len];
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Fujifilm RAF: a fixed header points to an embedded JPEG, which carries the EXIF.
+pub fn raf_info(file: &mut File) -> Option<TiffInfo> {
+    let head = read_range(file, 0, 100)?;
+    if !head.starts_with(b"FUJIFILMCCD-RAW") {
+        return None;
+    }
+    let be = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as u64;
+    let (offset, len) = (be(84), be(88));
+    if len == 0 || len > (64 << 20) {
+        return None;
+    }
+    let jpeg = read_range(file, offset, len as usize)?;
+    let mut info = exif_of_jpeg(&jpeg).unwrap_or(TiffInfo { orientation: 1, ..Default::default() });
+    info.jpegs = vec![(offset, len)];
+    // The raw header directory: entries of (tag, size, data), big-endian.
+    let (dir_offset, dir_len) = (be(92), be(96));
+    if dir_len >= 4 && dir_len < (1 << 20) {
+        if let Some(dir) = read_range(file, dir_offset, dir_len as usize) {
+            let be16 = |i: usize| u16::from_be_bytes([dir[i], dir[i + 1]]);
+            let count = u32::from_be_bytes([dir[0], dir[1], dir[2], dir[3]]);
+            let mut p = 4usize;
+            for _ in 0..count.min(512) {
+                if p + 4 > dir.len() {
+                    break;
+                }
+                let (tag, size) = (be16(p), be16(p + 2) as usize);
+                if tag == 0x9650 && size >= 4 && p + 8 <= dir.len() {
+                    let (num, den) = (be16(p + 4) as i16 as f32, be16(p + 6) as f32);
+                    if den > 0.0 {
+                        info.raw_exposure_bias = Some(num / den);
+                    }
+                }
+                p += 4 + size;
+            }
+        }
+    }
+    Some(info)
+}
+
+/// Canon CR3 (an ISO media file): the CMT1 box holds IFD0 (camera, orientation), CMT2 the
+/// EXIF directory (date, lens, focal length), and the PRVW box a preview JPEG.
+pub fn cr3_info(file: &mut File) -> Option<TiffInfo> {
+    let mut head = vec![0u8; 4 << 20];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let n = file.read(&mut head).ok()?;
+    head.truncate(n);
+    if head.get(4..8) != Some(b"ftyp") {
+        return None;
+    }
+    let find = |tag: &[u8]| head.windows(4).position(|w| w == tag).filter(|&p| p >= 4);
+    let box_end = |p: usize| p - 4 + u32::from_be_bytes([head[p - 4], head[p - 3], head[p - 2], head[p - 1]]) as usize;
+    let mut cursor = std::io::Cursor::new(&head);
+    let mut info = find(b"CMT1").and_then(|p| scan_tiff_as(&mut cursor, (p + 4) as u64, false)).unwrap_or(TiffInfo { orientation: 1, ..Default::default() });
+    info.jpegs.clear();
+    if let Some(exif) = find(b"CMT2").and_then(|p| scan_tiff_as(&mut cursor, (p + 4) as u64, true)) {
+        fill_missing(&mut info, exif);
+    }
+    if let Some(p) = find(b"PRVW") {
+        let end = box_end(p).min(head.len());
+        if let Some(soi) = head[p..end.min(p + 64)].windows(2).position(|w| w == [0xFF, 0xD8]) {
+            let start = p + soi;
+            info.jpegs.push((start as u64, (end - start) as u64));
+        }
+    }
+    Some(info)
+}
+
+/// Read a file's TIFF / EXIF information: directly for ARW, NEF, CR2, RW2, DNG and TIFF,
+/// from the embedded JPEG for RAF, from the metadata boxes for CR3, and from the EXIF block
+/// for JPEG. `None` for files without any (PNG, or a JPEG with no EXIF).
+pub fn tiff_info(path: &Path) -> Option<TiffInfo> {
+    let mut file = File::open(path).ok()?;
+    match extension_of(path).as_str() {
+        "raf" => raf_info(&mut file),
+        "cr3" => cr3_info(&mut file),
+        "rw2" => {
+            // Some of the EXIF (the lens, for one) is only in the embedded JPEG preview.
+            let mut info = scan_tiff(&mut file, 0)?;
+            if info.lens_model.is_none() {
+                let largest = info.jpegs.iter().copied().max_by_key(|&(_, len)| len);
+                if let Some(exif) = largest.and_then(|(o, l)| read_range(&mut file, o, l as usize)).and_then(|j| exif_of_jpeg(&j)) {
+                    fill_missing(&mut info, exif);
+                }
+            }
+            Some(info)
+        }
+        "jpg" | "jpeg" => {
+            let mut head = vec![0u8; 256 * 1024];
+            let n = file.read(&mut head).ok()?;
+            head.truncate(n);
+            let at = head.windows(6).position(|w| w == b"Exif\0\0")? + 6;
+            let mut info = scan_tiff(&mut std::io::Cursor::new(&head), at as u64)?;
+            info.jpegs.clear(); // offsets would be relative to the EXIF block; not needed
+            Some(info)
+        }
+        "png" | "heic" | "heif" => None,
+        _ => scan_tiff(&mut file, 0),
+    }
+}
+
+/// How much of a photo's start `date_from_head` reads. Measured on a file server over the network:
+/// 256 KB found every Sony date; 64 KB or 32 KB missed a few (which then need the slow read), and
+/// the time per photo is about the same (the drive's time to open a file dominates).
+pub const HEAD_KB: usize = 256;
+
+/// The capture date from the start of the file, read in one go (256 KB; the EXIF block of
+/// TIFF-based raw files and JPEGs is near the start). Over the network one read instead of many
+/// small ones is what makes a big folder's dates quick. None when it isn't there.
+pub fn date_from_head(path: &Path) -> Option<String> {
+    let ext = extension_of(path);
+    if matches!(ext.as_str(), "raf" | "cr3" | "heic" | "heif" | "png") {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let mut head = vec![0u8; HEAD_KB * 1024];
+    let mut n = 0;
+    while n < head.len() {
+        match file.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return None,
+        }
+    }
+    head.truncate(n);
+    let base = if matches!(ext.as_str(), "jpg" | "jpeg") { head.windows(6).position(|w| w == b"Exif\0\0")? as u64 + 6 } else { 0 };
+    let info = scan_tiff(&mut std::io::Cursor::new(&head), base)?;
+    info.date.filter(|d| d.len() >= 19 && !d.starts_with("0000"))
+}
+
+/// Diagnostic: for the first `n` photos in `dir`, how long the quick and the full date reading
+/// take, and whether they agree.
+pub fn dates_report(dir: &Path, n: usize) -> String {
+    if let Some(threads) = std::env::var("DEVELOP_DATES_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        use rayon::prelude::*;
+        let photos: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_supported(p)).take(n).collect();
+        let t = std::time::Instant::now();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let found = pool.install(|| photos.par_iter().filter(|p| date_from_head(p).is_some()).count());
+        return format!("{} photos: {found} dates found, {:.0} ms in all, {:.1} ms per photo
+", photos.len(), t.elapsed().as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0 / photos.len().max(1) as f64);
+    }
+    let mut out = String::new();
+    let photos: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_supported(p)).take(n).collect();
+    let (mut quick_ms, mut full_ms, mut found, mut agree) = (0.0, 0.0, 0, 0);
+    for p in &photos {
+        // Whichever runs first reads the file cold; DEVELOP_DATES_FULL_FIRST picks which.
+        let full_first = std::env::var_os("DEVELOP_DATES_FULL_FIRST").is_some();
+        let (mut quick, mut full) = (None, None);
+        for step in 0..2 {
+            if (step == 0) == full_first {
+                let t = std::time::Instant::now();
+                full = tiff_info(p).and_then(|i| i.date);
+                full_ms += t.elapsed().as_secs_f64() * 1000.0;
+            } else {
+                let t = std::time::Instant::now();
+                quick = date_from_head(p);
+                quick_ms += t.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        found += quick.is_some() as usize;
+        agree += (quick.is_some() && quick == full) as usize;
+    }
+    let k = photos.len().max(1) as f64;
+    out += &format!("{} photos: quick read found a date in {found}, agreeing with the full read in {agree}; quick {:.1} ms each, full {:.1} ms each
+", photos.len(), quick_ms / k, full_ms / k);
+    out
+}
+
+/// The EXIF orientation recorded in a file (1 = as is, 3, 6, 8 = rotated).
+pub fn exif_orientation(path: &Path) -> Option<u16> {
+    tiff_info(path).map(|info| info.orientation)
+}
+
+/// When the picture was taken, for people to read ("18 Nov 2026, 21:42"), from the EXIF
+/// capture date; None when the file doesn't record one.
+pub fn taken_text(path: &Path) -> Option<String> {
+    taken_text_of(&tiff_info(path).and_then(|info| info.date)?)
+}
+
+/// "2026:09:01 18:44:12" as "1 Sep 2026, 18:44".
+pub fn taken_text_of(date: &str) -> Option<String> {
+    let date = Some(date).filter(|d| d.len() >= 16 && !d.starts_with("0000"))?;
+    let num = |r: std::ops::Range<usize>| date.get(r).and_then(|s| s.parse::<usize>().ok());
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let name = months.get(month.checked_sub(1)?)?;
+    Some(format!("{day} {name} {year}, {}", date.get(11..16)?))
+}
+
+/// When the picture was taken, as sortable text: the EXIF capture date, or else the
+/// file's modified time in the same form.
+pub fn capture_date(path: &Path) -> String {
+    if let Some(date) = date_from_head(path).or_else(|| tiff_info(path).and_then(|info| info.date)).filter(|d| d.len() >= 19 && !d.starts_with("0000")) {
+        return date;
+    }
+    let seconds = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    date_text(seconds)
+}
+

@@ -2,7 +2,7 @@
 //! buffer, and the render pipeline that draws the image into egui's render pass.
 
 use bytemuck::{Pod, Zeroable};
-use eframe::{egui, egui_wgpu, wgpu};
+use wgpu;
 
 use crate::profile::{GpuTable, ProfileRender, CURVE_LUT_SIZE};
 use crate::raw::MipLevel;
@@ -558,10 +558,19 @@ impl ImageRenderer {
                 slice.map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);
                 });
-                device.poll(wgpu::Maintain::Wait);
-                match rx.recv() {
-                    Ok(Ok(())) => {}
-                    _ => return Err("The GPU could not hand the rendered image back.".into()),
+                // Look until the tile is really done. (A blocking wait gives up after 5 seconds
+                // and then counts the work as finished, which breaks on slow processor-based
+                // graphics, where one tile can take longer.)
+                let mapped = loop {
+                    device.poll(wgpu::Maintain::Poll);
+                    match rx.try_recv() {
+                        Ok(result) => break result.is_ok(),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_micros(200)),
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                    }
+                };
+                if !mapped {
+                    return Err("The GPU could not hand the rendered image back.".into());
                 }
                 {
                     let data = slice.get_mapped_range();
@@ -673,27 +682,15 @@ impl ImageRenderer {
         queue.write_buffer(&self.before_uniform_buf, 0, bytemuck::bytes_of(uniforms));
     }
 
+    /// Draw the picture into a render pass (the window's), with the "before" settings for the A/B
+    /// split when `before`.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, before: bool) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, if before { &self.before_bind_group } else { &self.bind_group }, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(uniforms));
-    }
-}
-
-/// Paint callback: egui sets the viewport to the callback rect, we draw one triangle over it.
-pub struct ImageCallback {
-    /// Draw with the "before" settings (A/B split) instead of the current ones.
-    pub before: bool,
-}
-
-impl egui_wgpu::CallbackTrait for ImageCallback {
-    fn paint<'a>(
-        &'a self,
-        _info: egui::PaintCallbackInfo,
-        render_pass: &mut wgpu::RenderPass<'a>,
-        resources: &'a egui_wgpu::CallbackResources,
-    ) {
-        let Some(renderer) = resources.get::<ImageRenderer>() else { return };
-        render_pass.set_pipeline(&renderer.pipeline);
-        render_pass.set_bind_group(0, if self.before { &renderer.before_bind_group } else { &renderer.bind_group }, &[]);
-        render_pass.draw(0..3, 0..1);
     }
 }

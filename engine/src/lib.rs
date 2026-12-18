@@ -1,0 +1,29 @@
+//! The Develop engine: opening raw files and pictures, colour profiles, the GPU pipeline that
+//! renders an edit, Auto, and the `.dvlp` edit format. It needs no window, so the desktop app,
+//! the phone app and the file-server tool all use the same one.
+
+pub mod color;
+pub mod crop;
+pub mod dcp;
+#[cfg(feature = "ai")]
+pub mod denoise;
+#[cfg(not(feature = "ai"))]
+#[path = "denoise_off.rs"]
+pub mod denoise;
+pub mod dvlp;
+pub mod edit;
+pub mod files;
+pub mod heic;
+pub mod lens;
+pub mod looks;
+pub mod masks;
+pub mod meta;
+pub mod pipeline;
+pub mod profile;
+pub mod raw;
+pub mod render;
+pub mod spots;
+pub mod tone;
+pub mod transform;
+
+pub use wgpu;

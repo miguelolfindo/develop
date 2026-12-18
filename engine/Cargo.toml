@@ -1,0 +1,30 @@
+[package]
+name = "develop-engine"
+version = "0.5.5"
+edition = "2021"
+description = "The Develop raw engine: decoding, colour, the GPU pipeline, Auto and the .dvlp format"
+license = "GPL-3.0-or-later"
+authors = ["Miguel Olfindo"]
+
+[dependencies]
+bytemuck = { version = "1.14", features = ["derive"] }
+rawler = "0.7"
+rayon = "1.8"
+half = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+tiff = "0.11"
+roxmltree = "0.20"
+wgpu = "0.19"
+ort = { version = "=2.0.0-rc.15", optional = true }
+
+[features]
+# AI noise reduction (onnxruntime). The desktop app has it; the file-server tool leaves it out.
+default = ["ai"]
+ai = ["dep:ort"]
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["directml"], optional = true }
+windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["coreml"], optional = true }

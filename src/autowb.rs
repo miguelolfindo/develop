@@ -49,6 +49,34 @@ pub struct Probe {
     pub neutral_share: f32,
 }
 
+/// What a small 8-bit render (`rgb`, `w` x `h`) shows: neutral areas and faces.
+pub fn probe(rgb: &[u8], w: usize, h: usize) -> Probe {
+    let report = crate::measure::measure(rgb, w, h);
+    let num = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    let skin = crate::skin::read(rgb, w, h);
+    let (faces_found, dark_faces) = match &skin {
+        Ok(r) => (r.faces, None),
+        Err(crate::skin::NoReading::TooDark(n, b)) => (*n, Some(*b)),
+        Err(crate::skin::NoReading::TooSmall(n)) => (*n, None),
+        Err(_) => (0, None),
+    };
+    Probe {
+        skin: skin.ok(),
+        faces_found,
+        dark_faces,
+        blue_minus_red: num(&report["neutral_areas"]["blue_minus_red_half"]),
+        green_minus_magenta: num(&report["neutral_areas"]["green_minus_magenta"]),
+        neutral_share: num(&report["neutral_areas"]["share_percent"]),
+    }
+}
+
+/// The size Auto white balance measures at: `long` pixels on the long edge of a `width` x
+/// `height` picture.
+pub fn probe_size(width: u32, height: u32, long: u32) -> (u32, u32) {
+    let scale = long as f32 / width.max(height).max(1) as f32;
+    (((width as f32 * scale).round() as u32).max(1), ((height as f32 * scale).round() as u32).max(1))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Method {
     Skin,

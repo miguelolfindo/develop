@@ -1253,27 +1253,55 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
-/// Render `photo` with its saved settings into `out` by running Develop itself.
 /// Render a photo with its edit (PNG, so clipping and the darkest and brightest levels are exact)
 /// and measure it. With `focus`, the same render also measures focus on the full-size picture
 /// (see `focus.rs`): the report gains `focus`, and the 100% crop of the sharpest area is returned
 /// as JPEG bytes. `slot` keeps the temporary files of parallel renders apart.
+/// The graphics connection, made on first use and kept for as long as the server runs. The
+/// graphics card if it can be reached without a window, else the processor. No window is ever
+/// opened.
+fn gpu() -> Result<&'static develop_engine::render::Gpu, String> {
+    static GPU: std::sync::OnceLock<Result<develop_engine::render::Gpu, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| develop_engine::render::Gpu::new(false).or_else(|_| develop_engine::render::Gpu::new(true))).as_ref().map_err(Clone::clone)
+}
+
+fn lens_db() -> &'static develop_engine::lens::Database {
+    static DB: std::sync::OnceLock<develop_engine::lens::Database> = std::sync::OnceLock::new();
+    DB.get_or_init(develop_engine::lens::Database::load)
+}
+
+/// Open `photo` with its saved edit, ready to draw.
+fn open_photo(photo: &Path, exposure_shift: f32) -> Result<develop_engine::render::Photo<'static>, String> {
+    let saved = settings::read_sidecar(photo);
+    develop_engine::render::Photo::open(gpu()?, lens_db(), photo, saved.as_ref(), exposure_shift).map_err(|e| format!("Could not open {}: {e}", photo.display()))
+}
+
 /// Run Develop's own auto white balance on a photo with its edit (see autowb.rs).
-fn auto_wb(photo: &Path, slot: usize, skin_only: bool) -> Result<Value, String> {
-    let out = std::env::temp_dir().join(format!("develop-mcp-autowb-{}-{slot}.json", std::process::id()));
-    let _ = std::fs::remove_file(&out);
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let status = std::process::Command::new(exe)
-        .arg(photo)
-        .args(["--with-settings", "1", "--auto-wb-skin", if skin_only { "1" } else { "0" }, "--auto-wb"])
-        .arg(&out)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("Could not start Develop: {e}"))?;
-    let text = std::fs::read_to_string(&out).map_err(|_| format!("Measuring {} failed ({status})", photo.display()))?;
-    let _ = std::fs::remove_file(&out);
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+fn auto_wb(photo: &Path, _slot: usize, skin_only: bool) -> Result<Value, String> {
+    let gpu = gpu()?;
+    let mut opened = open_photo(photo, 0.0)?;
+    // Always from the camera's own white balance, as in the app.
+    let start = opened.color.as_shot_kelvin;
+    let exposure = opened.adjust.exposure;
+    let (width, height) = opened.output_size();
+    let (w, h) = crate::autowb::probe_size(width, height, 800);
+    let probe = |kelvin: f32, tint: f32, shift: f32| {
+        opened.adjust.kelvin = kelvin;
+        opened.edit.tint = tint;
+        opened.adjust.exposure = (exposure + shift).clamp(-5.0, 5.0);
+        match opened.render_at(gpu, w, h) {
+            Ok(rgb16) => {
+                let rgb: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
+                crate::autowb::probe(&rgb, w as usize, h as usize)
+            }
+            Err(_) => crate::autowb::Probe::default(),
+        }
+    };
+    let outcome = match skin_only {
+        false => crate::autowb::solve(start, 0.0, probe),
+        true => crate::autowb::solve_skin(start, 0.0, probe),
+    };
+    Ok(outcome.to_json())
 }
 
 fn measure_photo(path: &Path, long_edge: u64, slot: usize, focus: bool, skin: bool) -> Result<(Value, Option<Vec<u8>>), String> {
@@ -1340,17 +1368,38 @@ fn measure_photo(path: &Path, long_edge: u64, slot: usize, focus: bool, skin: bo
     Ok((report, crop))
 }
 
+/// Render `photo` with its saved edit into `out` (JPEG, PNG or TIFF by its name), in this
+/// process. `options` are those of Develop's `--export`: `--export-long`, `--export-quality`,
+/// `--exposure-shift`, `--info-out` and `--focus-out`.
 fn render(photo: &Path, out: &Path, options: &[(&str, String)]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut command = std::process::Command::new(exe);
-    command.arg(photo).arg("--export").arg(out).arg("--with-settings").arg("1");
-    for (name, value) in options {
-        command.arg(name).arg(value);
+    let get = |name: &str| options.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str());
+    let number = |name: &str| get(name).and_then(|v| v.parse::<f32>().ok());
+    let gpu = gpu()?;
+    let mut opened = open_photo(photo, number("--exposure-shift").unwrap_or(0.0))?;
+    if let Some(info) = get("--info-out") {
+        let info_json = json!({"as_shot_temperature": opened.color.as_shot_kelvin.round(), "temperature": opened.adjust.kelvin.round()});
+        let _ = std::fs::write(info, info_json.to_string());
     }
-    let status = command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_err(|e| format!("Could not start Develop: {e}"))?;
-    if !status.success() || !out.is_file() {
-        return Err(format!("Rendering {} failed", photo.display()));
+    let (rgb, width, height) = opened.render_full(gpu).map_err(|e| format!("Rendering {} failed: {e}", photo.display()))?;
+    let meta = std::mem::take(&mut opened.photo);
+    drop(opened); // the picture's GPU memory, before the slow part
+    if let Some(focus) = get("--focus-out") {
+        if let Err(e) = crate::focus::write(Path::new(focus), &rgb, width, height) {
+            eprintln!("Focus measurement failed: {e}");
+        }
     }
+    let mut export = crate::export::Settings::default();
+    if let Some(format) = out.extension().and_then(|e| e.to_str()).and_then(crate::export::Format::from_extension) {
+        export.format = format;
+    }
+    if let Some(quality) = number("--export-quality") {
+        export.quality = quality.clamp(1.0, 100.0) as u8;
+    }
+    if let Some(long) = number("--export-long") {
+        export.resize = crate::export::Resize::LongEdge;
+        export.resize_value = long;
+    }
+    crate::export::save(out, rgb, width, height, &export, &meta).map_err(|e| format!("Rendering {} failed: {e}", photo.display()))?;
     Ok(())
 }
 

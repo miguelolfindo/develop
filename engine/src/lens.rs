@@ -452,7 +452,7 @@ impl Database {
                 }
             }
         }
-        db.lenses.sort_by(|a, b| a.maker.to_lowercase().cmp(&b.maker.to_lowercase()).then_with(|| crate::filmstrip::natural_cmp(&a.model, &b.model)));
+        db.lenses.sort_by(|a, b| a.maker.to_lowercase().cmp(&b.maker.to_lowercase()).then_with(|| crate::files::natural_cmp(&a.model, &b.model)));
         db
     }
 

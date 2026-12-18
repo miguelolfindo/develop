@@ -1,0 +1,236 @@
+//! The `.dvlp` edit file beside each photo (`DSC01234.ARW.dvlp`): a photo's settings, rating,
+//! keywords, people and saved versions, as tab-separated lines.
+
+use std::path::{Path, PathBuf};
+
+/// Number of slider values stored per photo (the fields of `Adjust`, in order).
+pub const VALUES: usize = 9;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Saved {
+    pub values: [f32; VALUES],
+    pub quarter_turns: u8,
+    pub profile: String,
+    /// AI denoise switched on for this photo.
+    pub denoise: bool,
+    /// Crop rectangle (see crop.rs) on the picture as stored, and straighten angle in degrees.
+    pub crop: [f32; 4],
+    pub angle: f32,
+    /// Sharpening: amount, radius, detail, masking.
+    /// Sharpening (amount, radius, detail, masking), then noise reduction (luminance, color).
+    pub sharpen: [f32; 10],
+    /// Tint relative to the as-shot white balance: negative = greener, positive = more magenta.
+    pub tint: f32,
+    /// Texture, clarity, dehaze (-100..100).
+    pub presence: [f32; 3],
+    pub lens: crate::lens::LensSettings,
+    /// Heal and clone spots (see spots.rs).
+    pub spots: Vec<crate::spots::Spot>,
+    /// Tone curve: the point curve (0..1) and the parametric regions (Highlights, Lights,
+    /// Darks, Shadows, -100..100).
+    pub curve: Vec<[f32; 2]>,
+    pub regions: [f32; 4],
+    /// Color Mixer: hue, saturation, luminance per colour (-100..100), see tone::COLOURS.
+    pub hsl: [[f32; 8]; 3],
+    /// Black & white, and how bright each colour becomes in grey (-100..100, see tone::COLOURS).
+    pub mono: bool,
+    pub mono_mix: [f32; 8],
+    /// Masks: sliders that change only the parts brushed in (see masks.rs).
+    pub masks: Vec<crate::masks::Mask>,
+    /// Perspective correction: Vertical, Horizontal, Aspect, Scale, X and Y Offset (see
+    /// transform.rs).
+    pub transform: crate::transform::Settings,
+    /// How much colour dark tones lose with Develop's own profile, 0..100 (100 = the profile as made).
+    pub shadow_fade: f32,
+}
+
+/// The profile name of a photo whose profile has not been chosen: what Develop opens new photos
+/// with. (Edits from before 0.5.5 leave the name empty, which means the default of that time.)
+pub const DEFAULT_PROFILE: &str = "Default";
+
+pub const SHADOW_FADE_DEFAULT: f32 = 100.0;
+
+/// A saved version of a photo's edit: a name, when it was saved (seconds since 1970), and the
+/// settings. Versions live in the photo's sidecar, so they travel with it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Version {
+    pub name: String,
+    pub time: u64,
+    pub saved: Saved,
+}
+
+/// A name made safe for the tab-separated files (no tabs or line breaks), at most 60 characters.
+pub fn clean_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().chars().take(60).collect()
+}
+
+pub fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Sharpening a photo starts with.
+/// Sharpening (amount, radius, detail, masking), then noise reduction: luminance, color,
+/// luminance detail, luminance contrast, color detail, color smoothness.
+pub const SHARPEN_DEFAULT: [f32; 10] = [40.0, 1.0, 25.0, 0.0, 0.0, 0.0, 50.0, 0.0, 50.0, 50.0];
+
+pub fn parse_line(line: &str) -> Option<(PathBuf, Saved)> {
+    let mut fields = line.split('\t');
+    let path = fields.next().filter(|p| !p.is_empty())?;
+    let mut values = [0.0f32; VALUES];
+    for value in &mut values {
+        *value = fields.next()?.parse().ok().filter(|v: &f32| v.is_finite())?;
+    }
+    let quarter_turns = fields.next()?.parse::<u8>().ok()?;
+    let profile = fields.next().unwrap_or("").to_owned();
+    let denoise = fields.next() == Some("1");
+    let mut number = || fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+    let crop = match (number(), number(), number(), number()) {
+        (Some(x0), Some(y0), Some(x1), Some(y1)) if x1 > x0 && y1 > y0 => [x0, y0, x1, y1],
+        _ => crate::crop::FULL,
+    };
+    let angle = number().unwrap_or(0.0).clamp(-45.0, 45.0);
+    let sharpen = match (number(), number(), number(), number()) {
+        (Some(a), Some(r), Some(d), Some(m)) => [a.clamp(0.0, 150.0), r.clamp(0.5, 3.0), d.clamp(0.0, 100.0), m.clamp(0.0, 100.0), 0.0, 0.0, 50.0, 0.0, 50.0, 50.0],
+        _ => SHARPEN_DEFAULT,
+    };
+    let tint = number().unwrap_or(0.0).clamp(-150.0, 150.0);
+    let presence = [0; 3].map(|_| number().unwrap_or(0.0).clamp(-100.0, 100.0));
+    let lens = crate::lens::LensSettings::from_fields(&mut fields);
+    let spots = fields.next().map(crate::spots::from_field).unwrap_or_default();
+    let curve = fields.next().map(crate::tone::curve_from_field).unwrap_or_else(crate::tone::identity_curve);
+    let regions = fields.next().map(|f| crate::tone::numbers_from_field::<4>(f, -100.0, 100.0)).unwrap_or_default();
+    let hsl_flat = fields.next().map(|f| crate::tone::numbers_from_field::<24>(f, -100.0, 100.0)).unwrap_or([0.0; 24]);
+    let hsl = std::array::from_fn(|k| std::array::from_fn(|i| hsl_flat[k * 8 + i]));
+    let mono = fields.next() == Some("1");
+    let mono_mix = fields.next().map(|f| crate::tone::numbers_from_field::<8>(f, -100.0, 100.0)).unwrap_or_default();
+    // Noise reduction, at the end of the line (added later: older lines have none, and an
+    // older Develop ignores it).
+    let mut sharpen = sharpen;
+    for (i, value) in sharpen.iter_mut().enumerate().skip(4) {
+        *value = fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(SHARPEN_DEFAULT[i]).clamp(0.0, 100.0);
+    }
+    // Masks, after that (added in 0.5.2).
+    let masks = fields.next().map(crate::masks::from_field).unwrap_or_default();
+    // Perspective correction, after that.
+    let transform = match fields.next().map(|f| crate::tone::numbers_from_field::<6>(f, -1000.0, 1000.0)) {
+        Some(t) if t != [0.0; 6] => crate::transform::clamp(t),
+        _ => crate::transform::DEFAULT,
+    };
+    // Shadow colour fade, after that (added in 0.5.5).
+    let shadow_fade = fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(SHADOW_FADE_DEFAULT).clamp(0.0, 100.0);
+    Some((PathBuf::from(path), Saved { shadow_fade, values, quarter_turns, profile, denoise, crop, angle, sharpen, tint, presence, lens, spots, curve, regions, hsl, mono, mono_mix, masks, transform }))
+}
+
+/// The settings saved in `photo`'s sidecar, read directly (command-line and MCP use).
+pub fn read_sidecar(photo: &Path) -> Option<Saved> {
+    std::fs::read_to_string(sidecar_path(photo)).ok().and_then(|text| parse_sidecar(&text).saved)
+}
+
+/// The sidecar that holds `photo`'s settings and rating: `DSC01234.ARW.dvlp` beside it.
+pub fn sidecar_path(photo: &Path) -> PathBuf {
+    sidecar_with(photo, SIDECAR_EXTENSION)
+}
+
+pub fn sidecar_with(photo: &Path, extension: &str) -> PathBuf {
+    let mut name = photo.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".");
+    name.push(extension);
+    photo.with_file_name(name)
+}
+
+pub const SIDECAR_EXTENSION: &str = "dvlp";
+
+/// Earlier versions' sidecar extension; such files are read and replaced by `.dvlp` ones.
+pub const LEGACY_SIDECAR_EXTENSION: &str = "srp";
+
+pub const SIDECAR_HEADER: &str = "Develop settings\t1";
+
+/// The settings fields of a stored line (everything after the path).
+pub fn saved_fields(s: &Saved) -> String {
+    let values: Vec<String> = s.values.iter().map(|v| v.to_string()).collect();
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        values.join("\t"),
+        s.quarter_turns,
+        s.profile,
+        s.denoise as u8,
+        s.crop[0],
+        s.crop[1],
+        s.crop[2],
+        s.crop[3],
+        s.angle,
+        s.sharpen[0],
+        s.sharpen[1],
+        s.sharpen[2],
+        s.sharpen[3],
+        s.tint,
+        s.presence[0],
+        s.presence[1],
+        s.presence[2],
+        s.lens.to_fields(),
+        crate::spots::to_field(&s.spots),
+        crate::tone::curve_to_field(&s.curve),
+        crate::tone::numbers_to_field(&s.regions),
+        crate::tone::numbers_to_field(&s.hsl.concat()),
+        s.mono as u8,
+        crate::tone::numbers_to_field(&s.mono_mix),
+        s.sharpen[4],
+        s.sharpen[5],
+        s.sharpen[6],
+        s.sharpen[7],
+        s.sharpen[8],
+        s.sharpen[9],
+        crate::masks::to_field(&s.masks),
+        crate::tone::numbers_to_field(&s.transform),
+        s.shadow_fade
+    )
+}
+
+/// What a sidecar holds.
+#[derive(Default)]
+pub struct Sidecar {
+    pub saved: Option<Saved>,
+    pub rating: u8,
+    pub versions: Vec<Version>,
+    /// Keywords, in the order added.
+    pub keywords: Vec<String>,
+    /// Names of the people in the photo (see people.rs); plain words, no face data.
+    pub people: Vec<String>,
+}
+
+/// Words for the keywords and people lines: no tabs or line breaks, at most 60 characters, no
+/// empty ones, and no repeats (ignoring case).
+pub fn clean_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in words {
+        let w = clean_name(&w);
+        if !w.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&w)) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+pub fn parse_sidecar(text: &str) -> Sidecar {
+    let mut out = Sidecar::default();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("settings\t") {
+            out.saved = parse_line(&format!("photo\t{rest}")).map(|(_, s)| s);
+        } else if let Some(stars) = line.strip_prefix("rating\t") {
+            out.rating = stars.trim().parse::<u8>().unwrap_or(0).min(5);
+        } else if let Some(rest) = line.strip_prefix("keywords\t") {
+            out.keywords = clean_words(rest.split('\t').map(str::to_owned));
+        } else if let Some(rest) = line.strip_prefix("people\t") {
+            out.people = clean_words(rest.split('\t').map(str::to_owned));
+        } else if let Some(rest) = line.strip_prefix("version\t") {
+            // version <tab> name <tab> time <tab> settings fields
+            let mut parts = rest.splitn(3, '\t');
+            if let (Some(name), Some(time), Some(fields)) = (parts.next(), parts.next(), parts.next()) {
+                if let Some((_, saved)) = parse_line(&format!("photo\t{fields}")) {
+                    out.versions.push(Version { name: clean_name(name), time: time.trim().parse().unwrap_or(0), saved });
+                }
+            }
+        }
+    }
+    out
+}

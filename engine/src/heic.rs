@@ -80,7 +80,7 @@ pub fn decode(_path: &Path) -> Result<image::DynamicImage, String> {
 }
 
 pub fn is_heic(path: &Path) -> bool {
-    matches!(crate::filmstrip::extension_of(path).as_str(), "heic" | "heif")
+    matches!(crate::files::extension_of(path).as_str(), "heic" | "heif")
 }
 
 /// Open any finished picture: HEIC through the system codec, the rest through `image`.

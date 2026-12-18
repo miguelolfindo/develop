@@ -30,7 +30,7 @@ pub struct DecodedImage {
     pub quarter_turns: u8,
     pub camera: String,
     /// Shot details (exposure, lens, date...) to write into exported files.
-    pub photo: crate::export::PhotoMeta,
+    pub photo: crate::meta::PhotoMeta,
     /// Whether AI denoise was applied, and a line about it (or about why it could not be).
     pub denoised: bool,
     pub denoise_note: Option<String>,
@@ -78,13 +78,13 @@ struct Meta {
     as_shot_wb: [f32; 3],
     quarter_turns: u8,
     camera: String,
-    photo: crate::export::PhotoMeta,
+    photo: crate::meta::PhotoMeta,
 }
 
 /// A photo's shot details (camera, lens, exposure, date, artist, copyright, GPS), read from its
 /// metadata without decoding the picture: for the EXIF section of Faces & Metadata.
-pub fn photo_meta(path: &Path) -> crate::export::PhotoMeta {
-    let md = crate::filmstrip::is_raw(path)
+pub fn photo_meta(path: &Path) -> crate::meta::PhotoMeta {
+    let md = crate::files::is_raw(path)
         .then(|| {
             let source = rawler::rawsource::RawSource::new(path).ok()?;
             let decoder = rawler::get_decoder(&source).ok()?;
@@ -96,12 +96,12 @@ pub fn photo_meta(path: &Path) -> crate::export::PhotoMeta {
 
 /// Shot details from the decoder's metadata, with what it leaves out (the lens for some
 /// cameras; everything for JPEGs) taken from the file's own EXIF block.
-fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> crate::export::PhotoMeta {
+fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> crate::meta::PhotoMeta {
     let mut photo = match md {
         Some(md) => {
             let e = &md.exif;
             let r = |v: &rawler::formats::tiff::Rational| (v.n, v.d);
-            crate::export::PhotoMeta {
+            crate::meta::PhotoMeta {
                 make: md.make.clone(),
                 model: md.model.clone(),
                 lens_model: e.lens_model.clone(),
@@ -116,7 +116,7 @@ fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> c
                 copyright: e.copyright.clone(),
                 gps: e.gps.as_ref().and_then(|g| {
                     let dms = |v: &[rawler::formats::tiff::Rational; 3]| [r(&v[0]), r(&v[1]), r(&v[2])];
-                    Some(crate::export::Gps {
+                    Some(crate::meta::Gps {
                         latitude_ref: g.gps_latitude_ref.clone()?,
                         latitude: dms(g.gps_latitude.as_ref()?),
                         longitude_ref: g.gps_longitude_ref.clone()?,
@@ -126,11 +126,11 @@ fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> c
                 }),
             }
         }
-        None => crate::export::PhotoMeta::default(),
+        None => crate::meta::PhotoMeta::default(),
     };
     let missing = photo.lens_model.is_none() || photo.lens_make.is_none() || photo.make.is_empty() || photo.date_time_original.is_none() || photo.focal_length.is_none() || photo.fnumber.is_none();
     if missing {
-        if let Some(info) = crate::filmstrip::tiff_info(path) {
+        if let Some(info) = crate::files::tiff_info(path) {
             photo.lens_model = photo.lens_model.or(info.lens_model);
             photo.lens_make = photo.lens_make.or(info.lens_make);
             if photo.make.is_empty() {
@@ -220,7 +220,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
         };
         // Lossy DNGs (smart previews, some phone raws) store 8-bit values that go
         // through the file's LinearizationTable; the decoder leaves that to us.
-        let table = crate::filmstrip::tiff_info(path)
+        let table = crate::files::tiff_info(path)
             .and_then(|info| info.linearization)
             .filter(|table| level(&white, 0, 1.0) < table.len() as f32 && table.iter().any(|&v| v as usize >= table.len()));
         match (&raw.data, table) {
@@ -259,7 +259,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
             // as the DNG specification says) the wrong way: it shifts it forward by the active
             // area's offset instead of back, which leaves a 6x6 X-Trans pattern off by twice
             // that offset (a 2x2 Bayer pattern is not affected). Undo that for DNG files.
-            let (dy, dx) = match (crate::filmstrip::extension_of(path) == "dng", raw.active_area) {
+            let (dy, dx) = match (crate::files::extension_of(path) == "dng", raw.active_area) {
                 (true, Some(area)) => ((6 - (2 * area.p.y) % 6) % 6, (6 - (2 * area.p.x) % 6) % 6),
                 _ => (0, 0),
             };
@@ -675,13 +675,13 @@ fn load_picture(path: &Path) -> Result<(Vec<f32>, usize, usize, Meta), String> {
         let s = v.clamp(0.0, 1.0);
         *v = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
     });
-    let quarter_turns = match crate::filmstrip::exif_orientation(path) {
+    let quarter_turns = match crate::files::exif_orientation(path) {
         Some(6) => 1,
         Some(3) => 2,
         Some(8) => 3,
         _ => 0,
     };
-    let info = crate::filmstrip::tiff_info(path);
+    let info = crate::files::tiff_info(path);
     let exif = match &info {
         Some(i) => crate::lens::Exif {
             make: i.make.clone().unwrap_or_default(),
@@ -699,8 +699,8 @@ fn load_picture(path: &Path) -> Result<(Vec<f32>, usize, usize, Meta), String> {
         xyz_to_cam: [[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415], [0.0557, -0.2040, 1.0570]],
         as_shot_wb: [1.0, 1.0, 1.0],
         quarter_turns,
-        camera: format!("{} picture", crate::filmstrip::extension_of(path).to_uppercase()),
-        photo: crate::export::PhotoMeta::default(),
+        camera: format!("{} picture", crate::files::extension_of(path).to_uppercase()),
+        photo: crate::meta::PhotoMeta::default(),
     };
     Ok((data, w, h, meta))
 }
@@ -710,7 +710,7 @@ fn load_picture(path: &Path) -> Result<(Vec<f32>, usize, usize, Meta), String> {
 /// denoiser runs on a Bayer raw's sensor data first.
 pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, String> {
     let (mut denoised, mut denoise_note) = (false, None);
-    let (mut rgb, full_w, full_h, meta, input_mode) = if crate::filmstrip::is_raw(path) {
+    let (mut rgb, full_w, full_h, meta, input_mode) = if crate::files::is_raw(path) {
         match decode(path)? {
             (Pixels::Bayer(bayer), meta) if bayer.xtrans.is_some() => {
                 // X-Trans: demosaic first; the result is camera RGB like a linear DNG, so the
@@ -781,7 +781,7 @@ pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, St
         return Err("Image does not fit in a GPU texture.".into());
     }
 
-    let info = crate::filmstrip::tiff_info(path);
+    let info = crate::files::tiff_info(path);
     Ok(DecodedImage {
         mips,
         full_width: full_w as u32,
@@ -809,7 +809,7 @@ pub fn load(path: &Path, max_dim: u32, denoise: bool) -> Result<DecodedImage, St
         }),
         exposure_compensation: exposure_compensation_of(info.as_ref()),
         exif: meta.exif,
-        baseline_exposure: if crate::filmstrip::extension_of(path) == "dng" { info.and_then(|i| i.baseline_exposure) } else { None },
+        baseline_exposure: if crate::files::extension_of(path) == "dng" { info.and_then(|i| i.baseline_exposure) } else { None },
     })
 }
 /// Fujifilm's RawExposureBias at DR100 (stops); anything below this is DR200 and up.
@@ -817,7 +817,7 @@ const FUJI_NORMAL_BIAS: f32 = -0.72;
 
 /// Exposure (stops) to add for how the camera recorded the raw: Fujifilm DR200 / DR400 shots
 /// are underexposed by a further stop or two, which this brings back.
-pub fn exposure_compensation_of(info: Option<&crate::filmstrip::TiffInfo>) -> f32 {
+pub fn exposure_compensation_of(info: Option<&crate::files::TiffInfo>) -> f32 {
     info.and_then(|i| i.raw_exposure_bias).map_or(0.0, |bias| -(bias - FUJI_NORMAL_BIAS)).clamp(0.0, 3.0)
 }
 
@@ -853,8 +853,8 @@ pub fn describe(path: &Path) -> String {
             raw.crop_area,
             raw.active_area,
             raw.color_matrix,
-            crate::filmstrip::tiff_info(path).and_then(|i| i.baseline_exposure),
-            crate::filmstrip::tiff_info(path).and_then(|i| i.linearization).map(|t| (t.len(), t.iter().step_by((t.len() / 8).max(1)).copied().collect::<Vec<u16>>(), t.last().copied())),
+            crate::files::tiff_info(path).and_then(|i| i.baseline_exposure),
+            crate::files::tiff_info(path).and_then(|i| i.linearization).map(|t| (t.len(), t.iter().step_by((t.len() / 8).max(1)).copied().collect::<Vec<u16>>(), t.last().copied())),
         ))
     };
     let mut text = run().unwrap_or_else(|e| format!("could not decode: {e}"));

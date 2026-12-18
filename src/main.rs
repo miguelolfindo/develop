@@ -7,12 +7,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clip;
-mod color;
+use develop_engine::color;
 mod autowb;
-mod crop;
+use develop_engine::crop;
 mod cull;
-mod dcp;
-mod denoise;
+use develop_engine::dcp;
+use develop_engine::denoise;
 mod explorer;
 mod export;
 mod faces;
@@ -20,11 +20,11 @@ mod filmstrip;
 mod freeze;
 mod focus;
 mod headless;
-mod heic;
-mod lens;
+use develop_engine::heic;
+use develop_engine::lens;
 mod library;
-mod looks;
-mod masks;
+use develop_engine::looks;
+use develop_engine::masks;
 mod mcp;
 mod mover;
 mod measure;
@@ -32,16 +32,24 @@ mod network;
 mod people;
 mod store;
 mod pictures;
-mod pipeline;
-mod profile;
-mod raw;
+mod pipeline {
+    pub use crate::paint::ImageCallback;
+    pub use develop_engine::pipeline::*;
+}
+use develop_engine::profile;
+use develop_engine::raw;
 mod scopes;
 mod settings;
 mod skin;
-mod spots;
+mod spots {
+    pub use crate::screen_map::ScreenMap;
+    pub use develop_engine::spots::*;
+}
+mod screen_map;
+mod paint;
 mod theme;
-mod tone;
-mod transform;
+use develop_engine::tone;
+use develop_engine::transform;
 mod todng;
 mod ui;
 mod update;
@@ -57,6 +65,7 @@ use eframe::{egui, egui_wgpu, wgpu};
 use color::{CameraColor, KELVIN_DEFAULT, KELVIN_MAX, KELVIN_MIN};
 use pipeline::{ImageCallback, ImageRenderer, Uniforms};
 use raw::DecodedImage;
+use develop_engine::edit::{self, find_camera_profiles, maker_baseline, Adjust, Profile, BASELINE_EXPOSURE, CONTRAST_UNITS, SCENE_DEFAULT, SHARPEN_SCALE};
 
 /// The person page: their faces, the face that stands for them, their name, named people who
 /// look like them, possible matches, and every other name.
@@ -866,65 +875,6 @@ fn app_icon() -> egui::IconData {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Adjust {
-    kelvin: f32,
-    exposure: f32,
-    contrast: f32,
-    saturation: f32,
-    vibrance: f32,
-    whites: f32,
-    highlights: f32,
-    shadows: f32,
-    blacks: f32,
-}
-
-impl Default for Adjust {
-    fn default() -> Self {
-        Self {
-            kelvin: KELVIN_DEFAULT,
-            exposure: 0.0,
-            contrast: 1.0,
-            saturation: 0.0,
-            vibrance: 0.0,
-            whites: 0.0,
-            highlights: 0.0,
-            shadows: 0.0,
-            blacks: 0.0,
-        }
-    }
-}
-
-impl Adjust {
-    fn to_array(self) -> [f32; settings::VALUES] {
-        [
-            self.kelvin,
-            self.exposure,
-            self.contrast,
-            self.saturation,
-            self.vibrance,
-            self.whites,
-            self.highlights,
-            self.shadows,
-            self.blacks,
-        ]
-    }
-
-    fn from_array(v: [f32; settings::VALUES]) -> Self {
-        Self {
-            kelvin: v[0].clamp(KELVIN_MIN, KELVIN_MAX),
-            exposure: v[1].clamp(-5.0, 5.0),
-            contrast: v[2].clamp(0.5, 2.0),
-            saturation: v[3].clamp(-100.0, 100.0),
-            vibrance: v[4].clamp(-100.0, 100.0),
-            whites: v[5].clamp(-100.0, 100.0),
-            highlights: v[6].clamp(-100.0, 100.0),
-            shadows: v[7].clamp(-100.0, 100.0),
-            blacks: v[8].clamp(-100.0, 100.0),
-        }
-    }
-}
-
 /// The base rendering applied underneath the sliders.
 /// Time left, in words ("under a minute", "4 min", "1.5 hours").
 fn time_left(seconds: f32) -> String {
@@ -1082,35 +1032,6 @@ enum LeftTab {
     FacesMetadata = 1,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Profile {
-    /// Scene-linear straight to the display: flat and dark, nothing added.
-    Linear,
-    /// Built-in base tone curve and colour.
-    Standard,
-    /// Develop's own measured camera profile (see profiles/README.md).
-    Develop,
-    /// An Adobe camera profile found on this computer (index into `App::dcps`).
-    Dcp(usize),
-}
-
-/// Baseline exposure (stops) applied before the profile's tone curve.
-/// It is not stored in the raw file or in the .dcp, so it is a constant here: +0.35 is
-/// exactly what the camera-matching profiles cancel with their -0.35 offset. `--baseline` overrides it for testing.
-const BASELINE_EXPOSURE: f32 = 0.35;
-
-/// Unsharp-mask strength per unit of the Amount slider.
-const SHARPEN_SCALE: f32 = 0.0295;
-
-/// Extra baseline exposure (stops) for some cameras' raw files beyond the common one; models
-/// not listed get 0.
-const MODEL_BASELINE: [(&str, &str, f32); 3] = [("panasonic", "dc-g9", 0.33), ("panasonic", "dc-gh6", -0.27), ("panasonic", "dc-s5", -0.3)];
-
-fn maker_baseline(make: &str, model: &str) -> f32 {
-    let (make, model) = (make.to_lowercase(), model.to_lowercase());
-    MODEL_BASELINE.iter().find(|(mk, md, _)| make.starts_with(mk) && model == *md).map_or(0.0, |&(_, _, ev)| ev)
-}
-
 /// Open the system file browser at `path`: the file selected, or the folder itself.
 fn reveal_in_folder(path: &Path) {
     let result = if cfg!(windows) {
@@ -1141,57 +1062,6 @@ fn reveal_in_folder(path: &Path) {
         std::process::Command::new("xdg-open").arg(path.parent().filter(|_| path.is_file()).unwrap_or(path)).spawn()
     };
     let _ = result;
-}
-
-/// Display levels assumed before a photo has been measured (Uniforms::scene).
-const SCENE_DEFAULT: [f32; 4] = [0.2, 0.9, 0.3, 0.0];
-
-/// Contrast slider units per doubling of the contrast factor: +100 is a
-/// factor of 2^0.5.
-const CONTRAST_UNITS: f32 = 200.0;
-
-/// Extra contrast of the "Adobe Color (approx.)" profile, on top of Adobe Standard.
-const ADOBE_COLOR_CONTRAST: f32 = 1.18;
-
-/// Adobe camera profiles installed for `camera` (maker and model, as Adobe names them), Adobe
-/// Standard first, then the camera-matching ones.
-fn find_camera_profiles(camera: &str) -> Vec<(String, dcp::Dcp, f32)> {
-    let mut roots = Vec::new();
-    if let Some(program_data) = std::env::var_os("ProgramData") {
-        roots.push(PathBuf::from(program_data).join("Adobe/CameraRaw/CameraProfiles"));
-    }
-    roots.push(PathBuf::from("/Library/Application Support/Adobe/CameraRaw/CameraProfiles"));
-
-    let mut files = Vec::new();
-    for root in roots {
-        files.push(root.join("Adobe Standard").join(format!("{camera} Adobe Standard.dcp")));
-        if let Ok(dir) = std::fs::read_dir(root.join("Camera").join(camera)) {
-            let mut matching: Vec<PathBuf> = dir
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dcp")))
-                .collect();
-            matching.sort();
-            files.extend(matching);
-        }
-    }
-
-    let mut found = Vec::new();
-    for file in files {
-        if let Ok(profile) = dcp::load(&file) {
-            let label = if profile.name.is_empty() {
-                file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-            } else {
-                profile.name.clone()
-            };
-            // "Adobe Color" is Adobe Standard plus a look that is not a loadable file. Offer an
-            // approximation of it first: the same profile with extra contrast.
-            if label == "Adobe Standard" {
-                found.push(("Adobe Color (approx.)".to_owned(), profile.clone(), ADOBE_COLOR_CONTRAST));
-            }
-            found.push((label, profile, 1.0));
-        }
-    }
-    found
 }
 
 struct Loaded {
@@ -2215,14 +2085,7 @@ impl App {
                 // Every new photo opens with the default, whatever the photo before it used. A
                 // photo's saved edit brings its own profile back further down.
                 self.dcps = find_camera_profiles(&image.camera);
-                // DNGs written by phones, drones and other cameras carry their own colour data,
-                // which the general correction was not made for. A DNG converted from a raw of
-                // one of these makers looks like that raw.
-                const RAW_MAKERS: [&str; 7] = ["canon", "nikon", "sony", "fujifilm", "panasonic", "olympus", "om"];
-                let native_dng = filmstrip::extension_of(&path) == "dng"
-                    && !RAW_MAKERS.iter().any(|m| image.camera.split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(m)));
-                let measured = self.own_profile.as_ref().is_some_and(|own| !own.is_general());
-                self.default_profile = if measured || !native_dng { Profile::Develop } else { self.older_default() };
+                self.default_profile = edit::default_profile(&path, &image.camera, self.own_profile.as_ref(), &self.dcps);
                 self.profile = self.default_profile;
                 self.render_key = None;
                 // Optional start-up values: `app file.ARW --highlights -100 --exposure -1 ...`
@@ -2619,8 +2482,7 @@ impl App {
         self.sync_profile();
         let loaded = self.loaded.as_ref()?;
         let (width, height) = self.output_size(loaded);
-        let scale = long as f32 / width.max(height).max(1) as f32;
-        let (w, h) = (((width as f32 * scale).round() as u32).max(1), ((height as f32 * scale).round() as u32).max(1));
+        let (w, h) = autowb::probe_size(width, height, long);
         let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
         let rs = &self.render_state;
         let renderer = rs.renderer.read();
@@ -2837,23 +2699,7 @@ impl App {
         let picture = self.render_small(800);
         self.adjust.exposure = exposure;
         let Some((rgb, w, h)) = picture else { return autowb::Probe::default() };
-        let report = measure::measure(&rgb, w, h);
-        let num = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
-        let skin = skin::read(&rgb, w, h);
-        let (faces_found, dark_faces) = match &skin {
-            Ok(r) => (r.faces, None),
-            Err(skin::NoReading::TooDark(n, b)) => (*n, Some(*b)),
-            Err(skin::NoReading::TooSmall(n)) => (*n, None),
-            Err(_) => (0, None),
-        };
-        autowb::Probe {
-            skin: skin.ok(),
-            faces_found,
-            dark_faces,
-            blue_minus_red: num(&report["neutral_areas"]["blue_minus_red_half"]),
-            green_minus_magenta: num(&report["neutral_areas"]["green_minus_magenta"]),
-            neutral_share: num(&report["neutral_areas"]["share_percent"]),
-        }
+        autowb::probe(&rgb, w, h)
     }
 
     /// Auto white balance for the open photo (see autowb.rs): sets temperature (and, without
@@ -2937,23 +2783,6 @@ impl App {
         self.thumb_shows = Some(current);
     }
 
-    /// Put stored settings on the open photo. A stored white balance of 0 means "as shot".
-    /// Rotation is left alone (the caller decides).
-    /// The profile a saved name stands for, if the open photo's camera has it here.
-    fn profile_named(&self, label: &str) -> Option<Profile> {
-        match label {
-            "Linear" => Some(Profile::Linear),
-            "Standard" => Some(Profile::Standard),
-            "Develop" => Some(Profile::Develop),
-            label => self.dcps.iter().position(|(l, _, _)| l == label).map(Profile::Dcp),
-        }
-    }
-
-    /// What new photos opened with before 0.5.5: Adobe's profile when installed, else Standard.
-    fn older_default(&self) -> Profile {
-        if self.dcps.is_empty() { Profile::Standard } else { Profile::Dcp(0) }
-    }
-
     fn apply_saved(&mut self, saved: &settings::Saved) {
         freeze::step("apply saved");
         let mut values = saved.values;
@@ -2979,14 +2808,7 @@ impl App {
         self.mask_paint = None;
         self.lens = saved.lens.clone();
         self.tint = saved.tint;
-        self.profile = match saved.profile.as_str() {
-            // Never chosen: what new photos open with.
-            settings::DEFAULT_PROFILE => self.default_profile,
-            // The same before 0.5.5.
-            "" => self.older_default(),
-            // A profile this computer does not have looks like Standard, as it always has.
-            label => self.profile_named(label).unwrap_or(Profile::Standard),
-        };
+        self.profile = edit::saved_profile(&saved.profile, self.default_profile, &self.dcps);
         self.render_key = None;
     }
 
@@ -3133,27 +2955,7 @@ impl App {
         }
         // A DNG states its own baseline exposure; other raws use the constant.
         let baseline = self.file_baseline.unwrap_or(self.baseline_exposure + self.maker_baseline);
-        let mut render = match self.profile {
-            Profile::Linear => profile::builtin(&loaded.color, false),
-            Profile::Standard => profile::builtin(&loaded.color, true),
-            Profile::Develop => match &self.own_profile {
-                Some(own) => profile::from_own(own, &loaded.color, self.adjust.kelvin, baseline, fade / 100.0),
-                None => profile::builtin(&loaded.color, true),
-            },
-            Profile::Dcp(i) => match self.dcps.get(i) {
-                Some((_, d, contrast)) => profile::from_dcp(d, &loaded.color, self.adjust.kelvin, baseline, *contrast),
-                None => profile::builtin(&loaded.color, true),
-            },
-        };
-        if self.input_mode == 2 {
-            // A finished picture is already in sRGB with its tone curve: no camera matrix,
-            // no base curve, whatever the profile choice says.
-            render = profile::builtin(&loaded.color, false);
-            render.cam_to_work = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            render.pre_saturation = 1.0;
-        } else if !matches!(self.profile, Profile::Dcp(_) | Profile::Develop) {
-            render.exposure_bias += self.file_baseline.unwrap_or(0.0);
-        }
+        let render = edit::profile_render(self.profile, &loaded.color, self.own_profile.as_ref(), &self.dcps, self.adjust.kelvin, self.shadow_fade, baseline, self.file_baseline, self.input_mode);
         {
             let rs = &self.render_state;
             let mut renderer = rs.renderer.write();
@@ -3183,23 +2985,7 @@ impl App {
             masks::fill_uniforms(&self.masks, self.adjust.kelvin, self.tint, CONTRAST_UNITS, |k, t| loaded.color.wb_gains_tinted(k, t), &mut u);
         }
         // Tone curve and Color Mixer (the "before" view and the scene measurement leave them out).
-        if !tone::curve_is_identity(&self.curve, &self.regions) {
-            let lut = tone::lut(&self.curve, &self.regions);
-            for (i, v) in lut.iter().enumerate() {
-                u.curve_lut[i / 4][i % 4] = *v;
-            }
-            u.curve_info[0] = 1.0;
-        }
-        if self.hsl.iter().flatten().any(|v| v.abs() > 1e-3) {
-            u.hsl = tone::hsl_uniform(&self.hsl);
-            u.hsl_info[0] = 1.0;
-        }
-        if self.mono {
-            u.mono_info[0] = 1.0;
-            for (i, v) in self.mono_mix.iter().enumerate() {
-                u.mono_mix[i / 4][i % 4] = v / 100.0;
-            }
-        }
+        edit::add_colour(&mut u, &self.curve, &self.regions, &self.hsl, self.mono, &self.mono_mix);
         u
     }
 
@@ -3208,35 +2994,28 @@ impl App {
     /// with the tone and presence sliders at zero, read back from the GPU.
     fn measure_scene(&self, loaded: &Loaded) {
         freeze::step("measure scene");
-        let blank = Adjust { contrast: 1.0, saturation: 0.0, vibrance: 0.0, whites: 0.0, highlights: 0.0, shadows: 0.0, blacks: 0.0, ..self.adjust };
         let key = format!(
             "{}|{:?}|{}|{}|{}|{:?}|{:?}",
-            loaded.name, loaded.full_size, blank.exposure, blank.kelvin, self.tint, self.lens, self.profile
+            loaded.name, loaded.full_size, self.adjust.exposure, self.adjust.kelvin, self.tint, self.lens, self.profile
         );
         if *self.scene_for.borrow() == key {
             return;
         }
-        let (w, h) = if loaded.width >= loaded.height { (192, ((192.0 * loaded.height / loaded.width.max(1.0)) as u32).max(16)) } else { (((192.0 * loaded.width / loaded.height.max(1.0)) as u32).max(16), 192) };
-        let uniforms = self.uniforms_with(loaded, [1.0, 1.0, 0.5, 0.5], true, &blank, self.tint, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0, 50.0, 50.0], [0.0; 3], &self.lens);
+        let frame = self.edit_frame(loaded);
+        let (w, h) = frame.scene_size();
+        let uniforms = frame.scene_uniforms(&self.adjust, self.tint, &self.lens);
         let rendered = {
             let rs = &self.render_state;
             let renderer = rs.renderer.read();
             renderer.callback_resources.get::<ImageRenderer>().and_then(|res| res.render_full(&rs.device, &rs.queue, &uniforms, w, h, [0.0, 0.0, 1.0, 1.0]).ok())
         };
         let Some(rgb) = rendered else { return };
-        let mut levels: Vec<f32> = rgb.chunks_exact(3).map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 65535.0).collect();
-        let mut darkest: Vec<f32> = rgb.chunks_exact(3).map(|p| p[0].min(p[1]).min(p[2]) as f32 / 65535.0).collect();
-        darkest.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        if let Some(&d) = darkest.get(darkest.len() * 98 / 100) {
-            self.scene2.set([d, 0.0, 0.0, 0.0]);
+        let (scene, scene2) = edit::scene_levels(&rgb);
+        if let Some(scene2) = scene2 {
+            self.scene2.set(scene2);
         }
-        if levels.is_empty() {
-            return;
-        }
-        levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let n = levels.len();
-        let bright = levels.iter().filter(|&&l| l > 176.0 / 255.0).count() as f32 / n as f32;
-        self.scene.set([bright, levels[(n * 98 / 100).min(n - 1)], levels[n / 2], levels[(n * 997 / 1000).min(n - 1)]]);
+        let Some(scene) = scene else { return };
+        self.scene.set(scene);
         *self.scene_for.borrow_mut() = key;
     }
 
@@ -3246,22 +3025,7 @@ impl App {
         // A version picked for comparison is the "before", with its colour treatment.
         if let Some(v) = &self.compare {
             let mut u = self.uniforms_with(loaded, view, shader_encodes_srgb, &Adjust::from_array(v.values), v.tint, v.sharpen, v.presence, &v.lens);
-            if !tone::curve_is_identity(&v.curve, &v.regions) {
-                for (i, x) in tone::lut(&v.curve, &v.regions).iter().enumerate() {
-                    u.curve_lut[i / 4][i % 4] = *x;
-                }
-                u.curve_info[0] = 1.0;
-            }
-            if v.hsl.iter().flatten().any(|x| x.abs() > 1e-3) {
-                u.hsl = tone::hsl_uniform(&v.hsl);
-                u.hsl_info[0] = 1.0;
-            }
-            if v.mono {
-                u.mono_info[0] = 1.0;
-                for (i, x) in v.mono_mix.iter().enumerate() {
-                    u.mono_mix[i / 4][i % 4] = x / 100.0;
-                }
-            }
+            edit::add_colour(&mut u, &v.curve, &v.regions, &v.hsl, v.mono, &v.mono_mix);
             // Only the open edit's masks are drawn, so a version shows its masks when they are
             // the same ones (its sliders may differ).
             if !v.masks.is_empty() && self.mask_state.borrow().gpu_size.0 > 0 && v.masks.iter().map(|m| &m.strokes).eq(self.masks.iter().map(|m| &m.strokes)) {
@@ -3277,120 +3041,28 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn uniforms_with(&self, loaded: &Loaded, view: [f32; 4], shader_encodes_srgb: bool, a: &Adjust, tint: f32, sharpen: [f32; 10], presence: [f32; 3], lens_settings: &lens::LensSettings) -> Uniforms {
-        // Lenses whose distortion correction is always applied get it here.
-        let builtin;
-        let lens_settings = if !lens_settings.enabled && self.builtin_distortion(loaded) {
-            builtin = lens::LensSettings { enabled: true, source: lens::Source::Lensfun, profile: String::new(), profile_distortion: 100.0, profile_vignetting: 0.0, ..lens_settings.clone() };
-            &builtin
-        } else {
-            lens_settings
-        };
-        let active = self.lens_active(lens_settings, loaded);
-        let lens_gpu = lens::Gpu::new(lens_settings, &active, &self.lens_db, &loaded.exif, loaded.embedded.as_ref(), loaded.width / loaded.height.max(1.0));
-        // Tint: off the Planckian locus (see CameraColor::wb_gains_tinted).
-        let gains = loaded.color.wb_gains_tinted(a.kelvin, tint);
-        let min_gain = gains[0].min(gains[1]).min(gains[2]);
-        let fallback;
-        let render = match &self.render {
-            Some(render) => render,
-            None => {
-                fallback = profile::builtin(&loaded.color, true);
-                &fallback
-            }
-        };
-        let rows = |m: &color::Mat3| {
-            [[m[0][0], m[0][1], m[0][2], 0.0], [m[1][0], m[1][1], m[1][2], 0.0], [m[2][0], m[2][1], m[2][2], 0.0]]
-        };
-        let table_dims = |t: &Option<profile::GpuTable>| match t {
-            Some(t) => [t.dims[0] as f32, t.dims[1] as f32, t.dims[2] as f32, if t.srgb_value_axis { 1.0 } else { 0.0 }],
-            None => [1.0, 1.0, 1.0, 0.0],
-        };
-        let (rot, rot_off) = match self.quarter_turns % 4 {
-            0 => ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0]),
-            1 => ([0.0, 1.0, -1.0, 0.0], [0.0, 1.0]),
-            2 => ([-1.0, 0.0, 0.0, -1.0], [1.0, 1.0]),
-            _ => ([0.0, -1.0, 1.0, 0.0], [1.0, 0.0]),
-        };
-        Uniforms {
-            cam_to_work: rows(&render.cam_to_work),
-            work_to_srgb: rows(&render.work_to_srgb),
-            luma: [render.luma[0], render.luma[1], render.luma[2], a.vibrance * 0.01],
-            wb: [gains[0], gains[1], gains[2], min_gain],
-            basic: [
-                (a.exposure + render.exposure_bias).exp2(),
-                a.contrast,
-                a.saturation * 0.01,
-                if shader_encodes_srgb { 1.0 } else { 0.0 },
-            ],
-            tone: [a.whites * 0.01, a.highlights * 0.01, a.shadows * 0.01, a.blacks * 0.01],
-            view,
-            rot,
-            rot_off: [rot_off[0], rot_off[1], render.post_contrast, render.exposure_bias],
-            profile: [
-                render.curve_mode,
-                render.pre_saturation,
-                if render.hue_sat.is_some() { 1.0 } else { 0.0 },
-                if render.look.is_some() { 1.0 } else { 0.0 },
-            ],
-            hue_sat_dims: table_dims(&render.hue_sat),
-            look_dims: table_dims(&render.look),
-            straighten: {
-                let (w, h) = self.display_size(loaded);
-                let g = crop::Geometry::new(w as f32, h as f32, self.angle);
-                [g.cos, g.sin, g.aspect, 0.0]
-            },
-            crop: self.crop_display(),
-            input: [self.input_mode as f32, 0.0, render.curve_white, render.shadow_fade],
-            presence: [presence[0] / 100.0, presence[1] / 100.0, presence[2] / 100.0, 0.0],
-            lens_dist: lens_gpu.dist,
-            lens_geo: lens_gpu.geo,
-            lens_str: lens_gpu.strength,
-            tca_r: lens_gpu.tca_r,
-            tca_b: lens_gpu.tca_b,
-            vig: lens_gpu.vig,
-            vig2: lens_gpu.vig2,
-            fringe: lens_gpu.fringe,
-            knots: lens_gpu.knots,
+        self.edit_frame(loaded).uniforms(view, shader_encodes_srgb, a, tint, sharpen, presence, lens_settings)
+    }
+
+    /// The open photo as the engine sees it (see edit::Frame).
+    fn edit_frame<'a>(&'a self, loaded: &'a Loaded) -> edit::Frame<'a> {
+        edit::Frame {
+            color: &loaded.color,
+            exif: &loaded.exif,
+            embedded: loaded.embedded.as_ref(),
+            width: loaded.width,
+            height: loaded.height,
+            input_mode: self.input_mode,
+            lens_db: &self.lens_db,
+            lens_auto: self.lens_auto,
+            render: self.render.as_ref(),
+            quarter_turns: self.quarter_turns,
+            angle: self.angle,
+            crop: self.crop,
+            transform: self.transform,
+            sharpen_scale: self.sharpen_scale,
             scene: self.scene.get(),
             scene2: self.scene2.get(),
-            spot_info: [0.0; 4],
-            spot_a: [[0.0; 4]; spots::MAX_SPOTS],
-            spot_b: [[0.0; 4]; spots::MAX_SPOTS],
-            spot_c: [[0.0; 4]; spots::MAX_SPOTS],
-            spot_box: [[0.0; 4]; spots::MAX_SPOTS],
-            spot_pts: [[0.0; 4]; spots::MAX_POINTS / 2],
-            spot_g: [[0.0; 4]; spots::MAX_SPOTS],
-            spot_t: [[0.0; 4]; spots::MAX_SPOTS],
-            curve_lut: [[0.0; 4]; tone::LUT_SIZE / 4],
-            curve_info: [0.0; 4],
-            hsl: [[0.0; 4]; 6],
-            hsl_info: [0.0; 4],
-            mono_info: [0.0; 4],
-            mono_mix: [[0.0; 4]; 2],
-            mask_info: [0.0; 4],
-            mask_vals: [[0.0; 4]; masks::MAX_MASKS * 3],
-            mask_wb: [[0.0; 4]; masks::MAX_MASKS],
-            persp: {
-                let back = self.persp_forward(loaded).and_then(|f| transform::invert(&f));
-                back.map_or([[0.0; 4]; 3], |m| m.map(|r| [r[0], r[1], r[2], 0.0]))
-            },
-            persp_info: [if self.persp_forward(loaded).is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
-            srgb_to_work: {
-                let inv = color::invert(&render.work_to_srgb).unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-                rows(&inv)
-            },
-            noise: [sharpen[4] * 0.01, sharpen[5] * 0.01, sharpen[6] * 0.01, sharpen[7] * 0.01],
-            noise2: [sharpen[8] * 0.01, sharpen[9] * 0.01, 0.0, 0.0],
-            sharpen: {
-                let [amount, radius, detail, masking, ..] = sharpen;
-                [
-                    // Slightly less than proportional at the top, as measured.
-                    amount * (1.0 - 0.0005 * amount) * self.sharpen_scale,
-                    radius,
-                    0.01 + 0.24 * (detail * 0.01).powf(1.5),
-                    masking * 0.01 * 0.05,
-                ]
-            },
         }
     }
 
@@ -3405,9 +3077,7 @@ impl App {
 
     /// Size in pixels of what is shown and exported: the displayed picture after cropping.
     fn output_size(&self, loaded: &Loaded) -> (u32, u32) {
-        let (w, h) = self.display_size(loaded);
-        let c = self.crop_display();
-        (((w as f32 * (c[2] - c[0])).round() as u32).max(1), ((h as f32 * (c[3] - c[1])).round() as u32).max(1))
+        self.edit_frame(loaded).output_size()
     }
 
     /// The crop as `render_full` wants it: x, y, width, height.
@@ -3417,22 +3087,18 @@ impl App {
     }
 
     fn geometry(&self) -> Option<crop::Geometry> {
-        let loaded = self.loaded.as_ref()?;
-        let (w, h) = self.display_size(loaded);
-        Some(crop::Geometry::new(w as f32, h as f32, self.angle).with_perspective(self.persp_forward(loaded)))
+        Some(self.edit_frame(self.loaded.as_ref()?).geometry())
     }
 
     /// The lens's focal length in heights of the displayed picture (for the perspective
     /// correction).
     fn focal_heights(&self, loaded: &Loaded) -> f32 {
-        let crop = self.lens_db.find_camera(&loaded.exif.make, &loaded.exif.model).map_or(1.0, |c| c.crop);
-        let (w, h) = self.display_size(loaded);
-        transform::focal_heights(loaded.exif.focal, crop, h > w)
+        self.edit_frame(loaded).focal_heights()
     }
 
     /// The perspective correction (picture -> shown), when the sliders change anything.
     fn persp_forward(&self, loaded: &Loaded) -> Option<transform::M3> {
-        (!transform::is_identity(&self.transform)).then(|| transform::forward(&self.transform, self.focal_heights(loaded)))
+        self.edit_frame(loaded).persp_forward()
     }
 
     /// Upright: find the photo's straight lines (or take the drawn guides) and set Vertical,
@@ -3982,12 +3648,7 @@ impl App {
 
     /// Size of the picture as displayed (after rotation), in pixels.
     fn display_size(&self, loaded: &Loaded) -> (u32, u32) {
-        let (w, h) = (loaded.width as u32, loaded.height as u32);
-        if self.quarter_turns % 2 == 1 {
-            (h, w)
-        } else {
-            (w, h)
-        }
+        self.edit_frame(loaded).display_size()
     }
 
     /// Render the picture at full size on the GPU, then resize, encode and write it on a
@@ -8399,26 +8060,12 @@ impl App {
     /// in the raw file. The Lensfun profile stands in for that data
     /// (distortion only, no vignetting).
     fn builtin_distortion(&self, loaded: &Loaded) -> bool {
-        self.lens_auto.is_some_and(|i| lens::builtin_distortion(&loaded.exif.make, &self.lens_db.lenses[i]))
+        self.edit_frame(loaded).builtin_distortion()
     }
 
     /// Which lens correction applies to the open photo with these settings.
     fn lens_active(&self, settings: &lens::LensSettings, loaded: &Loaded) -> lens::Active {
-        if !settings.enabled {
-            return lens::Active::None;
-        }
-        let lensfun = if settings.profile.is_empty() { self.lens_auto } else { self.lens_db.find_key(&settings.profile) };
-        let embedded = loaded.embedded.is_some();
-        match settings.source {
-            lens::Source::Auto => match lensfun {
-                Some(i) => lens::Active::Lensfun(i),
-                None if embedded => lens::Active::Embedded,
-                None => lens::Active::None,
-            },
-            lens::Source::Lensfun => lensfun.map_or(lens::Active::None, lens::Active::Lensfun),
-            lens::Source::Embedded if embedded => lens::Active::Embedded,
-            lens::Source::Embedded => lens::Active::None,
-        }
+        self.edit_frame(loaded).lens_active(settings)
     }
 
     /// Read the Lensfun folders again and match the open photo.

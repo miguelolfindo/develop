@@ -245,27 +245,27 @@ pub fn from_dcp(
 
 /// Develop's own camera profiles (see profiles/README.md), by camera name with spaces as `_`.
 const OWN: &[(&str, &str)] = &[
-    ("Canon_EOS_100D", include_str!("../profiles/Canon_EOS_100D.txt")),
-    ("Canon_EOS_1DX_Mark_II", include_str!("../profiles/Canon_EOS_1DX_Mark_II.txt")),
-    ("Canon_EOS_200D", include_str!("../profiles/Canon_EOS_200D.txt")),
-    ("Canon_EOS_5D", include_str!("../profiles/Canon_EOS_5D.txt")),
-    ("Canon_EOS_5DS", include_str!("../profiles/Canon_EOS_5DS.txt")),
-    ("Canon_EOS_5D_Mark_II", include_str!("../profiles/Canon_EOS_5D_Mark_II.txt")),
-    ("Canon_EOS_5D_Mark_III", include_str!("../profiles/Canon_EOS_5D_Mark_III.txt")),
-    ("Canon_EOS_5D_Mark_IV", include_str!("../profiles/Canon_EOS_5D_Mark_IV.txt")),
-    ("Canon_EOS_M", include_str!("../profiles/Canon_EOS_M.txt")),
-    ("Canon_EOS_R5", include_str!("../profiles/Canon_EOS_R5.txt")),
-    ("Hasselblad_L1D-20c", include_str!("../profiles/Hasselblad_L1D-20c.txt")),
-    ("Nikon_D810", include_str!("../profiles/Nikon_D810.txt")),
-    ("Nikon_D850", include_str!("../profiles/Nikon_D850.txt")),
-    ("Sony_ILCE-6400", include_str!("../profiles/Sony_ILCE-6400.txt")),
-    ("Sony_ILCE-7M3", include_str!("../profiles/Sony_ILCE-7M3.txt")),
-    ("Sony_ILCE-7RM3", include_str!("../profiles/Sony_ILCE-7RM3.txt")),
-    ("Sony_ILCE-7RM5", include_str!("../profiles/Sony_ILCE-7RM5.txt")),
-    ("Sony_ILCE-9", include_str!("../profiles/Sony_ILCE-9.txt")),
+    ("Canon_EOS_100D", include_str!("../../profiles/Canon_EOS_100D.txt")),
+    ("Canon_EOS_1DX_Mark_II", include_str!("../../profiles/Canon_EOS_1DX_Mark_II.txt")),
+    ("Canon_EOS_200D", include_str!("../../profiles/Canon_EOS_200D.txt")),
+    ("Canon_EOS_5D", include_str!("../../profiles/Canon_EOS_5D.txt")),
+    ("Canon_EOS_5DS", include_str!("../../profiles/Canon_EOS_5DS.txt")),
+    ("Canon_EOS_5D_Mark_II", include_str!("../../profiles/Canon_EOS_5D_Mark_II.txt")),
+    ("Canon_EOS_5D_Mark_III", include_str!("../../profiles/Canon_EOS_5D_Mark_III.txt")),
+    ("Canon_EOS_5D_Mark_IV", include_str!("../../profiles/Canon_EOS_5D_Mark_IV.txt")),
+    ("Canon_EOS_M", include_str!("../../profiles/Canon_EOS_M.txt")),
+    ("Canon_EOS_R5", include_str!("../../profiles/Canon_EOS_R5.txt")),
+    ("Hasselblad_L1D-20c", include_str!("../../profiles/Hasselblad_L1D-20c.txt")),
+    ("Nikon_D810", include_str!("../../profiles/Nikon_D810.txt")),
+    ("Nikon_D850", include_str!("../../profiles/Nikon_D850.txt")),
+    ("Sony_ILCE-6400", include_str!("../../profiles/Sony_ILCE-6400.txt")),
+    ("Sony_ILCE-7M3", include_str!("../../profiles/Sony_ILCE-7M3.txt")),
+    ("Sony_ILCE-7RM3", include_str!("../../profiles/Sony_ILCE-7RM3.txt")),
+    ("Sony_ILCE-7RM5", include_str!("../../profiles/Sony_ILCE-7RM5.txt")),
+    ("Sony_ILCE-9", include_str!("../../profiles/Sony_ILCE-9.txt")),
 ];
 /// For every other camera: a general correction on top of the decoder's colour.
-const OWN_GENERAL: &str = include_str!("../profiles/_generic.txt");
+const OWN_GENERAL: &str = include_str!("../../profiles/_generic.txt");
 
 /// One of Develop's own profiles, read from its text form (`name values...` lines).
 #[derive(Clone)]
