@@ -83,6 +83,11 @@ pub struct CameraColor {
 }
 
 impl CameraColor {
+    /// The green/magenta offset of the as-shot white balance (kept while Temperature moves).
+    pub fn as_shot_tint(&self) -> f32 {
+        self.tint
+    }
+
     /// `xyz_to_cam` is the camera's colour matrix (XYZ -> camera RGB); `as_shot_wb` are the
     /// camera's R, G, B white-balance multipliers.
     pub fn new(xyz_to_cam: Mat3, as_shot_wb: [f32; 3]) -> Self {

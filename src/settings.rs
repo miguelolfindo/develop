@@ -192,7 +192,8 @@ pub fn apply_phone_edit(photo: &Path, phone_text: &str, phone: &str, saved_at: u
     let sidecar = sidecar_path(photo);
     let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
     let ours = std::fs::read_to_string(&sidecar).or_else(|_| std::fs::read_to_string(&legacy)).unwrap_or_default();
-    let Some(text) = develop_engine::dvlp::with_phone_edit(&ours, phone_text, phone, saved_at) else { return false };
+    let here = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "This computer".into());
+    let Some(text) = develop_engine::dvlp::with_phone_edit(&ours, phone_text, phone, saved_at, &here) else { return false };
     let ok = write_whole(&sidecar, &text);
     if ok {
         let _ = std::fs::remove_file(&legacy);

@@ -5455,7 +5455,7 @@ impl App {
         };
         if let Some((phone, at)) = self.store.edited_on_phone(&path) {
             ui.label(egui::RichText::new(format!("Edited on {phone}, {}", develop_engine::files::date_text(*at as i64).get(..10).unwrap_or("").replace(':', "-"))).font(theme::font(11.5)).color(theme::TEAL))
-                .on_hover_text("This edit was made in Develop mobile and saved to your Develop server. The edit it replaced is kept below as a version.");
+                .on_hover_text("This edit was made in Develop mobile and saved to your Develop server. Each device's edit is kept below as a version named after it.");
             ui.add_space(4.0);
         }
         let mut versions = self.store.versions(&path).to_vec();

@@ -252,10 +252,11 @@ pub fn is_edit_file(text: &str) -> bool {
 }
 
 /// A photo's edit file with an edit made on a phone taken in: the phone's settings become the
-/// photo's, and what the photo had before is kept as a saved version (nothing is lost); a rating
-/// or keywords given on the phone are added; a `phone` line says which phone and when. None when
-/// `ours` already holds this phone edit or a newer one.
-pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64) -> Option<String> {
+/// photo's; every device's edit is kept as a version named after that device (`here` is this
+/// computer's name): what the photo had here before, and the phone's, each replacing that
+/// device's earlier version. A rating or keywords given on the phone are added; a `phone` line
+/// says which phone and when. None when `ours` already holds this phone edit or a newer one.
+pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64, here: &str) -> Option<String> {
     let mine = parse_sidecar(ours);
     if mine.phone.as_ref().is_some_and(|(_, t)| *t >= saved_at) {
         return None;
@@ -278,13 +279,23 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64)
         lines.push(format!("people\t{}", mine.people.join("\t")));
     }
     let mut versions = mine.versions.clone();
-    if let (Some(before), Some(after)) = (&mine.saved, &theirs.saved) {
-        if before != after {
-            versions.push(Version { name: clean_name(&format!("Before the edit on {phone}")), time: now_seconds(), saved: before.clone() });
-        }
-    }
     let new: Vec<Version> = theirs.versions.iter().filter(|v| !versions.iter().any(|m| m.name == v.name && m.time == v.time)).cloned().collect();
     versions.extend(new);
+    // One version per device, named after it: a later edit on the same device replaces it.
+    let mut keep = |name: &str, saved: &Saved, time: u64| {
+        let name = clean_name(name);
+        versions.retain(|v| v.name != name);
+        versions.push(Version { name, time, saved: saved.clone() });
+    };
+    if let (Some(before), Some(after)) = (&mine.saved, &theirs.saved) {
+        // The edit made here, unless the phone only took it over unchanged or it is kept already.
+        if before != after && !mine.versions.iter().any(|v| v.saved == *before) {
+            keep(here, before, now_seconds());
+        }
+    }
+    if let Some(after) = &theirs.saved {
+        keep(phone, after, saved_at);
+    }
     for v in &versions {
         lines.push(format!("version\t{}\t{}\t{}", clean_name(&v.name), v.time, saved_fields(&v.saved)));
     }
@@ -304,15 +315,23 @@ mod phone_tests {
         phone.values[1] = -1.0;
         let ours = format!("{SIDECAR_HEADER}\nsettings\t{}\nrating\t2\nkeywords\tbeach\n", saved_fields(&desk));
         let theirs = format!("{SIDECAR_HEADER}\nsettings\t{}\nkeywords\tsunset\n", saved_fields(&phone));
-        let text = with_phone_edit(&ours, &theirs, "Pixel", 100).unwrap();
+        let text = with_phone_edit(&ours, &theirs, "Pixel", 100, "Studio PC").unwrap();
         let side = parse_sidecar(&text);
         assert_eq!(side.saved.as_ref(), Some(&phone), "the phone's edit is the photo's now");
-        assert_eq!(side.versions.len(), 1);
-        assert_eq!(side.versions[0].saved, desk, "the desktop edit is kept");
+        assert_eq!(side.versions.len(), 2);
+        assert_eq!((side.versions[0].name.as_str(), &side.versions[0].saved), ("Studio PC", &desk), "the desktop edit is kept, named after the computer");
+        assert_eq!((side.versions[1].name.as_str(), &side.versions[1].saved), ("Pixel", &phone), "the phone's edit, named after the phone");
         assert_eq!(side.rating, 2);
         assert_eq!(side.keywords, vec!["beach".to_owned(), "sunset".to_owned()]);
         assert_eq!(side.phone, Some(("Pixel".to_owned(), 100)));
-        assert!(with_phone_edit(&text, &theirs, "Pixel", 100).is_none(), "the same phone edit is taken in once");
+        assert!(with_phone_edit(&text, &theirs, "Pixel", 100, "Studio PC").is_none(), "the same phone edit is taken in once");
+        // A later edit on the same phone replaces that phone's version.
+        let mut again = phone.clone();
+        again.values[1] = -2.0;
+        let later = with_phone_edit(&text, &format!("{SIDECAR_HEADER}\nsettings\t{}\n", saved_fields(&again)), "Pixel", 200, "Studio PC").unwrap();
+        let side = parse_sidecar(&later);
+        assert_eq!(side.versions.iter().filter(|v| v.name == "Pixel").count(), 1);
+        assert_eq!(side.versions.iter().find(|v| v.name == "Pixel").map(|v| &v.saved), Some(&again));
         assert!(!is_edit_file("{\"exposure\": 1}"));
         assert!(is_edit_file(&theirs));
     }

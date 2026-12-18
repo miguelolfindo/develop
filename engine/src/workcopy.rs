@@ -83,6 +83,9 @@ pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepar
         })
         .collect();
     let source = std::fs::metadata(path).ok();
+    // The white balance the camera recorded, as Develop's Temperature slider reads it, so the
+    // phone opens the photo at the same Kelvin as the desktop.
+    let color = crate::color::CameraColor::new(image.xyz_to_cam, image.as_shot_wb);
     let header = serde_json::json!({
         "format": FORMAT,
         "engine": env!("CARGO_PKG_VERSION"),
@@ -97,6 +100,8 @@ pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepar
         "lens_model": image.photo.lens_model,
         "xyz_to_cam": image.xyz_to_cam,
         "white_balance": wb,
+        "as_shot_kelvin": color.as_shot_kelvin,
+        "as_shot_tint": color.as_shot_tint(),
         "headroom": headroom,
         "curve": { "kind": "log2", "stops": CURVE_STOPS },
         "input_mode": image.input_mode,
