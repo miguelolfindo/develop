@@ -1,5 +1,6 @@
 //! Remote access through Tailscale, when the container has it: the server runs its own
-//! Tailscale (userspace networking, so it needs no special permissions on the file server)
+//! Tailscale (userspace networking on a free port, so it needs no special permissions and
+//! sits beside any Tailscale the file server already runs)
 //! and the setup page's "Connect for remote access" button signs it in. The user's phone, with
 //! the Tailscale app signed in to the same account, then reaches the server from anywhere.
 
@@ -44,6 +45,9 @@ impl Tailscale {
         let _ = std::fs::create_dir_all(&dir);
         let spawned = Command::new("tailscaled")
             .arg("--tun=userspace-networking")
+            // Any free port: many file servers already run Tailscale of their own on its usual
+            // port, and the server shares the file server's network.
+            .arg("--port=0")
             .arg(format!("--statedir={}", dir.display()))
             .arg(format!("--socket={}", socket.display()))
             .stdout(Stdio::null())

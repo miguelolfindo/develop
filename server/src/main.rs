@@ -65,7 +65,9 @@ struct Queue {
 }
 
 struct Server {
-    library: PathBuf,
+    /// The folders with photos the server was given, by the name shown for each: the folders in
+    /// `--library`, and with `--find-mounts` any other folder mounted into the container.
+    roots: Vec<(String, PathBuf)>,
     data: PathBuf,
     cache: PathBuf,
     id: String,
@@ -108,15 +110,17 @@ fn main() {
     // Space for copies: chosen on the setup page, else as asked, else from the free space.
     let chosen = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["cache_limit_gb"].as_f64());
     let cache_limit = (chosen.or_else(|| value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok())).unwrap_or_else(|| auto_cache_gb(&data)) * 1e9) as u64;
-    if !library.is_dir() {
-        die(&format!("library folder {} not found", library.display()));
+    lock_down();
+    let roots = library_roots(&library, has("--find-mounts").then_some(data.as_path()));
+    if roots.is_empty() {
+        println!("note: the server was given no photo folders; see the setup notes");
     }
     let id = server_id(&data);
     let paused = data.join("paused").exists();
     let helper_keys = std::fs::read(data.join("helpers.json")).ok().and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok()).unwrap_or_default();
     let server = Arc::new(Server {
         edits: data.join("phone-edits"),
-        library,
+        roots,
         cache_bytes: AtomicU64::new(folder_size(&cache)),
         cache,
         id,
@@ -132,7 +136,7 @@ fn main() {
     });
 
     let http = Arc::new(tiny_http::Server::http(("0.0.0.0", port)).unwrap_or_else(|e| die(&format!("port {port}: {e}"))));
-    println!("develop-server {} (working copies {}) on port {port}, library {}, {threads} threads, {:.0} GB for copies", env!("CARGO_PKG_VERSION"), workcopy::version(), server.library.display(), cache_limit as f64 / 1e9);
+    println!("develop-server {} (working copies {}) on port {port}, photo folders [{}], {threads} threads, {:.0} GB for copies", env!("CARGO_PKG_VERSION"), workcopy::version(), server.roots.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(", "), cache_limit as f64 / 1e9);
     {
         let id = server.id.clone();
         std::thread::spawn(move || answer_discovery(&id, port));
@@ -164,6 +168,51 @@ fn folder_size(dir: &Path) -> u64 {
         Err(_) => 0,
     }).sum()
 }
+
+/// When started as root (as a file server's container setup does by default), give up every
+/// right but reading and writing files whatever their permissions (to read the photo folders
+/// and write the data folder), and never gain any back: the same as the security lines a
+/// setup file can give, for setups that can't. Tailscale, started later, inherits this.
+#[cfg(target_os = "linux")]
+fn lock_down() {
+    // SAFETY: plain system calls on this process, with arguments of the documented types.
+    unsafe {
+        if libc::geteuid() != 0 {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            return;
+        }
+        const KEEP: [u32; 2] = [1, 2]; // CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH
+        for cap in 0..64u32 {
+            if !KEEP.contains(&cap) {
+                libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0);
+            }
+        }
+        #[repr(C)]
+        struct Header {
+            version: u32,
+            pid: i32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Data {
+            effective: u32,
+            permitted: u32,
+            inheritable: u32,
+        }
+        let mut header = Header { version: 0x2008_0522, pid: 0 };
+        // Keep only those of the two that this process has (a setup file may have given one).
+        let mut now = [Data { effective: 0, permitted: 0, inheritable: 0 }; 2];
+        libc::syscall(libc::SYS_capget, &mut header as *mut Header, now.as_mut_ptr());
+        let keep = ((1u32 << 1) | (1u32 << 2)) & now[0].permitted;
+        let data = [Data { effective: keep, permitted: keep, inheritable: 0 }, Data { effective: 0, permitted: 0, inheritable: 0 }];
+        let ok = libc::syscall(libc::SYS_capset, &mut header as *mut Header, data.as_ptr()) == 0;
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        println!("{}", if ok { "running with only the right to read and write files" } else { "note: could not give up rights" });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lock_down() {}
 
 /// Threads for the server's own copies: one core left for the file server's other work, and
 /// half a GB of memory each, with half a GB to spare (2 threads on 61-megapixel raws peaked at
@@ -233,17 +282,17 @@ fn find_folder(s: &Server, folder: &serde_json::Value) -> Option<(String, Vec<(S
     if samples.is_empty() {
         return None;
     }
-    let holds = |dir: &str| samples.iter().all(|(p, size)| std::fs::metadata(s.library.join(dir).join(p)).is_ok_and(|m| m.is_file() && m.len() == *size));
+    let holds = |dir: &str| samples.iter().all(|(p, size)| std::fs::metadata(s.real(dir).join(p)).is_ok_and(|m| m.is_file() && m.len() == *size));
     let clean = |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.');
     let tail: Vec<&str> = folder["tail"].as_str().unwrap_or("").split('/').filter(clean).collect();
     // Same folder names, longest first, in the library or in one of the folders at its top (on a
     // file server, each shared folder the container was given).
-    let tops = subfolders(&s.library, "");
+    let tops = subfolders(s, "");
     for k in 0..tail.len() {
         let names = tail[k..].join("/");
         for base in std::iter::once("").chain(tops.iter().map(String::as_str)) {
             let dir = if base.is_empty() { names.clone() } else { format!("{base}/{names}") };
-            if s.library.join(&dir).is_dir() && holds(&dir) {
+            if s.real(&dir).is_dir() && holds(&dir) {
                 return Some((dir, samples));
             }
         }
@@ -261,15 +310,71 @@ fn find_folder(s: &Server, folder: &serde_json::Value) -> Option<(String, Vec<(S
             break;
         }
         if depth < 4 {
-            queue.extend(subfolders(&s.library, &dir).into_iter().map(|d| (d, depth + 1)));
+            queue.extend(subfolders(s, &dir).into_iter().map(|d| (d, depth + 1)));
         }
     }
     None
 }
 
+/// The photo folders the server was given: the folders inside `library`, and with `mounts` (the
+/// data folder, which isn't one) every other folder mounted into the container, wherever it was
+/// mounted. A file server's container setup asks where to mount each folder; any place works.
+fn library_roots(library: &Path, mounts: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let mut roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut add = |path: PathBuf| {
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.starts_with(['.', '@', '#'])) else { return };
+        if !path.is_dir() || roots.iter().any(|r| r.1 == path) {
+            return;
+        }
+        let mut shown = name.clone();
+        let mut n = 2;
+        while roots.iter().any(|r| r.0 == shown) {
+            shown = format!("{name} ({n})");
+            n += 1;
+        }
+        roots.push((shown, path));
+    };
+    for e in std::fs::read_dir(library).into_iter().flatten().flatten() {
+        add(e.path());
+    }
+    if let Some(data) = mounts {
+        let system = ["/proc", "/sys", "/dev", "/etc", "/run", "/tmp", "/var", "/usr", "/opt", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/root", "/home"];
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        for line in info.lines() {
+            // Field 5 is where it is mounted (spaces written as \040).
+            let Some(at) = line.split(' ').nth(4).map(|m| m.replace("\\040", " ")) else { continue };
+            let at = PathBuf::from(at);
+            let inside = |p: &Path| at == p || at.starts_with(p);
+            if at == Path::new("/") || system.iter().any(|d| inside(Path::new(d))) || inside(data) || inside(library) {
+                continue;
+            }
+            add(at);
+        }
+    }
+    roots.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    roots
+}
+
+impl Server {
+    /// Where `rel` (a path inside the library: a photo folder's name, then the path inside it)
+    /// is on this machine.
+    fn real(&self, rel: &str) -> PathBuf {
+        let rel = rel.trim_matches(['/', '\\']);
+        let (first, rest) = rel.split_once(['/', '\\']).unwrap_or((rel, ""));
+        match self.roots.iter().find(|r| r.0 == first) {
+            Some(r) if rest.is_empty() => r.1.clone(),
+            Some(r) => r.1.join(rest),
+            None => PathBuf::from("/nonexistent-develop-folder"),
+        }
+    }
+}
+
 /// The folders inside `rel` (paths inside the library), leaving out hidden and system folders.
-fn subfolders(library: &Path, rel: &str) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(library.join(rel)).into_iter().flatten().flatten()
+fn subfolders(s: &Server, rel: &str) -> Vec<String> {
+    if rel.trim_matches('/').is_empty() {
+        return s.roots.iter().map(|r| r.0.clone()).collect();
+    }
+    let mut out: Vec<String> = std::fs::read_dir(s.real(rel)).into_iter().flatten().flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with(['.', '@', '#']))
@@ -311,7 +416,7 @@ fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let mut bytes = vec![0u8; helper::PROOF_BYTES as usize];
     let read = (|| -> std::io::Result<()> {
         use std::io::Seek;
-        let mut f = std::fs::File::open(s.library.join(dir).join(sample))?;
+        let mut f = std::fs::File::open(s.real(dir).join(sample))?;
         f.seek(std::io::SeekFrom::Start(offset))?;
         f.read_exact(&mut bytes)
     })();
@@ -606,8 +711,8 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
         (Method::Get, ["admin", "folders"]) => {
             // The library's first two levels, to tick the folders that hold photos.
             let photo = s.photo_folders.lock().unwrap().clone();
-            let tree: Vec<_> = subfolders(&s.library, "").into_iter().map(|top| {
-                let inner = subfolders(&s.library, &top);
+            let tree: Vec<_> = subfolders(s, "").into_iter().map(|top| {
+                let inner = subfolders(s, &top);
                 serde_json::json!({ "path": top, "folders": inner })
             }).collect();
             json(200, serde_json::json!({ "photo_folders": photo, "tree": tree }))
@@ -660,7 +765,7 @@ fn resolve(s: &Server, rel: &str) -> Result<PathBuf, (u16, String)> {
     if rel.split(['/', '\\']).any(|p| p == ".." || p.contains(':') || p.starts_with('.')) {
         return Err((400, "bad path".into()));
     }
-    Ok(s.library.join(rel))
+    Ok(s.real(rel))
 }
 
 fn is_raw(p: &Path) -> bool {

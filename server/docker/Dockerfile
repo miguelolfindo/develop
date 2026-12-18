@@ -12,8 +12,13 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 COPY develop-server /opt/develop/develop-server
-RUN chmod 755 /opt/develop/develop-server
-# Runs at low priority (nice 10), so the file server's other work comes first. The threads and the
-# space for copies follow the machine; docker-compose.yml sets who it runs as.
+RUN chmod 755 /opt/develop/develop-server && mkdir -p /library /data
+# Photo folders can be mounted anywhere (a file server's container setup asks where); the server
+# finds them. Its own data (copies, paired phones, phone edits) goes in /data: mount a folder
+# there to keep it in a place you choose, else the container keeps it in a volume of its own.
+VOLUME ["/data"]
+# Runs at low priority (nice 10), so the file server's other work comes first. Started as root,
+# it gives up every right but reading and writing files. The threads and the space for copies
+# follow the machine.
 EXPOSE 8740/tcp 8741/udp
-ENTRYPOINT ["nice", "-n", "10", "/opt/develop/develop-server", "--library", "/library", "--data", "/data"]
+ENTRYPOINT ["nice", "-n", "10", "/opt/develop/develop-server", "--library", "/library", "--data", "/data", "--find-mounts"]

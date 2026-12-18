@@ -1,6 +1,5 @@
-# Develop server. Under `volumes`, list the folders that hold your photos (see SETUP.md).
-# Your photos are only ever read. Nothing else needs changing: the server works out how many
-# processor cores and how much memory it can use, at low priority.
+# Develop server, for Docker Compose (or a Container Manager "Project"). Under `volumes`, list
+# the folders that hold your photos (see SETUP.md). Your photos are only ever read.
 services:
   develop-server:
     image: ghcr.io/miguelolfindo/develop-server:latest
@@ -10,9 +9,14 @@ services:
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
-    cap_add: [DAC_OVERRIDE]   # read your photo folders and write ./data, whatever their permissions
+    cap_add: [DAC_OVERRIDE]   # read your photo folders and write the data, whatever their permissions
     security_opt: ["no-new-privileges:true"]
+    # Optional limits; the server already sizes itself to the machine and runs at low priority.
+    # cpuset: "0-1"        # which cores it may use (`cpus:` isn't supported by older kernels)
+    # mem_limit: 2g
     volumes:
-      # One line per folder with photos: <folder on your file server>:/library/<a name>:ro
-      - /volume1/photo:/library/photo:ro
-      - ./data:/data
+      # One line per folder with photos: <folder on your file server>:<anywhere inside>:ro
+      - /volume1/photo:/photos:ro
+      - develop-data:/data
+volumes:
+  develop-data:            # the server's own data, kept by Docker; no folder to create
