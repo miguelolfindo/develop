@@ -13,6 +13,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY develop-server /opt/develop/develop-server
 RUN chmod 755 /opt/develop/develop-server
-# docker-compose.yml sets who it runs as and takes every right away except reading the library.
+# Runs at low priority (nice 10), so the file server's other work comes first. The threads and the
+# space for copies follow the machine; docker-compose.yml sets who it runs as.
 EXPOSE 8740/tcp 8741/udp
-ENTRYPOINT ["/opt/develop/develop-server", "--library", "/library", "--data", "/data"]
+ENTRYPOINT ["nice", "-n", "10", "/opt/develop/develop-server", "--library", "/library", "--data", "/data"]

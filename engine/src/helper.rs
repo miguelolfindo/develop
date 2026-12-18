@@ -1,8 +1,10 @@
 //! Desktop helper: a computer that shares the photo library makes working copies for the file
 //! server, so the phone gets them sooner than the server alone could make them.
 //!
-//! The helper finds the server on the home network by itself, proves it shares the library with
-//! the key the server keeps in the library folder, takes one job at a time, renews its hold on
+//! The helper finds the server on the home network by itself and tells it which folders are in
+//! Develop's library on this computer, with a few of their photos; the server finds the same
+//! folders in its own library and checks this computer can read them (a fingerprint of part of
+//! one photo), then gives a key. The helper takes one job at a time, renews its hold on
 //! the job every 30 seconds (the server gives the job to someone else after 2 minutes without
 //! word), decodes the raw on this computer and sends the picture back losslessly. The server
 //! compresses it, so every working copy goes through the same encoder.
@@ -35,20 +37,51 @@ pub fn proof(nonce: &str, bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The last few folder names of each library folder (for example "2025/June"): the server
-/// looks for these in its library, to pick a photo for its check.
-pub fn folder_tails(folders: &[PathBuf]) -> Vec<String> {
-    folders
-        .iter()
-        .map(|f| {
-            let names: Vec<String> = f.components().filter_map(|c| match c {
-                std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
-                _ => None,
-            }).collect();
-            names[names.len().saturating_sub(4)..].join("/")
-        })
-        .filter(|t| !t.is_empty())
-        .collect()
+/// What the server is told about one of this computer's library folders: its last few folder
+/// names (for example "Photos/2025"; on Windows a network share's name counts) and a few of its
+/// photos (path inside the folder and size), by which the server finds the same folder.
+pub fn describe_folder(folder: &Path) -> Option<serde_json::Value> {
+    let text = folder.to_string_lossy();
+    let names: Vec<&str> = text.split(['/', '\\']).filter(|n| !n.is_empty() && !n.contains(':') && *n != "?" && *n != "." && *n != "UNC").collect();
+    let tail = names[names.len().saturating_sub(4)..].join("/");
+    let mut samples = Vec::new();
+    find_samples(folder, folder, 0, &mut samples);
+    if samples.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "tail": tail, "samples": samples }))
+}
+
+fn find_samples(root: &Path, dir: &Path, depth: u32, out: &mut Vec<serde_json::Value>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut subdirs = Vec::new();
+    for e in entries.flatten() {
+        if out.len() >= 3 {
+            return;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(['.', '@', '#']) {
+            continue;
+        }
+        let Ok(m) = e.metadata() else { continue };
+        let path = e.path();
+        if m.is_dir() {
+            subdirs.push(path);
+        } else if m.len() > PROOF_BYTES * 2 && crate::files::is_raw(&path) {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                out.push(serde_json::json!({ "path": rel.join("/"), "size": m.len() }));
+            }
+        }
+    }
+    if depth < 3 {
+        for d in subdirs {
+            if out.len() >= 3 {
+                return;
+            }
+            find_samples(root, &d, depth + 1, out);
+        }
+    }
 }
 
 /// Ask the home network for Develop servers. Returns their addresses.
@@ -77,59 +110,61 @@ pub fn discover(wait: Duration) -> Vec<String> {
     found
 }
 
-/// A server this computer may help: its address, the key it gave, and where its library is
-/// on this computer.
+/// A server this computer may help: its address, the key it gave, and which of its library
+/// folders are which folders on this computer.
 #[derive(Clone, Debug)]
 pub struct Joined {
     pub server: String,
     pub key: String,
-    pub library: PathBuf,
+    /// (folder in the server's library, the same folder on this computer)
+    pub folders: Vec<(String, PathBuf)>,
     pub library_id: String,
 }
 
-/// Offer to help `server`. It checks that this computer can read its library (by asking for a
-/// fingerprint of part of one photo in one of `folders`) and gives a key.
+/// Offer to help `server`. It finds this computer's library `folders` in its own library and
+/// checks this computer can read them (a fingerprint of part of one photo), then gives a key.
 pub fn join(server: &str, folders: &[PathBuf], name: &str) -> Result<Joined, String> {
     let agent = agent();
-    let ask = serde_json::json!({ "helper": name, "version": workcopy::version(), "folders": folder_tails(folders) });
+    let described: Vec<(usize, serde_json::Value)> = folders.iter().enumerate().filter_map(|(i, f)| describe_folder(f).map(|d| (i, d))).collect();
+    if described.is_empty() {
+        return Err("no raws in this computer's library folders".into());
+    }
+    let ask = serde_json::json!({ "helper": name, "version": workcopy::version(), "folders": described.iter().map(|d| &d.1).collect::<Vec<_>>() });
     let mut r = agent.post(format!("{server}/v1/helpers/join")).send(serde_json::to_vec(&ask).unwrap_or_default()).map_err(|e| e.to_string())?;
-    let body = r.body_mut().read_to_vec().map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if r.status().as_u16() != 200 {
         return Err(v["error"].as_str().unwrap_or("refused").to_string());
     }
-    let rel = v["path"].as_str().ok_or("no photo named")?;
-    let (size, offset, len) = (v["size"].as_u64().unwrap_or(0), v["offset"].as_u64().unwrap_or(0), v["len"].as_u64().unwrap_or(PROOF_BYTES));
-    // The library's top folder on this computer: the folder above one of ours that holds the photo.
-    let mut library = None;
-    'find: for f in folders {
-        let mut dir: Option<&Path> = Some(f);
-        for _ in 0..6 {
-            let Some(d) = dir else { break };
-            let candidate = d.join(rel);
-            if std::fs::metadata(&candidate).is_ok_and(|m| m.len() == size) {
-                library = Some((d.to_path_buf(), candidate));
-                break 'find;
-            }
-            dir = d.parent();
-        }
+    // The server asks about one photo in one of the folders it found.
+    let which = v["folder"].as_u64().unwrap_or(0) as usize;
+    let local_folder = described.get(which).map(|d| &folders[d.0]).ok_or("server named an unknown folder")?;
+    let rel = v["sample"].as_str().ok_or("no photo named")?;
+    if rel.split('/').any(|p| p == ".." || p.is_empty()) {
+        return Err("bad photo path".into());
     }
-    let (library, file) = library.ok_or("this computer's library folders are not in the server's library")?;
+    let (offset, len) = (v["offset"].as_u64().unwrap_or(0), v["len"].as_u64().unwrap_or(PROOF_BYTES).min(PROOF_BYTES * 4));
     let mut bytes = vec![0u8; len as usize];
     {
         use std::io::{Read, Seek};
-        let mut f = std::fs::File::open(&file).map_err(|e| e.to_string())?;
+        let mut f = std::fs::File::open(local_folder.join(rel)).map_err(|e| e.to_string())?;
         f.seek(std::io::SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
     }
     let answer = serde_json::json!({ "id": v["id"], "answer": proof(v["nonce"].as_str().unwrap_or(""), &bytes) });
     let mut r = agent.post(format!("{server}/v1/helpers/prove")).send(serde_json::to_vec(&answer).unwrap_or_default()).map_err(|e| e.to_string())?;
-    let body = r.body_mut().read_to_vec().map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if r.status().as_u16() != 200 {
         return Err(v["error"].as_str().unwrap_or("refused").to_string());
     }
-    Ok(Joined { server: server.to_string(), key: v["helper_key"].as_str().ok_or("no key")?.to_string(), library, library_id: v["library_id"].as_str().unwrap_or("").to_string() })
+    let mut matched = Vec::new();
+    for m in v["folders"].as_array().into_iter().flatten() {
+        if let (Some(i), Some(there)) = (m["folder"].as_u64(), m["server"].as_str()) {
+            if let Some(d) = described.get(i as usize) {
+                matched.push((there.to_string(), folders[d.0].clone()));
+            }
+        }
+    }
+    Ok(Joined { server: server.to_string(), key: v["helper_key"].as_str().ok_or("no key")?.to_string(), folders: matched, library_id: v["library_id"].as_str().unwrap_or("").to_string() })
 }
 
 /// Find a Develop server on the home network that looks after the library these folders are
@@ -200,8 +235,9 @@ pub struct Controls {
 }
 
 pub struct Settings {
-    /// The library folder as this computer sees it (to read raws directly when it can).
-    pub library: PathBuf,
+    /// The server's library folders as this computer sees them (folder in the server's library,
+    /// folder here), to read raws directly when it can.
+    pub folders: Vec<(String, PathBuf)>,
     pub server: String,
     pub key: String,
     /// This computer's name, shown on the server's status page.
@@ -309,9 +345,12 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
 /// Decode the job's raw: from the library folder when this computer sees the same file, else
 /// downloaded from the server.
 fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>) -> Result<(Vec<u8>, bool), String> {
-    let local = s.library.join(rel);
-    let same = !rel.split(['/', '\\']).any(|p| p == "..") && std::fs::metadata(&local).ok().map(|m| m.len()) == size && size.is_some();
-    if same {
+    let local = s.folders.iter().filter_map(|(there, here)| {
+        let rest = rel.strip_prefix(there.as_str())?;
+        (there.is_empty() || rest.starts_with('/')).then(|| (there.len(), here.join(rest.trim_start_matches('/'))))
+    }).max_by_key(|l| l.0).map(|l| l.1);
+    let local = local.filter(|l| !rel.split(['/', '\\']).any(|p| p == "..") && size.is_some() && std::fs::metadata(l).ok().map(|m| m.len()) == size);
+    if let Some(local) = local {
         let prepared = s.maker.prepare(&local)?;
         return Ok((workcopy::to_upload(&prepared)?, true));
     }

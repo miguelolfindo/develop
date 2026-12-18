@@ -1,5 +1,5 @@
 //! The server's setup page, at the server's address in a browser on the home network: how it
-//! is doing, Pause, pairing a phone, and remote access.
+//! is doing, Pause, pairing a phone, the folders that hold photos, and remote access.
 
 pub const HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -12,9 +12,10 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 10px}
 section{background:#202327;border-radius:10px;padding:16px 18px;margin:0 0 14px}
 .row{display:flex;justify-content:space-between;gap:12px;padding:3px 0}.row span:last-child{color:#cfd3d7;text-align:right}
 button{font:inherit;background:#2f7d6d;color:#fff;border:0;border-radius:7px;padding:8px 14px;cursor:pointer}
-button.quiet{background:#33373c}button:disabled{opacity:.5;cursor:default}
+button.quiet{background:#33373c}button.small{padding:2px 8px;font-size:13px}button:disabled{opacity:.5;cursor:default}
 .code{font-size:34px;letter-spacing:6px;font-weight:600;margin:6px 0}
 .dim{color:#9aa0a6;font-size:13px}.warn{color:#e3b341}
+label{display:block;padding:2px 0;cursor:pointer}.fsub{margin-left:22px;columns:2;font-size:14px}.ftop{padding:4px 0}
 a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;justify-content:space-between;align-items:center;padding:4px 0}
 </style></head><body><main>
 <h1>Develop server</h1><p class="sub" id="version"></p>
@@ -23,7 +24,7 @@ a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;just
 <div class="row"><span>State</span><span id="state">…</span></div>
 <div class="row"><span>Made</span><span id="made">…</span></div>
 <div class="row"><span>Waiting</span><span id="waiting">…</span></div>
-<div class="row"><span>Copies kept</span><span id="cache">…</span></div>
+<div class="row"><span>Copies kept</span><span><span id="cache">…</span> <button class="quiet small" onclick="setSpace()">Change</button></span></div>
 <div id="helpers" class="dim"></div>
 <button id="pause" onclick="post(paused?'/admin/resume':'/admin/pause')">Pause</button>
 </section>
@@ -33,6 +34,12 @@ a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;just
 <div id="codebox" hidden><div class="code" id="code"></div><div class="dim" id="codeleft"></div></div>
 <button onclick="post('/admin/pair-code')">Make a code</button>
 <ul id="phones"></ul>
+</section>
+
+<section><h2>Photo folders</h2>
+<p class="dim" id="folderhint"></p>
+<div id="folders">…</div>
+<button class="quiet" id="savefolders" onclick="saveFolders()" hidden>Save</button>
 </section>
 
 <section><h2>Remote access</h2>
@@ -53,6 +60,7 @@ async function refresh(){
  document.getElementById('state').textContent=s.paused?'Paused':(s.working.length?'Making copies':'Ready');
  document.getElementById('made').textContent=s.made+' since the server started';
  document.getElementById('waiting').textContent=s.waiting+(s.waiting_for_phone?' ('+s.waiting_for_phone+' for the phone now)':'');
+ limitGb=s.cache_limit/1e9;
  document.getElementById('cache').textContent=(s.cache_bytes/1e9).toFixed(1)+' of '+(s.cache_limit/1e9).toFixed(0)+' GB';
  document.getElementById('pause').textContent=s.paused?'Resume':'Pause';
  document.getElementById('helpers').innerHTML=s.helpers.length?'Helping: '+s.helpers.map(h=>esc(h.name==='server'?'this server':h.name)+' ('+h.made+', '+ago(h.last_seen_seconds_ago)+')').join(', '):'';
@@ -65,5 +73,24 @@ async function refresh(){
  else if(r.login_url)el.innerHTML='<p>Sign in to finish:</p><p><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p><p class="dim">Choose Google, Microsoft or Apple. Use the same account on your phone\'s Tailscale app.</p>';
  else el.innerHTML='<p class="dim">See your photos on your phone away from home. You sign in with Google, Microsoft or Apple; no new password.</p><button onclick="post(\'/admin/remote/connect\')">Connect for remote access</button>'+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':'');
 }
-refresh();setInterval(refresh,3000);
+let limitGb=0;
+async function setSpace(){
+ const g=prompt('Space on the file server for phone copies, in GB. The oldest copies are removed when it fills.',Math.round(limitGb));
+ if(g!==null&&g.trim())post('/admin/cache-limit',g.trim());
+}
+async function loadFolders(){
+ const f=await (await fetch('/admin/folders')).json();
+ const on=p=>f.photo_folders.some(x=>p===x||p.startsWith(x+'/'));
+ document.getElementById('folderhint').textContent=f.photo_folders.length
+  ?'Your phone shows these folders. Develop on your computers adds its library folders here by itself; you can also tick folders yourself.'
+  :'Your phone shows everything the server was given. When Develop on a computer at home finds the server, its library folders are ticked here by themselves. No computer? Tick the folders that hold photos.';
+ const box=(p,label,cls)=>'<label class="'+cls+'"><input type="checkbox" data-p="'+esc(p)+'"'+(on(p)?' checked':'')+'> '+esc(label)+'</label>';
+ document.getElementById('folders').innerHTML=f.tree.length?f.tree.map(t=>'<div class="ftop">'+box(t.path,t.path,'')+(t.folders.length?'<div class="fsub">'+t.folders.map(p=>box(p,p.slice(t.path.length+1),'')).join('')+'</div>':'')+'</div>').join(''):'<p class="warn">The server was given no folders. See the setup notes.</p>';
+ document.getElementById('savefolders').hidden=!f.tree.length;
+}
+async function saveFolders(){
+ const ticked=[...document.querySelectorAll('#folders input:checked')].map(i=>i.dataset.p);
+ await fetch('/admin/folders',{method:'POST',body:JSON.stringify(ticked)});loadFolders();
+}
+refresh();setInterval(refresh,3000);loadFolders();
 </script></body></html>"##;

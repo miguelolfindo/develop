@@ -3,8 +3,12 @@
 //! decode the raws and send the pictures back. The server makes copies itself only while its
 //! host has nothing else to do.
 //!
-//! `develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb 20] [--threads N]
+//! `develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb N] [--threads N]
 //!                [--idle-below 25] [--no-self]`
+//!
+//! Nothing about the machine is assumed: the threads follow its processor cores and memory, and
+//! the space kept for copies follows the free space (both can be set; the space also on the
+//! setup page).
 //!
 //! The library is only ever read. Everything the server keeps (working copies, the edits made on
 //! the phone, paired phones and computers, Tailscale's sign-in) goes in the data folder.
@@ -70,10 +74,14 @@ struct Server {
     helper_keys: Mutex<HashMap<String, String>>,
     /// Checks waiting for an answer from a computer offering to help.
     checks: Mutex<HashMap<String, Check>>,
+    /// The folders of the library that hold photos (inside `library`), shown to the phone. Found
+    /// from the library folders of computers that join, or ticked on the setup page; empty means
+    /// the whole library. Kept in the data folder.
+    photo_folders: Mutex<Vec<String>>,
     queue: Mutex<Queue>,
     /// Paused from the setup page (kept between restarts).
     paused: AtomicBool,
-    cache_limit: u64,
+    cache_limit: AtomicU64,
     cache_bytes: AtomicU64,
     /// Where the phone's edits are kept (in the data folder).
     edits: PathBuf,
@@ -86,18 +94,20 @@ fn main() {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (Some(library), Some(data)) = (value("--library").map(PathBuf::from), value("--data").map(PathBuf::from)) else {
-        eprintln!("usage: develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb 20] [--threads N] [--idle-below 25] [--no-self]");
+        eprintln!("usage: develop-server --library DIR --data DIR [--port 8740] [--cache-limit-gb N] [--threads N] [--idle-below 25] [--no-self]");
         std::process::exit(2);
     };
-    // How many processor threads the server's own copies may use (decoding, compressing).
-    if let Some(n) = value("--threads").and_then(|t| t.parse::<usize>().ok()).filter(|&n| n > 0) {
-        std::env::set_var("RAYON_NUM_THREADS", n.to_string());
-    }
+    // How many processor threads the server's own copies may use (decoding, compressing): as
+    // asked, else worked out from this machine.
+    let threads = value("--threads").and_then(|t| t.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or_else(auto_threads);
+    std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
     let port: u16 = value("--port").and_then(|p| p.parse().ok()).unwrap_or(8740);
     let idle_below: f32 = value("--idle-below").and_then(|p| p.parse().ok()).unwrap_or(25.0);
-    let cache_limit = (value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok()).unwrap_or(20.0) * 1e9) as u64;
     let cache = data.join("cache");
     std::fs::create_dir_all(&cache).unwrap_or_else(|e| die(&format!("data folder {}: {e}", data.display())));
+    // Space for copies: chosen on the setup page, else as asked, else from the free space.
+    let chosen = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["cache_limit_gb"].as_f64());
+    let cache_limit = (chosen.or_else(|| value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok())).unwrap_or_else(|| auto_cache_gb(&data)) * 1e9) as u64;
     if !library.is_dir() {
         die(&format!("library folder {} not found", library.display()));
     }
@@ -112,16 +122,17 @@ fn main() {
         id,
         helper_keys: Mutex::new(helper_keys),
         checks: Mutex::new(HashMap::new()),
+        photo_folders: Mutex::new(std::fs::read(data.join("photo-folders.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
         queue: Mutex::new(Queue { next_id: 1, ..Default::default() }),
         paused: AtomicBool::new(paused),
-        cache_limit,
+        cache_limit: AtomicU64::new(cache_limit),
         phones: phones::Phones::load(&data),
         tailscale: tailscale::Tailscale::start(&data),
         data,
     });
 
     let http = Arc::new(tiny_http::Server::http(("0.0.0.0", port)).unwrap_or_else(|e| die(&format!("port {port}: {e}"))));
-    println!("develop-server {} (working copies {}) on port {port}, library {}", env!("CARGO_PKG_VERSION"), workcopy::version(), server.library.display());
+    println!("develop-server {} (working copies {}) on port {port}, library {}, {threads} threads, {:.0} GB for copies", env!("CARGO_PKG_VERSION"), workcopy::version(), server.library.display(), cache_limit as f64 / 1e9);
     {
         let id = server.id.clone();
         std::thread::spawn(move || answer_discovery(&id, port));
@@ -154,6 +165,32 @@ fn folder_size(dir: &Path) -> u64 {
     }).sum()
 }
 
+/// Threads for the server's own copies: one core left for the file server's other work, and
+/// half a GB of memory each, with half a GB to spare (2 threads on 61-megapixel raws peaked at
+/// 0.6 GB in all). Both are read inside the container, so limits set on it count.
+fn auto_threads() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let by_cores = cores.saturating_sub(1).max(1);
+    let by_memory = memory_bytes().map(|m| ((m.saturating_sub(500_000_000) / 500_000_000) as usize).max(1)).unwrap_or(by_cores);
+    by_cores.min(by_memory)
+}
+
+/// Memory this server may use: what's free, or the container's limit if lower.
+fn memory_bytes() -> Option<u64> {
+    let free = std::fs::read_to_string("/proc/meminfo").ok()?.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024;
+    let limit = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"].iter().filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse::<u64>().ok()).next();
+    Some(limit.map_or(free, |l| l.min(free)))
+}
+
+/// Space for copies when none was chosen: a tenth of the free space where they are kept, between
+/// 2 and 20 GB.
+fn auto_cache_gb(data: &Path) -> f64 {
+    let free_kb = std::process::Command::new("df").args(["-Pk"]).arg(data).output().ok().and_then(|o| {
+        String::from_utf8_lossy(&o.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<f64>().ok()
+    });
+    free_kb.map_or(20.0, |kb| (kb * 1024.0 / 1e9 / 10.0).clamp(2.0, 20.0)).round()
+}
+
 fn die(msg: &str) -> ! {
     eprintln!("develop-server: {msg}");
     std::process::exit(1);
@@ -175,16 +212,76 @@ fn hex(n: usize) -> String {
     (0..n).map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>())).collect()
 }
 
-/// A check sent to a computer offering to help: which bytes of which photo, and the answer.
+/// A check sent to a computer offering to help: the answer, and which of its folders are which
+/// folders here.
 struct Check {
     name: String,
     answer: String,
+    folders: Vec<(usize, String)>,
     at: Instant,
 }
 
-/// A computer offers to help. It sends the last folder names of its library folders; the
-/// server picks a photo in one of those folders and asks for a fingerprint of part of it,
-/// which only a computer that can read the library can give.
+/// Where one of a computer's library folders is in this library: a folder ending in the same
+/// folder names, or else one near the top, that holds the same photos (same path inside the
+/// folder, same size).
+fn find_folder(s: &Server, folder: &serde_json::Value) -> Option<(String, Vec<(String, u64)>)> {
+    let samples: Vec<(String, u64)> = folder["samples"].as_array()?.iter().filter_map(|x| {
+        let path = x["path"].as_str()?;
+        let ok = !path.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(':'));
+        ok.then(|| (path.to_string(), x["size"].as_u64().unwrap_or(0)))
+    }).take(5).collect();
+    if samples.is_empty() {
+        return None;
+    }
+    let holds = |dir: &str| samples.iter().all(|(p, size)| std::fs::metadata(s.library.join(dir).join(p)).is_ok_and(|m| m.is_file() && m.len() == *size));
+    let clean = |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.');
+    let tail: Vec<&str> = folder["tail"].as_str().unwrap_or("").split('/').filter(clean).collect();
+    // Same folder names, longest first, in the library or in one of the folders at its top (on a
+    // file server, each shared folder the container was given).
+    let tops = subfolders(&s.library, "");
+    for k in 0..tail.len() {
+        let names = tail[k..].join("/");
+        for base in std::iter::once("").chain(tops.iter().map(String::as_str)) {
+            let dir = if base.is_empty() { names.clone() } else { format!("{base}/{names}") };
+            if s.library.join(&dir).is_dir() && holds(&dir) {
+                return Some((dir, samples));
+            }
+        }
+    }
+    // Else look through the library's folders, nearest the top first (at most 4 levels down and
+    // 3000 folders, so a huge library is not walked in full).
+    let mut queue = std::collections::VecDeque::from([(String::new(), 0)]);
+    let mut seen = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if holds(&dir) {
+            return Some((dir, samples));
+        }
+        seen += 1;
+        if seen > 3000 {
+            break;
+        }
+        if depth < 4 {
+            queue.extend(subfolders(&s.library, &dir).into_iter().map(|d| (d, depth + 1)));
+        }
+    }
+    None
+}
+
+/// The folders inside `rel` (paths inside the library), leaving out hidden and system folders.
+fn subfolders(library: &Path, rel: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(library.join(rel)).into_iter().flatten().flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with(['.', '@', '#']))
+        .map(|n| if rel.is_empty() { n } else { format!("{rel}/{n}") })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A computer offers to help. It describes the folders in Develop's library on that computer
+/// (folder names and a few photos); the server finds them here and asks for a fingerprint of
+/// part of one photo, which only a computer that can read the library can give.
 fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     use rand::Rng;
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -195,37 +292,26 @@ fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     if v["version"].as_str() != Some(workcopy::version().as_str()) {
         return json(409, serde_json::json!({ "error": format!("this server makes working copies {}; update Develop to help", workcopy::version()) }));
     }
-    // Folders of the computer's library that are also in this library (longest match first).
-    let mut dirs = Vec::new();
-    for tail in v["folders"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
-        let parts: Vec<&str> = tail.split('/').filter(|p| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.')).collect();
-        for k in 0..parts.len() {
-            let dir = s.library.join(parts[k..].join("/"));
-            if dir.is_dir() {
-                dirs.push((parts[k..].join("/"), dir));
-                break;
-            }
+    let mut found = Vec::new();
+    for (i, f) in v["folders"].as_array().into_iter().flatten().take(50).enumerate() {
+        if let Some((dir, samples)) = find_folder(s, f) {
+            found.push((i, dir, samples));
         }
     }
-    let mut photos = Vec::new();
-    for (rel_dir, dir) in &dirs {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if let Ok(m) = e.metadata() {
-                if m.is_file() && m.len() > helper::PROOF_BYTES * 2 && is_raw(&e.path()) {
-                    photos.push((format!("{rel_dir}/{}", e.file_name().to_string_lossy()), e.path(), m.len()));
-                }
-            }
-        }
-    }
-    if photos.is_empty() {
+    if found.is_empty() {
         return json(404, serde_json::json!({ "error": "none of this computer's library folders are in the server's library" }));
     }
-    let (rel, path, size) = &photos[rand::thread_rng().gen_range(0..photos.len())];
-    let offset = rand::thread_rng().gen_range(0..size - helper::PROOF_BYTES);
+    let mut rng = rand::thread_rng();
+    let (i, dir, samples) = &found[rng.gen_range(0..found.len())];
+    let (sample, size) = &samples[rng.gen_range(0..samples.len())];
+    if *size < helper::PROOF_BYTES * 2 {
+        return json(404, serde_json::json!({ "error": "photos too small to check" }));
+    }
+    let offset = rng.gen_range(0..size - helper::PROOF_BYTES);
     let mut bytes = vec![0u8; helper::PROOF_BYTES as usize];
     let read = (|| -> std::io::Result<()> {
         use std::io::Seek;
-        let mut f = std::fs::File::open(path)?;
+        let mut f = std::fs::File::open(s.library.join(dir).join(sample))?;
         f.seek(std::io::SeekFrom::Start(offset))?;
         f.read_exact(&mut bytes)
     })();
@@ -238,11 +324,12 @@ fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     if checks.len() > 50 {
         return json(429, serde_json::json!({ "error": "too many offers to help; try again in a minute" }));
     }
-    checks.insert(id.clone(), Check { name, answer: helper::proof(&nonce, &bytes), at: Instant::now() });
-    json(200, serde_json::json!({ "id": id, "path": rel, "size": size, "offset": offset, "len": helper::PROOF_BYTES, "nonce": nonce }))
+    let folders = found.iter().map(|(i, d, _)| (*i, d.clone())).collect();
+    checks.insert(id.clone(), Check { name, answer: helper::proof(&nonce, &bytes), folders, at: Instant::now() });
+    json(200, serde_json::json!({ "id": id, "folder": i, "sample": sample, "offset": offset, "len": helper::PROOF_BYTES, "nonce": nonce }))
 }
 
-/// The computer's answer: a key if it is right.
+/// The computer's answer: a key if it is right. Its library folders become photo folders here.
 fn helper_prove(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     let check = s.checks.lock().unwrap().remove(v["id"].as_str().unwrap_or(""));
@@ -253,13 +340,47 @@ fn helper_prove(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
         return json(403, serde_json::json!({ "error": "this computer could not read the photo the server asked about" }));
     }
     let key = hex(24);
-    let mut keys = s.helper_keys.lock().unwrap();
-    // One key per computer name: an older one is replaced.
-    keys.retain(|_, n| *n != check.name);
-    keys.insert(key.clone(), check.name.clone());
-    let _ = std::fs::write(s.data.join("helpers.json"), serde_json::to_vec_pretty(&*keys).unwrap_or_default());
+    {
+        let mut keys = s.helper_keys.lock().unwrap();
+        // One key per computer name: an older one is replaced.
+        keys.retain(|_, n| *n != check.name);
+        keys.insert(key.clone(), check.name.clone());
+        let _ = std::fs::write(s.data.join("helpers.json"), serde_json::to_vec_pretty(&*keys).unwrap_or_default());
+    }
+    let mut photo = s.photo_folders.lock().unwrap().clone();
+    for (_, dir) in &check.folders {
+        add_photo_folder(&mut photo, dir);
+    }
+    save_photo_folders(s, photo);
     println!("{} can help now", check.name);
-    json(200, serde_json::json!({ "helper_key": key, "library_id": s.id }))
+    let folders: Vec<_> = check.folders.iter().map(|(i, d)| serde_json::json!({ "folder": i, "server": d })).collect();
+    json(200, serde_json::json!({ "helper_key": key, "library_id": s.id, "folders": folders }))
+}
+
+fn inside(dir: &str, parent: &str) -> bool {
+    parent.is_empty() || dir == parent || dir.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Add a photo folder, unless a folder it's in is already one; folders inside it are dropped.
+fn add_photo_folder(list: &mut Vec<String>, dir: &str) {
+    if list.iter().any(|p| inside(dir, p)) {
+        return;
+    }
+    list.retain(|p| !inside(p, dir));
+    list.push(dir.to_string());
+    list.sort();
+}
+
+fn save_photo_folders(s: &Server, list: Vec<String>) {
+    let _ = std::fs::write(s.data.join("photo-folders.json"), serde_json::to_vec_pretty(&list).unwrap_or_default());
+    *s.photo_folders.lock().unwrap() = list;
+}
+
+/// Whether the phone may see `rel`: inside a photo folder (or anywhere, before any is chosen).
+fn shown(s: &Server, rel: &str) -> bool {
+    let rel = rel.trim_matches(['/', '\\']).replace('\\', "/");
+    let list = s.photo_folders.lock().unwrap();
+    list.is_empty() || list.iter().any(|p| inside(&rel, p))
 }
 
 fn answer_discovery(library_id: &str, port: u16) {
@@ -398,7 +519,7 @@ fn handle(s: &Server, mut r: Request) {
         (Method::Get, ["v1", "list"]) => list(s, &query(&url, "dir").unwrap_or_default()),
         (Method::Get, ["v1", "copy"]) => {
             let rel = query(&url, "path").unwrap_or_default();
-            match copy(s, &rel) {
+            match if who == Who::Helper || shown(s, &rel) { copy(s, &rel) } else { Err((404, "no such photo".into())) } {
                 Ok(Some(file)) => {
                     let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
                     return;
@@ -465,7 +586,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             v["version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
             v["paused"] = serde_json::json!(s.paused.load(Ordering::Relaxed));
             v["cache_bytes"] = serde_json::json!(s.cache_bytes.load(Ordering::Relaxed));
-            v["cache_limit"] = serde_json::json!(s.cache_limit);
+            v["cache_limit"] = serde_json::json!(s.cache_limit.load(Ordering::Relaxed));
             v["code"] = serde_json::json!(code.as_ref().map(|c| c.0.clone()));
             v["code_seconds"] = serde_json::json!(code.map(|c| c.1));
             v["phones"] = serde_json::json!(s.phones.list().iter().map(|p| serde_json::json!({ "name": p.name, "seen_seconds_ago": phones::now().saturating_sub(p.last_seen) })).collect::<Vec<_>>());
@@ -480,6 +601,38 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
         (Method::Post, ["admin", "resume"]) => {
             s.paused.store(false, Ordering::Relaxed);
             let _ = std::fs::remove_file(s.data.join("paused"));
+            ok()
+        }
+        (Method::Get, ["admin", "folders"]) => {
+            // The library's first two levels, to tick the folders that hold photos.
+            let photo = s.photo_folders.lock().unwrap().clone();
+            let tree: Vec<_> = subfolders(&s.library, "").into_iter().map(|top| {
+                let inner = subfolders(&s.library, &top);
+                serde_json::json!({ "path": top, "folders": inner })
+            }).collect();
+            json(200, serde_json::json!({ "photo_folders": photo, "tree": tree }))
+        }
+        (Method::Post, ["admin", "folders"]) => {
+            let Ok(asked) = serde_json::from_slice::<Vec<String>>(body) else { return json(400, serde_json::json!({ "error": "expected a list of folders" })) };
+            let mut list = Vec::new();
+            for dir in asked {
+                let dir = dir.trim_matches('/').to_string();
+                if resolve(s, &dir).is_ok_and(|p| p.is_dir()) {
+                    add_photo_folder(&mut list, &dir);
+                }
+            }
+            save_photo_folders(s, list);
+            ok()
+        }
+        (Method::Post, ["admin", "cache-limit"]) => {
+            let Some(gb) = String::from_utf8_lossy(body).trim().parse::<f64>().ok().filter(|g| (1.0..=10000.0).contains(g)) else {
+                return json(400, serde_json::json!({ "error": "give the space in GB, 1 or more" }));
+            };
+            let _ = std::fs::write(s.data.join("settings.json"), serde_json::to_vec_pretty(&serde_json::json!({ "cache_limit_gb": gb })).unwrap_or_default());
+            s.cache_limit.store((gb * 1e9) as u64, Ordering::Relaxed);
+            if s.cache_bytes.load(Ordering::Relaxed) > s.cache_limit.load(Ordering::Relaxed) {
+                trim_cache(s);
+            }
             ok()
         }
         (Method::Post, ["admin", "pair-code"]) => json(200, serde_json::json!({ "code": s.phones.new_code() })),
@@ -531,6 +684,13 @@ fn cache_path(s: &Server, key: &str) -> PathBuf {
 }
 
 fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let photo = s.photo_folders.lock().unwrap().clone();
+    if dir.trim_matches(['/', '\\']).is_empty() && !photo.is_empty() {
+        return json(200, serde_json::json!({ "dir": "", "dirs": photo, "raws": [] }));
+    }
+    if !shown(s, dir) {
+        return json(404, serde_json::json!({ "error": "no such folder" }));
+    }
     let folder = match resolve(s, dir) {
         Ok(f) => f,
         Err((c, e)) => return json(c, serde_json::json!({ "error": e })),
@@ -593,7 +753,7 @@ fn want(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return json(400, serde_json::json!({ "error": "expected {\"paths\": [...]}" })) };
     let (mut queued, mut ready, mut bad) = (0, 0, 0);
     for rel in v["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-        let Ok(path) = resolve(s, rel) else {
+        let Ok(path) = resolve(s, rel).map_err(|_| ()).and_then(|p| if shown(s, rel) { Ok(p) } else { Err(()) }) else {
             bad += 1;
             continue;
         };
@@ -731,7 +891,7 @@ fn store(s: &Server, key: &str, prepared: &workcopy::Prepared) -> Result<u64, St
     let temp = path.with_extension("part");
     std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
-    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit {
+    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit.load(Ordering::Relaxed) {
         trim_cache(s);
     }
     Ok(bytes.len() as u64)
@@ -758,7 +918,7 @@ fn trim_cache(s: &Server) {
     }
     files.sort();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
-    let target = s.cache_limit / 10 * 9;
+    let target = s.cache_limit.load(Ordering::Relaxed) / 10 * 9;
     let mut removed = 0;
     for (_, len, path) in files {
         if total <= target {
@@ -771,7 +931,7 @@ fn trim_cache(s: &Server) {
     }
     s.cache_bytes.store(total, Ordering::Relaxed);
     if removed > 0 {
-        println!("kept copies under {:.1} GB: removed {removed} least recently used", s.cache_limit as f64 / 1e9);
+        println!("kept copies under {:.1} GB: removed {removed} least recently used", s.cache_limit.load(Ordering::Relaxed) as f64 / 1e9);
     }
     TRIMMING.store(false, Ordering::Relaxed);
 }

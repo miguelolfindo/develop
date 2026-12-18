@@ -101,7 +101,7 @@ fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
             std::thread::sleep(Duration::from_secs(1));
         }
     };
-    let (library, key, server) = (joined.library.clone(), joined.key.clone(), joined.server.clone());
+    let (folders, key, server) = (joined.folders.clone(), joined.key.clone(), joined.server.clone());
     {
         let (joined, controls, status) = (joined.clone(), controls.clone(), status.clone());
         let _ = std::thread::Builder::new().name("phone edits".into()).spawn(move || fetch_phone_edits(&joined, &controls, &status));
@@ -118,7 +118,7 @@ fn run(folders: Vec<PathBuf>, controls: Controls, status: Arc<Mutex<Status>>) {
         maker = maker.with_choice(use_gpu);
     }
     let settings = helper::Settings {
-        library,
+        folders,
         server,
         key,
         name: computer_name(),

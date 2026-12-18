@@ -26,9 +26,9 @@ fn main() {
         std::process::exit(1);
     });
     let speed = helper::rate();
-    println!("helper {name}: server {}, library {}, speed test {speed:.2} s", joined.server, joined.library.display());
+    println!("helper {name}: server {}, folders {:?}, speed test {speed:.2} s", joined.server, joined.folders);
     let maker = develop_engine::workcopy::Maker::new(!args.iter().any(|a| a == "--no-gpu"));
-    let settings = helper::Settings { library: joined.library, server: joined.server, key: joined.key, name, speed, temp: std::env::temp_dir().join("develop-helper"), maker };
+    let settings = helper::Settings { folders: joined.folders, server: joined.server, key: joined.key, name, speed, temp: std::env::temp_dir().join("develop-helper"), maker };
     let note = std::sync::atomic::AtomicBool::new(false);
     helper::run(&settings, &helper::Controls::default(), &|m| {
         println!("{m}");

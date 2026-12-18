@@ -8,6 +8,16 @@ MCP server changed, `docs/MCP.md` and `docs/develop-skill/SKILL.md`. Check every
 the code or the running app. Follow [RELEASING.md](RELEASING.md) step by step. The release workflow
 enforces this and fails without it; do not work around the check.
 
+## Hard rule: nothing that forces other people into the owner's setup
+
+The owner's words: "we need to remove all hard coding that will affect other users. We cannot
+force them into a setup they did not want." Develop and Develop server must not assume the
+owner's machines, file server, folders or accounts: no fixed paths or share names, core or thread
+counts, memory or disk sizes, graphics card, camera model, network address or folder layout.
+Each such value is worked out on the user's machine, chosen by the user, or a sensible default
+they can change, and the setup notes say what can be changed. Check new code and setup files
+for this before every commit.
+
 ## Other rules
 
 - Commit and push only when the owner asks. Ask before publishing a release, and ask which version
