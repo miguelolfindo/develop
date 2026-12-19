@@ -936,8 +936,11 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         Err((c, e)) => return json(c, serde_json::json!({ "error": e })),
     };
     let Ok(entries) = std::fs::read_dir(&folder) else { return json(404, serde_json::json!({ "error": "no such folder" })) };
+    let entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
+    // Edit files beside the photos, for each photo's rating.
+    let sidecars: std::collections::HashSet<String> = entries.iter().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".dvlp")).collect();
     let (mut dirs, mut raws, mut photos) = (Vec::new(), Vec::new(), Vec::new());
-    for e in entries.flatten() {
+    for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name.starts_with('@') || name.starts_with('#') {
             continue;
@@ -950,7 +953,8 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
             let rel = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
             let ready = !raw || cache_path(s, &cache_key(&rel, &meta)).exists();
             let kind = files::extension_of(&e.path()).to_uppercase();
-            photos.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw }));
+            let rating = rating_of(s, &rel, &e.path(), sidecars.contains(&format!("{name}.dvlp")));
+            photos.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw, "rating": rating }));
             if raw {
                 raws.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready }));
             }
@@ -961,6 +965,23 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     photos.sort_by(|a, b| files::natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
     // "raws" stays for phone builds from before pictures were listed.
     json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "photos": photos, "raws": raws }))
+}
+
+/// A photo's stars (0-5): from a phone's edit waiting on the server, or the edit file beside the
+/// photo in the library, whichever was saved last.
+fn rating_of(s: &Server, rel: &str, path: &Path, has_sidecar: bool) -> u8 {
+    let sidecar = develop_engine::dvlp::sidecar_path(path);
+    let library = has_sidecar.then(|| std::fs::read_to_string(&sidecar).ok()).flatten();
+    let library_time = has_sidecar
+        .then(|| std::fs::metadata(&sidecar).and_then(|m| m.modified()).ok())
+        .flatten()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let text = match phones::load_edit_with(&s.edits, rel) {
+        Some((bytes, _, saved)) if library.is_none() || saved >= library_time => String::from_utf8(bytes).ok(),
+        _ => library,
+    };
+    text.map_or(0, |t| develop_engine::dvlp::parse_sidecar(&t).rating)
 }
 
 /// The engine's starting edit of a photo nobody has edited: Temperature at the as-shot Kelvin

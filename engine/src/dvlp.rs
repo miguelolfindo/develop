@@ -357,13 +357,14 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
 /// phone. The phone's list of versions is taken as it is (it started from this file), except
 /// versions here that it doesn't have and that were saved here after the phone saved (made or
 /// edited meanwhile), which stay. No version for the phone, and the photo is not marked as
-/// edited on it; rating and keywords as for any phone edit.
+/// edited on it. Its rating is taken as it is, so taking the stars off on the phone clears them
+/// here too; keywords as for any phone edit.
 fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
     let mut lines = vec![SIDECAR_HEADER.to_owned()];
     if let Some(s) = &mine.saved {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
-    let rating = if theirs.rating > 0 { theirs.rating } else { mine.rating };
+    let rating = theirs.rating;
     if rating > 0 {
         lines.push(format!("rating\t{rating}"));
     }
@@ -412,6 +413,9 @@ mod phone_tests {
         assert_eq!(merged.saved, Some(main));
         assert_eq!(merged.rating, 3);
         assert!(merged.phone.is_none());
+        // Stars taken off on the phone, nothing else changed: cleared here too.
+        let theirs = format!("{SIDECAR_HEADER}\nsettings\t{m}\nversion\tV a\t5\t{m}\nversion\tV b\t6\t{m}\n");
+        assert_eq!(parse_sidecar(&with_phone_edit(&ours, &theirs, "Pixel", 30, "Desk").unwrap()).rating, 0);
     }
 
     #[test]
