@@ -1300,6 +1300,8 @@ struct App {
     ui_size: f32,
     /// The Settings window, while open.
     settings_win: Option<settings_window::Window>,
+    /// DEVELOP_SHOW: screens to open once the photo is in (screenshots).
+    screenshot_show: Option<String>,
     curve_drag: Option<usize>,
     /// The white balance eyedropper is waiting for a click on the picture (W).
     wb_pick: bool,
@@ -1642,6 +1644,7 @@ impl App {
             editing_version: None,
             ui_size: 1.0,
             settings_win: None,
+            screenshot_show: None,
             curve_drag: None,
             wb_pick: false,
             auto_wb_note: None,
@@ -1907,6 +1910,12 @@ impl App {
         if let Some(z) = std::env::var("DEVELOP_ZOOM").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
             egui_ctx.set_zoom_factor(z.clamp(0.5, 4.0));
             app.ui_size = z.clamp(0.5, 4.0);
+        }
+        // DEVELOP_SHOW=settings,quick,quickfold,mask,noinfo: open those screens once the photo is
+        // in (screenshots for the user guide).
+        app.screenshot_show = std::env::var("DEVELOP_SHOW").ok();
+        if app.screenshot_show.as_deref().is_some_and(|s| s.contains("noinfo")) {
+            prefs::set_flag("photo_info", false);
         }
         // DEVELOP_HIDE=left,right: start with those panels closed (screenshots).
         if let Ok(hide) = std::env::var("DEVELOP_HIDE") {
@@ -9785,6 +9794,24 @@ impl App {
         self.move_windows(ctx);
         self.share_windows(ctx);
         self.upload_windows(ctx);
+        if let (Some(show), Some(path)) = (self.screenshot_show.clone(), self.loaded.as_ref().map(|l| l.path.clone())) {
+            self.screenshot_show = None;
+            if show.contains("settings") {
+                self.settings_win = Some(settings_window::Window::new());
+            }
+            if show.contains("quick") {
+                let ext = path.extension().map(|e| e.to_ascii_lowercase());
+                let mut photos: Vec<PathBuf> = path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e.to_ascii_lowercase()) == ext).collect();
+                photos.sort();
+                let mut q = quick::Window::open(photos, ctx);
+                q.folded = show.contains("quickfold");
+                self.quick = Some(q);
+            }
+            if show.contains("mask") {
+                self.new_mask();
+                self.set_mask_tool(true);
+            }
+        }
         self.quick_windows(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
