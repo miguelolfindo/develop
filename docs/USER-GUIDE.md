@@ -95,6 +95,10 @@ are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be 
   **I** to hide or show the photo's details and the graphics system (also in Settings, **Show photo
   info**). The hint line "Double-click label to reset • Drag canvas to pan" goes away by itself
   once you have done both a few times.
+
+  ![The top bar with photo info shown](images/top-bar-info-on.png)
+
+  ![The top bar with photo info hidden](images/top-bar-info-off.png)
 - **Tabs:** **Folders** and **Faces & Metadata** choose what the left panel shows; **Inspector**
   shows or hides the right panel. The tab showing is highlighted and joins its panel; click it
   again to hide the panel (`[` and `]` do the same).
@@ -120,6 +124,8 @@ Double-clicking a slider's name puts it back to its default.
 ### Settings
 
 Click the gear at the right of the top bar, or press **Ctrl+,** (**Cmd+,** on a Mac).
+
+![The Settings window](images/settings.png)
 
 - **Speed: Preview while dragging a slider.** **Automatic** (the default) draws the photo at full
   size while you drag, and switches to a smaller, faster preview only when a change takes too long
@@ -456,10 +462,14 @@ a folder under Folders and choose **Quick rating for its photos…**. Tick the c
   eye facing the camera decides. Strict also holds back big laughs that squeeze the eyes almost
   shut. Faces too small to judge don't count.
 
+![The Quick rating window, with Focus and Exposure ticked](images/quick-rating.png)
+
 Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background and
 shows how many stars it would add before anything changes. To keep working meanwhile, click **Keep
 working** (or anywhere outside the window): it moves to the top bar as "Quick rating 8 of 30", and
 says when it is done; click it to bring the window back. Click **Add the stars** to add them.
+
+![Quick rating in the top bar, finished](images/quick-rating-top-bar.png)
 
 - A photo gets one star for each ticked check it passes: sharp and well exposed is +2. It never
   goes above 5 stars. The window shows how many photos get +1, +2 and so on before anything changes.
@@ -819,6 +829,8 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
 - While you paint, the top of the Inspector says **Editing: Mask 1** (the mask's name) with a
   **Done** button, the mask's sliders come right below, and the sliders for the whole photo are
   folded under **Whole photo** (click it to open them).
+
+  ![Painting a mask: Editing: Mask 2, with Done](images/mask-editing.png)
 - **+ New** starts another mask, with its own sliders. A photo can have up to 8 masks. Click a
   mask's name in the list to select it: painting and the sliders below act on the selected mask.
 - Each mask has **Temp**, **Tint**, **Exposure**, **Contrast**, **Highlights**, **Shadows**,

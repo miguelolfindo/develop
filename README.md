@@ -149,6 +149,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   photo, and Undo or **Remove Quick rating stars** takes off only those stars. It runs in the
   background and moves to the top bar while you keep working; with Develop server, the phone can
   ask for it too. Stars never get a fixed meaning: what they mean is up to you.
+
+  ![The Quick rating window](docs/images/quick-rating.png)
 - **Settings** (the gear, or Ctrl+, / Cmd+,): how the photo is drawn while you drag a slider
   (Automatic stays full size unless your computer can't keep up), the size of buttons and text,
   **Show photo info** (key I), the space thumbnails use, and where the AI tools run.
