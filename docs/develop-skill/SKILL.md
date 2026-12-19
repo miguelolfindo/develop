@@ -54,8 +54,8 @@ non-destructive and the original raw file is never touched.
   `start = next_start` until `next_start` is null. Add `focus: true` to measure focus at full size.
   When culling, group bursts by `taken`: frames seconds apart are one burst; a minute or more
   apart are usually different shots, even when they look alike.
-- `cull_photos(folder, checks)`: Quick rating. Photos that pass every check (focus, exposure,
-  eyes, burst, edge) get one more star on top of their stars, at most 5; each check counts once per
+- `cull_photos(folder, checks)`: Quick rating. A photo gets one more star on top of its stars for
+  each check it passes (focus, exposure, eyes, burst, edge), at most 5; each check counts once per
   photo. Call it until `status` is `done` (each call measures for about 35 seconds; measurements
   are kept), tell the user what it would do, then call it again with `apply: true`.
   `remove_quick_stars: true` takes those stars off again.

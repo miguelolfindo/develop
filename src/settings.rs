@@ -589,19 +589,22 @@ impl Store {
     /// Quick rating: the photo passed `new` checks (none counted for it before). They are
     /// counted, and one star is added on top of the photo's stars unless it has 5 already.
     /// Returns whether a star was added.
-    pub fn add_quick_star(&mut self, photo: &Path, new: &[String]) -> bool {
+    pub fn add_quick_star(&mut self, photo: &Path, new: &[String]) -> u8 {
         self.read_folder_of(photo);
         let rating = self.rating(photo);
         let mut c = self.checks(photo);
+        let mut passed = 0u8;
         for n in new {
             if !c.counted.contains(n) {
                 c.counted.push(n.clone());
+                passed += 1;
             }
         }
-        let added = rating < 5;
-        if added {
-            c.stars += 1;
-            self.put_rating(photo, rating + 1);
+        // One star per newly passed check, 5 stars at most.
+        let added = passed.min(5u8.saturating_sub(rating));
+        if added > 0 {
+            c.stars += added;
+            self.put_rating(photo, rating + added);
         }
         self.checks.insert(photo.to_path_buf(), c);
         self.touch(photo);
@@ -610,14 +613,15 @@ impl Store {
 
     /// Take back what one Quick rating run did to the photo: its star (if the photo still has
     /// stars from Quick rating) and the checks it counted, so they may count again.
-    pub fn undo_quick_star(&mut self, photo: &Path, run: &[String], star_added: bool) {
+    pub fn undo_quick_star(&mut self, photo: &Path, run: &[String], added: u8) {
         self.read_folder_of(photo);
         let mut c = self.checks(photo);
         c.counted.retain(|n| !run.contains(n));
-        if star_added && c.stars > 0 {
-            c.stars -= 1;
+        let back = added.min(c.stars);
+        if back > 0 {
+            c.stars -= back;
             let rating = self.rating(photo);
-            self.put_rating(photo, rating.saturating_sub(1));
+            self.put_rating(photo, rating.saturating_sub(back));
         }
         match c.is_empty() {
             true => self.checks.remove(photo),

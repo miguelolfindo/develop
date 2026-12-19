@@ -285,18 +285,36 @@ fn burst_best(photos: &[&Measured], s: Strictness) -> Vec<bool> {
 /// passes them; and how many photos pass each ticked check.
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
-    /// For each photo (in the order given): the new checks it passed, when it passed all of
-    /// them; None when it fails one, has no new checks, or was not measured.
+    /// For each photo (in the order given): the ticked checks it passed that had not counted
+    /// for it before (one star each); None when it passed none of those, or was not measured.
     pub results: Vec<Option<Vec<String>>>,
     /// For each photo, the ticked checks it passes (counted before or not).
     pub passed: Vec<Vec<String>>,
     pub per_check: HashMap<String, usize>,
     /// Photos for which every ticked check had counted already.
     pub counted_already: usize,
-    /// Photos that would get a star (those at 5 stars keep 5 but still count the checks).
+    /// Stars that would be added in all: one per newly passed check, 5 stars at most per photo
+    /// (checks passed beyond 5 stars still count).
     pub stars: usize,
+    /// Photos that would get at least one star.
+    pub photos: usize,
+    /// Photos by how many stars they would get: `gains[0]` get +1, `gains[1]` +2, and so on.
+    pub gains: [usize; 5],
+    /// Photos where 5 stars kept a passed check from adding its star.
     pub at_five: usize,
     pub not_measured: usize,
+}
+
+/// "12 photos get stars: 8 get +1, 4 get +2 (16 stars in all)." for the window.
+pub fn gains_text(o: &Outcome) -> String {
+    match o.photos {
+        0 => "No photo gets a star.".to_owned(),
+        n => {
+            let parts: Vec<String> = o.gains.iter().enumerate().filter(|(_, g)| **g > 0).map(|(i, g)| format!("{g} get +{}", i + 1)).collect();
+            let photos = if n == 1 { "1 photo gets stars".to_owned() } else { format!("{n} photos get stars") };
+            format!("{photos}: {} ({} star{} in all).", parts.join(", "), o.stars, if o.stars == 1 { "" } else { "s" })
+        }
+    }
 }
 
 /// Work out the outcome for `photos` (measurement, checks counted before, stars now).
@@ -333,14 +351,20 @@ pub fn outcome(photos: &[(Option<&Measured>, Vec<String>, u8)], ticked: &[&str],
             out.counted_already += 1;
             continue;
         }
-        if new.iter().all(|c| pass(c)) {
-            if *stars >= 5 {
-                out.at_five += 1;
-            } else {
-                out.stars += 1;
-            }
-            out.results[i] = Some(new);
+        let passed_new: Vec<String> = new.into_iter().filter(|c| pass(c)).collect();
+        if passed_new.is_empty() {
+            continue;
         }
+        let add = passed_new.len().min(5usize.saturating_sub(*stars as usize));
+        if add > 0 {
+            out.stars += add;
+            out.photos += 1;
+            out.gains[add - 1] += 1;
+        }
+        if add < passed_new.len() {
+            out.at_five += 1;
+        }
+        out.results[i] = Some(passed_new);
     }
     out
 }
@@ -699,6 +723,20 @@ mod tests {
     }
 
     #[test]
+    fn one_star_for_each_check_passed() {
+        let sharp = shot("x", 3.0);
+        let soft = shot("x", 9.0);
+        // Sharp and well exposed: +2. Soft but well exposed: +1 (failing focus doesn't stop it).
+        let o = outcome(&[(Some(&sharp), vec![], 0u8), (Some(&soft), vec![], 0u8)], &["focus", "exposure"], Strictness::Normal);
+        assert_eq!(o.results[0].as_ref().map(Vec::len), Some(2));
+        assert_eq!(o.results[1], Some(vec!["exposure".to_owned()]));
+        assert_eq!((o.stars, o.photos, o.gains[0], o.gains[1]), (3, 2, 1, 1));
+        // At 4 stars, two passes add only one: 5 at most.
+        let o = outcome(&[(Some(&sharp), vec![], 4)], &["focus", "exposure"], Strictness::Normal);
+        assert_eq!((o.stars, o.at_five), (1, 1));
+    }
+
+    #[test]
     fn soft_photos_fail_focus_and_strictness_matters() {
         let soft = shot("2026:01:01 10:00:00", 3.9);
         let photos = vec![(Some(&soft), vec![], 0u8)];
@@ -863,7 +901,7 @@ impl Window {
         let result = outcome(&rows, &ticked, choices.strictness);
         let shown = egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.label("Photos that pass every ticked check get one more star, on top of the stars they have (5 at most). Each check counts once per photo.");
+            ui.label("Photos get one more star for each ticked check they pass, on top of the stars they have (5 at most). Each check counts once per photo.");
             ui.add_space(8.0);
             for (i, (name, label, hint)) in CHECKS.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -897,13 +935,9 @@ impl Window {
                 ui.add(egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32).text(format!("Looking at photo {} of {}", (p.done + 1).min(p.total), p.total)));
                 ui.label(ui::dim("Click Keep working, or anywhere outside this window, and it moves to the top bar while it looks; click it there to come back here.", 11.0));
             } else {
-                let mut lines = vec![match result.stars {
-                    0 => "No photo gets a star.".to_owned(),
-                    1 => "1 photo gets a star.".to_owned(),
-                    n => format!("{n} photos get a star."),
-                }];
+                let mut lines = vec![gains_text(&result)];
                 if result.at_five > 0 {
-                    lines.push(format!("{} at 5 stars already pass and stay at 5.", result.at_five));
+                    lines.push(format!("{} reach 5 stars, which is as high as stars go.", result.at_five));
                 }
                 if result.counted_already > 0 {
                     lines.push(format!("{} had these checks counted already.", result.counted_already));
@@ -1035,7 +1069,9 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
     let mut slot = REMOTE.lock().unwrap();
     let Some(job) = slot.as_mut() else { return };
     if job.kind == "undo" {
-        let run: Vec<(String, Vec<String>, bool)> = run_file(&job.undo).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let run: Vec<(String, Vec<String>, Value)> = run_file(&job.undo).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Stars added per photo (older records: true for one star).
+        let run: Vec<(String, Vec<String>, u8)> = run.into_iter().map(|(p, c, a)| (p, c, a.as_u64().map_or(a.as_bool().unwrap_or(false) as u8, |n| n as u8))).collect();
         let found = !run.is_empty();
         for (photo, checks, added) in &run {
             store.undo_quick_star(Path::new(photo), checks, *added);
@@ -1053,7 +1089,7 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
     let ticked: Vec<&str> = job.checks.iter().map(String::as_str).collect();
     let rows: Vec<(Option<&Measured>, Vec<String>, u8)> = job.photos.iter().map(|ph| (p.measured.get(ph), store.checks(ph).counted, store.rating(ph))).collect();
     let o = outcome(&rows, &ticked, job.strictness);
-    let counts = json!({ "count": o.stars, "per_check": o.per_check, "at_five": o.at_five, "counted_already": o.counted_already, "looked_at": p.done, "total": p.total, "failed": p.failed.len() });
+    let counts = json!({ "count": o.photos, "stars": o.stars, "gains": o.gains, "per_check": o.per_check, "at_five": o.at_five, "counted_already": o.counted_already, "looked_at": p.done, "total": p.total, "failed": p.failed.len() });
     if !p.finished {
         // A dry run's counts so far, every few seconds, for a phone that can't wait for all.
         if job.kind == "dry" && job.reported.map_or(true, |t| t.elapsed().as_secs() >= 3) {
@@ -1063,7 +1099,7 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
         return;
     }
     if job.kind == "run" {
-        let run: Vec<(String, Vec<String>, bool)> = job
+        let run: Vec<(String, Vec<String>, u8)> = job
             .photos
             .iter()
             .zip(&o.results)

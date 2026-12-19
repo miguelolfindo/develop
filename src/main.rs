@@ -1370,7 +1370,7 @@ struct App {
     /// Quick rating: its window, the ticks chosen, and what the last run added (for Undo).
     quick: Option<quick::Window>,
     quick_choices: quick::Choices,
-    quick_undo: Option<(Vec<(PathBuf, Vec<String>, bool)>, std::time::Instant)>,
+    quick_undo: Option<(Vec<(PathBuf, Vec<String>, u8)>, std::time::Instant)>,
     /// Connect to a server with a code: address, code, address away from home.
     connect_ask: Option<(String, String, String)>,
     /// Filing for uploads: pattern, and the folder for photos with no date (None: skip them).
@@ -6162,7 +6162,7 @@ impl App {
             match window.show(ctx, &mut self.quick_choices, &self.store) {
                 Some(quick::Asked::Close) => self.quick = None,
                 Some(quick::Asked::Add(add)) => {
-                    let run: Vec<(PathBuf, Vec<String>, bool)> = add
+                    let run: Vec<(PathBuf, Vec<String>, u8)> = add
                         .into_iter()
                         .map(|(photo, checks)| {
                             let added = self.store.add_quick_star(&photo, &checks);
@@ -6182,7 +6182,7 @@ impl App {
                 return;
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
-            let stars = run.iter().filter(|r| r.2).count();
+            let stars: usize = run.iter().map(|r| r.2 as usize).sum();
             let text = match stars {
                 1 => "Quick rating added 1 star".to_owned(),
                 n => format!("Quick rating added {n} stars"),

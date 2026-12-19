@@ -2,14 +2,14 @@
 
 ### New
 - **Quick rating.** Right-click photos or a folder and choose **Quick rating…**. Tick the checks you
-  want (focus, exposure, eyes open, best of the burst, nobody cut off) and how strict, and photos that pass all
-  of them get one more star on top of the stars they have. Each check counts once per photo, stars
+  want (focus, exposure, eyes open, best of the burst, nobody cut off) and how strict, and photos get one
+  more star on top of the stars they have for each ticked check they pass (5 at most). Each check counts once per photo, stars
   from Quick rating show in teal, and Undo or **Remove Quick rating stars** takes off only those. It
   works without Develop server.
 - **Quick rating from the phone.** With Develop server, a computer running Develop that has joined
   the server does a Quick rating the phone asks for.
-- **AI assistants use Quick rating too.** The `cull_photos` tool now adds a star on top of the
-  stars photos have, with the same checks and rules as the window, instead of setting fixed
+- **AI assistants use Quick rating too.** The `cull_photos` tool now adds stars on top of the
+  stars photos have, one per check passed, with the same checks and rules as the window, instead of setting fixed
   ratings.
 
 - **Settings.** A gear in the top bar (or Ctrl+, / Cmd+,) opens Settings: how the photo is drawn

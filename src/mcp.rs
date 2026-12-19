@@ -506,8 +506,8 @@ impl Server {
                 }))
             }
             "cull_photos" => {
-                // Quick rating (see quick.rs): photos that pass every ticked check not counted for
-                // them yet get one star on top of their stars, at most 5. Stars keep the user's
+                // Quick rating (see quick.rs): one star on top of a photo's stars for each ticked
+                // check it passes that has not counted for it yet, 5 stars at most. Stars keep the user's
                 // meaning: nothing is ever set to a fixed number.
                 let all: Vec<PathBuf> = if let Some(folder) = args["folder"].as_str() {
                     let folder = PathBuf::from(folder);
@@ -595,9 +595,9 @@ impl Server {
                 let mut rows = Vec::new();
                 let mut added = 0;
                 for i in 0..all.len() {
-                    let gets = o.results[i].is_some();
-                    let mut star = gets && rows_in[i].2 < 5;
-                    if apply && gets {
+                    let new = o.results[i].as_ref().map_or(0, Vec::len) as u8;
+                    let mut star = new.min(5u8.saturating_sub(rows_in[i].2));
+                    if apply && new > 0 {
                         star = self.store.add_quick_star(&all[i], o.results[i].as_ref().unwrap());
                         added += star as usize;
                     }
@@ -606,7 +606,7 @@ impl Server {
                         name(i),
                         rows_in[i].2,
                         o.passed[i],
-                        if measured[i].is_none() { json!("not measured") } else if star { json!(true) } else { json!(false) },
+                        if measured[i].is_none() { json!("not measured") } else { json!(star) },
                         if counted.is_empty() { Value::Null } else { json!(counted) },
                     ]));
                 }
@@ -618,14 +618,15 @@ impl Server {
                     "checks": checks,
                     "strictness": strictness_name(strictness),
                     "total": all.len(),
-                    "would_get_a_star": o.stars,
+                    "photos_getting_stars": o.photos,
+                    "stars_to_add": o.stars,
                     "passes_per_check": o.per_check,
                     "at_five_stars_already": o.at_five,
                     "checks_counted_already": o.counted_already,
-                    "columns": ["photo", "stars_before", "passes", "gets_a_star", "counted_before"],
+                    "columns": ["photo", "stars_before", "passes", "stars_it_gets", "counted_before"],
                     "rows": rows,
                     "failed": failed_rows,
-                    "how_to_read": "This is Quick rating, the same as in Develop's window. A photo gets one star on top of its stars (at most 5) when it passes every given check that has not counted for it before; each check counts once per photo, ever. passes lists the checks the photo passes. Stars from Quick rating show in teal in Develop. Never set stars to a fixed number to mean good or bad: the user decides what stars mean.",
+                    "how_to_read": "This is Quick rating, the same as in Develop's window. A photo gets one star on top of its stars for each given check it passes that has not counted for it before (5 stars at most); each check counts once per photo, ever. passes lists the checks the photo passes. Stars from Quick rating show in teal in Develop. Never set stars to a fixed number to mean good or bad: the user decides what stars mean.",
                 });
                 if apply {
                     report["stars_added"] = json!(added);
@@ -934,7 +935,7 @@ const BATCH_SECONDS: u64 = 35;
 
 const INSTRUCTIONS: &str = "Develop is a raw photo editor. Photos are files on disk; each photo's edit lives in a .dvlp file beside it. \
 Your changes to a photo are saved automatically in one version per photo per request, labelled 'AI · ...' (it is updated as you keep working on the request; pass new_version: true to set_settings or apply_preset to start a separate version, e.g. for an alternative look such as black and white), and the user's own edit is kept first as 'Before AI · ...'; other versions are never changed. Use list_photos to see a folder, get_settings to read an edit, set_settings to change it (only the settings you name change), \
-render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos for Quick rating (a star on top for photos that pass checks such as focus and best of the burst; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
+render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos for Quick rating (a star on top for each check a photo passes, such as focus and best of the burst; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
 most other sliders -100..100, temperature in kelvin (0 = as shot), tint -150..150. Tell the user which AI versions you made. \
 If Develop is open on the same folder, it shows changes made here as they happen.";
 
@@ -978,7 +979,7 @@ curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance 
          "description": "Measure a batch of photos (a folder, or a list of paths) and return one short row per photo: rating, edited, detail (sharpness) score, mean brightness, clipping and the colour cast in neutral areas. Use it to survey or compare many photos instead of calling check_photo on each. Pass focus: true to also measure focus at full size (edge width of the sharpest area; slower), for example to find the sharp photos in a shoot. Returns up to `count` photos (default 30, max 60) from `start`, fewer if measuring takes more than about 35 seconds (so the call does not time out); call again with next_start until it is null.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "start": {"type": "integer", "minimum": 0}, "count": {"type": "integer", "minimum": 1, "maximum": 60}, "long_edge": {"type": "integer", "minimum": 256, "maximum": 2000}, "focus": {"type": "boolean"}}}},
         {"name": "cull_photos", "title": "Quick rating",
-         "description": "Quick rating, as in Develop: photos that pass every check you give (focus: sharp on the eyes when there is a face, else on the sharpest part; exposure: not too bright or dark to bring back; eyes: nobody with eyes shut or mid-blink; burst: the best of near-identical shots taken seconds apart; edge: no face cut by the frame) get one more star on top of the stars they have, at most 5. Each check counts once per photo, ever, so running it again adds nothing; stars from Quick rating can be taken off alone with remove_quick_stars: true. It never sets stars to a fixed number: stars mean what the user decides. Measuring takes a few seconds per photo, so a large folder takes several calls: while status is measuring, call again with the same arguments (measurements are kept, also between sessions). Without apply it only reports what would happen.",
+         "description": "Quick rating, as in Develop: a photo gets one more star on top of the stars it has for each check you give that it passes (focus: sharp on the eyes when there is a face, else on the sharpest part; exposure: not too bright or dark to bring back; eyes: nobody with eyes shut or mid-blink; burst: the best of near-identical shots taken seconds apart; edge: no face cut by the frame), at most 5 stars. Each check counts once per photo, ever, so running it again adds nothing; stars from Quick rating can be taken off alone with remove_quick_stars: true. It never sets stars to a fixed number: stars mean what the user decides. Measuring takes a few seconds per photo, so a large folder takes several calls: while status is measuring, call again with the same arguments (measurements are kept, also between sessions). Without apply it only reports what would happen.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "path": path, "checks": {"type": "array", "items": {"type": "string", "enum": ["focus", "exposure", "eyes", "burst", "edge"]}, "description": "Default focus and burst"}, "strictness": {"type": "string", "enum": ["relaxed", "normal", "strict"], "description": "Default normal"}, "apply": {"type": "boolean"}, "remove_quick_stars": {"type": "boolean", "description": "Take off every star Quick rating gave these photos, and only those"}}}},
         {"name": "auto_white_balance", "title": "Auto white balance",
          "description": "Let Develop set the white balance of photos itself, by measuring renders: from the grey and white parts of the picture when there are enough, otherwise (firelight, tungsten) from people's skin when there are faces (measured as if the faces were at 20%, cooled to a natural colour strength without turning pink). Changes temperature (and tint when going by neutral areas) only, never exposure, and saves into the photo's AI version. Returns, per photo, the temperature set, the method, readings before and after, and anything worth a look. Several seconds per photo; for many photos it may return early with remaining above 0: call again with the rest. Prefer this to adjusting temperature by hand.",
