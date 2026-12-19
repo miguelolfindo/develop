@@ -232,7 +232,7 @@ fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &A
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
-        match helper::cull_next(joined, &computer_name(), Duration::from_secs(25)) {
+        match helper::cull_next(joined, &computer_name(), &crate::quick::CHECKS.iter().map(|c| c.0).filter(|c| crate::quick::available(c)).collect::<Vec<_>>().join(","), Duration::from_secs(25)) {
             Ok(Some(v)) => {
                 let photos: Vec<PathBuf> = v["paths"]
                     .as_array()

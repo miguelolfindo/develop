@@ -45,6 +45,8 @@ struct State {
     next: u64,
     /// When a computer last asked for work.
     seen: Option<Instant>,
+    /// The checks each computer said it can run (by computer name), when it last asked for work.
+    can: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Default)]
@@ -145,9 +147,26 @@ impl Culls {
     }
 
     /// A computer's `GET /v1/cull/next`: the next request, waiting up to `wait` for one.
-    pub fn next(&self, wait: Duration) -> Answer {
+    /// The checks this server's computers can run, in the usual order (for `/v1/hello`). Before
+    /// any computer has said (or a Develop too old to say), all but eyes, which needs a model
+    /// that older copies of Develop don't have.
+    pub fn checks(&self) -> Vec<&'static str> {
+        let st = self.state.lock().unwrap();
+        if st.can.is_empty() {
+            return CHECKS.iter().copied().filter(|c| *c != "eyes").collect();
+        }
+        CHECKS.iter().copied().filter(|c| st.can.values().any(|v| v.iter().any(|x| x == c))).collect()
+    }
+
+    /// A computer asks for work. `checks` is what it said it can run (comma list), if it said.
+    pub fn next(&self, wait: Duration, helper: &str, checks: Option<&str>) -> Answer {
         let until = Instant::now() + wait.min(Duration::from_secs(60));
         let mut st = self.state.lock().unwrap();
+        let can: Vec<String> = match checks {
+            Some(list) => list.split(',').map(|c| c.trim().to_owned()).filter(|c| CHECKS.contains(&c.as_str())).collect(),
+            None => CHECKS.iter().filter(|c| **c != "eyes").map(|c| c.to_string()).collect(),
+        };
+        st.can.insert(helper.to_owned(), can);
         loop {
             st.seen = Some(Instant::now());
             let free = st.requests.iter_mut().find(|r| !r.done && r.taken.map_or(true, |t| t.elapsed() > RETAKE_AFTER));
@@ -193,32 +212,40 @@ mod tests {
     }
 
     #[test]
+    fn hello_lists_what_the_computers_can_check() {
+        let c = Culls::default();
+        assert_eq!(c.checks(), vec!["focus", "exposure", "burst", "edge"]);
+        let _ = c.next(Duration::from_millis(0), "pc", Some("focus,exposure,eyes,burst,edge"));
+        assert_eq!(c.checks(), CHECKS.to_vec());
+    }
+
+    #[test]
     fn needs_a_computer_and_hands_the_request_over() {
         let c = Culls::default();
         let body = json!({ "paths": ["2026/a.ARW"], "checks": ["focus"], "dry_run": false }).to_string();
         assert_eq!(answer(c.ask(body.as_bytes(), &|_| true)).0, 503);
-        assert_eq!(answer(c.next(Duration::ZERO)).1, json!({}));
+        assert_eq!(answer(c.next(Duration::ZERO, "pc", None)).1, json!({}));
         let (code, v) = answer(c.ask(body.as_bytes(), &|_| true));
         assert_eq!(code, 200);
         let job = v["job"].as_str().unwrap().to_owned();
-        let (_, got) = answer(c.next(Duration::ZERO));
+        let (_, got) = answer(c.next(Duration::ZERO, "pc", None));
         assert_eq!(got["job"], json!(job));
         assert_eq!(got["kind"], json!("run"));
         assert_eq!(got["strictness"], json!("normal"));
         assert_eq!(answer(c.report(json!({ "job": job, "result": { "count": 1 }, "done": true }).to_string().as_bytes())).0, 200);
         assert_eq!(answer(c.undo(json!({ "job": job }).to_string().as_bytes())).0, 200);
-        assert_eq!(answer(c.next(Duration::ZERO)).1["undo"], json!(job));
+        assert_eq!(answer(c.next(Duration::ZERO, "pc", None)).1["undo"], json!(job));
         assert_eq!(answer(c.undo(json!({ "job": "nope" }).to_string().as_bytes())).0, 404);
     }
 
     #[test]
     fn a_dry_run_waits_for_the_counts() {
         let c = std::sync::Arc::new(Culls::default());
-        answer(c.next(Duration::ZERO));
+        answer(c.next(Duration::ZERO, "pc", None));
         let worker = {
             let c = c.clone();
             std::thread::spawn(move || {
-                let (_, got) = answer(c.next(Duration::from_secs(5)));
+                let (_, got) = answer(c.next(Duration::from_secs(5), "pc", None));
                 let job = got["job"].as_str().unwrap().to_owned();
                 c.report(json!({ "job": job, "result": { "count": 2, "per_check": { "focus": 2 } }, "done": true }).to_string().as_bytes());
             })
@@ -232,7 +259,7 @@ mod tests {
     #[test]
     fn photos_the_phone_may_not_see_are_refused() {
         let c = Culls::default();
-        answer(c.next(Duration::ZERO));
+        answer(c.next(Duration::ZERO, "pc", None));
         let body = json!({ "paths": ["../x.ARW"], "checks": ["focus"] }).to_string();
         assert_eq!(answer(c.ask(body.as_bytes(), &|_| true)).0, 404);
         let body = json!({ "paths": ["hidden/x.ARW"], "checks": ["focus"] }).to_string();

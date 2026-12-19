@@ -409,11 +409,13 @@ fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>
 
 /// Quick rating asked for from a phone: wait up to `wait` for the next request the server holds
 /// (None when there is none). Asking also tells the server this computer can do Quick rating.
-pub fn cull_next(j: &Joined, name: &str, wait: Duration) -> Result<Option<serde_json::Value>, String> {
+/// `checks`: the Quick rating checks this computer can run (comma list), for the phone to know.
+pub fn cull_next(j: &Joined, name: &str, checks: &str, wait: Duration) -> Result<Option<serde_json::Value>, String> {
     let mut r = agent()
         .get(format!("{}/v1/cull/next?wait={}", j.server, wait.as_secs()))
         .header("X-Develop-Key", &j.key)
         .header("X-Develop-Helper", name)
+        .header("X-Develop-Checks", checks)
         .call()
         .map_err(|e| e.to_string())?;
     match r.status().as_u16() {

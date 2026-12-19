@@ -691,7 +691,7 @@ fn handle(s: &Server, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks() })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {
@@ -831,7 +831,7 @@ fn handle(s: &Server, mut r: Request) {
         }
         (Method::Post, ["v1", "cull"]) if who != Who::Helper => cull_answer(s.culls.ask(&body, &|rel| shown(s, rel) && resolve(s, rel).is_ok_and(|p| p.is_file()))),
         (Method::Post, ["v1", "cull", "undo"]) if who != Who::Helper => cull_answer(s.culls.undo(&body)),
-        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25))))),
+        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25)), &helper_name, header(&r, "X-Develop-Checks").as_deref()))),
         (Method::Post, ["v1", "cull", "report"]) => helper_only(cull_answer(s.culls.report(&body))),
         (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
         (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {
