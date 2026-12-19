@@ -32,6 +32,8 @@ pub struct Store {
     people: HashMap<PathBuf, Vec<String>>,
     /// Photos whose current edit was made on a phone: its name and when (see dvlp::Sidecar).
     phone: HashMap<PathBuf, (String, u64)>,
+    /// The `star` line (the version Develop mobile shows), kept as read.
+    star: HashMap<PathBuf, String>,
     /// Photos whose data is in the central file rather than a sidecar.
     central: HashSet<PathBuf>,
     central_changed: bool,
@@ -325,7 +327,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default() }
+        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -397,7 +399,8 @@ impl Store {
             || self.versions(photo) != side.versions.as_slice()
             || self.keywords(photo) != side.keywords.as_slice()
             || self.people(photo) != side.people.as_slice()
-            || self.phone.get(photo) != side.phone.as_ref();
+            || self.phone.get(photo) != side.phone.as_ref()
+            || self.star.get(photo) != side.star.as_ref();
         self.take_sidecar(photo, side);
         self.dirty.remove(photo);
         if !text.is_empty() && self.central.remove(photo) {
@@ -456,6 +459,10 @@ impl Store {
         match side.phone {
             Some(p) => self.phone.insert(photo.clone(), p),
             None => self.phone.remove(&photo),
+        };
+        match side.star {
+            Some(s) => self.star.insert(photo.clone(), s),
+            None => self.star.remove(&photo),
         };
         match side.people.is_empty() {
             true => self.people.remove(&photo),
@@ -649,6 +656,9 @@ impl Store {
             }
             for v in versions {
                 text.push_str(&format!("version\t{}\t{}\t{}\n", clean_name(&v.name), v.time, saved_fields(&v.saved)));
+            }
+            if let Some(star) = self.star.get(&photo) {
+                text.push_str(&format!("star\t{}\n", clean_name(star)));
             }
             if let Some((name, time)) = self.phone.get(&photo) {
                 text.push_str(&format!("phone\t{}\t{time}\n", clean_name(name)));
@@ -1128,6 +1138,7 @@ people	Talia	Miguel
             photos: HashMap::from([(central.clone(), sample())]),
             ratings: HashMap::new(),
             phone: HashMap::new(),
+            star: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),
@@ -1180,6 +1191,7 @@ rating	4
         let mut store = Store {
             file: None,
             phone: HashMap::new(),
+            star: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
             versions: HashMap::new(),
@@ -1236,6 +1248,7 @@ rating	4
         let mut store = Store {
             file: None,
             phone: HashMap::new(),
+            star: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
             versions: HashMap::new(),
@@ -1255,6 +1268,41 @@ rating	4
         let text = std::fs::read_to_string(sidecar_path(&photo)).unwrap();
         assert!(text.contains("rating\t4"));
         assert_eq!(parse_sidecar(&text).saved, Some(edit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_phones_star_line_survives_a_save_here() {
+        let dir = std::env::temp_dir().join(format!("develop-test-star-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00002.ARW");
+        std::fs::write(&photo, b"").unwrap();
+        let edit = sample();
+        let fields = saved_fields(&edit);
+        std::fs::write(sidecar_path(&photo), format!("{SIDECAR_HEADER}\nsettings\t{fields}\nversion\tPixel\t5\t{fields}\nstar\tPixel\n")).unwrap();
+        let mut store = Store {
+            file: None,
+            phone: HashMap::new(),
+            star: HashMap::new(),
+            photos: HashMap::new(),
+            ratings: HashMap::new(),
+            versions: HashMap::new(),
+            keywords: HashMap::new(),
+            people: HashMap::new(),
+            central: HashSet::new(),
+            central_changed: false,
+            folders: HashSet::new(),
+            dirty: HashSet::new(),
+            changed: None,
+            known: HashMap::new(),
+            writer: Writer::default(),
+        };
+        store.take_folder(read_folder(&dir));
+        store.set_rating(&photo, 2);
+        store.flush(true);
+        let text = std::fs::read_to_string(sidecar_path(&photo)).unwrap();
+        assert!(text.contains("rating\t2") && text.ends_with("star\tPixel\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

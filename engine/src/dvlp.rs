@@ -199,6 +199,9 @@ pub struct Sidecar {
     /// The edit came from Develop mobile: the phone's name and when it was saved there
     /// (seconds since 1970). A `phone` line; cleared when the photo is edited here again.
     pub phone: Option<(String, u64)>,
+    /// The version shown for the photo (a `star` line naming it), set by Develop mobile; kept
+    /// as it is here.
+    pub star: Option<String>,
 }
 
 /// Words for the keywords and people lines: no tabs or line breaks, at most 60 characters, no
@@ -225,6 +228,8 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             out.keywords = clean_words(rest.split('\t').map(str::to_owned));
         } else if let Some(rest) = line.strip_prefix("people\t") {
             out.people = clean_words(rest.split('\t').map(str::to_owned));
+        } else if let Some(name) = line.strip_prefix("star\t") {
+            out.star = Some(clean_name(name)).filter(|n| !n.is_empty());
         } else if let Some(rest) = line.strip_prefix("phone\t") {
             let (name, time) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
             out.phone = Some((clean_name(name), time.trim().parse().unwrap_or(0)));
@@ -338,6 +343,9 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     for v in &versions {
         lines.push(format!("version\t{}\t{}\t{}", clean_name(&v.name), v.time, saved_fields(&v.saved)));
     }
+    if let Some(star) = theirs.star.as_ref().or(mine.star.as_ref()) {
+        lines.push(format!("star\t{}", clean_name(star)));
+    }
     lines.push(format!("phone\t{}\t{saved_at}", clean_name(phone)));
     Some(lines.join("\n") + "\n")
 }
@@ -345,6 +353,18 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn star_is_kept_through_a_phone_edit() {
+        let fields = saved_fields(&parse_line("p\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tDefault").unwrap().1);
+        let ours = format!("{SIDECAR_HEADER}\nsettings\t{fields}\nstar\tV desk\n");
+        let theirs = format!("{SIDECAR_HEADER}\nsettings\t{fields}\n");
+        let merged = with_phone_edit(&ours, &theirs, "Pixel", 10, "Desk").unwrap();
+        assert_eq!(parse_sidecar(&merged).star.as_deref(), Some("V desk"));
+        let theirs = format!("{SIDECAR_HEADER}\nsettings\t{fields}\nstar\tPixel\n");
+        let merged = with_phone_edit(&ours, &theirs, "Pixel", 11, "Desk").unwrap();
+        assert_eq!(parse_sidecar(&merged).star.as_deref(), Some("Pixel"));
+    }
 
     #[test]
     fn a_phone_edit_keeps_the_earlier_edit_as_a_version() {
