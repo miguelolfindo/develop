@@ -5767,6 +5767,29 @@ impl App {
                         });
                     });
                 }
+                // Quick rating folded into the top bar while it looks: click to see it again.
+                if let Some((text, finished)) = self.quick.as_ref().and_then(|q| q.top_bar()) {
+                    let color = if finished { theme::ACCENT } else { theme::TEAL };
+                    let mut open = false;
+                    ui::pill(ui, theme::tint(color, 0.10), egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if !finished {
+                                ui.add(egui::Spinner::new().size(11.0).color(color));
+                            }
+                            ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(color));
+                            let word = if finished { "Show" } else { "Open" };
+                            if ui.add(egui::Button::new(egui::RichText::new(word).font(theme::bold(11.5)).color(color)).frame(false)).on_hover_text("Show the Quick rating window: the checks, the counts, Add the stars or Cancel").clicked() {
+                                open = true;
+                            }
+                        });
+                    });
+                    if open {
+                        if let Some(q) = &mut self.quick {
+                            q.folded = false;
+                        }
+                    }
+                }
                 // Faces being read in the background: visible from any tab; click to see them.
                 if let Some((read, total, _)) = self.library.reading() {
                     let moving = library::PAUSED.load(std::sync::atomic::Ordering::Relaxed);

@@ -456,9 +456,10 @@ a folder under Folders and choose **Quick rating for its photos…**. Tick the c
   eye facing the camera decides. Strict also holds back big laughs that squeeze the eyes almost
   shut. Faces too small to judge don't count.
 
-Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background (you
-can keep working) and shows how many would get a star before anything changes. Click **Add the
-stars** to add them.
+Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background and
+shows how many would get a star before anything changes. To keep working meanwhile, click **Keep
+working** (or anywhere outside the window): it moves to the top bar as "Quick rating 8 of 30", and
+says when it is done; click it to bring the window back. Click **Add the stars** to add them.
 
 - A photo gets one star when it passes every ticked check, and never more than 5 stars.
 - Each check counts once per photo: running Focus again on the same photos adds nothing. Ticking a

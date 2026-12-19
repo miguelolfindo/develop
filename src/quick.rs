@@ -804,6 +804,8 @@ use eframe::egui;
 pub struct Window {
     pub photos: Vec<PathBuf>,
     progress: Arc<Mutex<Progress>>,
+    /// Folded into the top bar while it looks at the photos (see `top_bar`).
+    pub folded: bool,
 }
 
 /// Ticks and strictness, kept between runs while Develop is open.
@@ -828,18 +830,38 @@ pub enum Asked {
 impl Window {
     pub fn open(photos: Vec<PathBuf>, ctx: &egui::Context) -> Window {
         let progress = start(photos.clone(), ctx.clone());
-        Window { photos, progress }
+        Window { photos, progress, folded: false }
+    }
+
+    /// For the top bar while folded: what it says, and whether looking is finished.
+    pub fn top_bar(&self) -> Option<(String, bool)> {
+        if !self.folded {
+            return None;
+        }
+        let p = self.progress.lock().unwrap();
+        Some(if p.finished {
+            ("Quick rating done: see the result".to_owned(), true)
+        } else {
+            (format!("Quick rating  {} of {}", p.done.min(p.total), p.total), false)
+        })
     }
 
     pub fn show(&mut self, ctx: &egui::Context, choices: &mut Choices, store: &crate::settings::Store) -> Option<Asked> {
+        if self.folded {
+            if !self.progress.lock().unwrap().finished {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            return None;
+        }
         let mut asked = None;
+        let mut fold = false;
         let title = if self.photos.len() == 1 { "Quick rating".to_owned() } else { format!("Quick rating: {} photos", self.photos.len()) };
         let p = self.progress.lock().unwrap();
         let ticked: Vec<&str> = CHECKS.iter().zip(choices.ticked).filter(|((n, ..), t)| *t && available(n)).map(|((n, ..), _)| *n).collect();
         let rows: Vec<(Option<&Measured>, Vec<String>, u8)> =
             self.photos.iter().map(|ph| (p.measured.get(ph), store.checks(ph).counted, store.rating(ph))).collect();
         let result = outcome(&rows, &ticked, choices.strictness);
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+        let shown = egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.label("Photos that pass every ticked check get one more star, on top of the stars they have (5 at most). Each check counts once per photo.");
             ui.add_space(8.0);
@@ -873,7 +895,7 @@ impl Window {
             ui.add_space(8.0);
             if !p.finished {
                 ui.add(egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32).text(format!("Looking at photo {} of {}", (p.done + 1).min(p.total), p.total)));
-                ui.label(ui::dim("This runs at low priority, so you can keep working.", 11.0));
+                ui.label(ui::dim("Click Keep working, or anywhere outside this window, and it moves to the top bar while it looks; click it there to come back here.", 11.0));
             } else {
                 let mut lines = vec![match result.stars {
                     0 => "No photo gets a star.".to_owned(),
@@ -901,12 +923,25 @@ impl Window {
                     let add = self.photos.iter().zip(&result.results).filter_map(|(ph, r)| r.clone().map(|r| (ph.clone(), r))).collect();
                     asked = Some(Asked::Add(add));
                 }
+                if !p.finished && ui::button(ui, "Keep working", egui::vec2(120.0, 28.0), ui::Look::primary(), theme::font(12.5), None).on_hover_text("Moves this to the top bar while it looks at the photos").clicked() {
+                    fold = true;
+                }
                 if ui::button(ui, if p.finished { "Close" } else { "Cancel" }, egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked() {
                     asked = Some(Asked::Close);
                 }
             });
         });
+        // A click elsewhere in the app while it looks: out of the way, into the top bar.
+        if let Some(rect) = shown.map(|s| s.response.rect) {
+            let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));
+            if outside && !p.finished {
+                fold = true;
+            }
+        }
         drop(p);
+        if fold && asked.is_none() {
+            self.folded = true;
+        }
         if matches!(asked, Some(Asked::Close)) {
             self.progress.lock().unwrap().cancel = true;
         }
