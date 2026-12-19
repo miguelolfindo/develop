@@ -13,6 +13,7 @@
 //! The library is only ever read. Everything the server keeps (working copies, the edits made on
 //! the phone, paired phones and computers, Tailscale's sign-in) goes in the data folder.
 
+mod cull;
 mod page;
 mod phones;
 mod tailscale;
@@ -113,6 +114,8 @@ struct Server {
     uploads: Mutex<uploads::Settings>,
     /// Photos saved by uploads, with the change number they were saved at (for /v1/changes).
     uploaded: Mutex<Vec<(u64, String)>>,
+    /// Quick rating asked for from phones, done by a computer running Develop (see cull.rs).
+    culls: cull::Culls,
 }
 
 fn main() {
@@ -151,6 +154,7 @@ fn main() {
         edits: data.join("phone-edits"),
         uploads: Mutex::new(uploads::load(&data)),
         uploaded: Mutex::new(Vec::new()),
+        culls: cull::Culls::default(),
         roots,
         cache_bytes: AtomicU64::new(folder_size(&cache)),
         cache,
@@ -610,6 +614,11 @@ fn answer_discovery(s: &Server, library_id: &str, port: u16, discovery_port: u16
 
 // ---- requests ---------------------------------------------------------------------------
 
+fn cull_answer(a: cull::Answer) -> Response<std::io::Cursor<Vec<u8>>> {
+    let cull::Answer::Json(code, v) = a;
+    json(code, v)
+}
+
 fn json(code: u16, v: serde_json::Value) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_data(serde_json::to_vec(&v).unwrap_or_default()).with_status_code(code).with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
 }
@@ -820,6 +829,10 @@ fn handle(s: &Server, mut r: Request) {
             let size = header(&r, "X-Develop-Size").and_then(|v| v.trim().parse().ok());
             uploads_request(s, &method, rest, &url, &body, size)
         }
+        (Method::Post, ["v1", "cull"]) if who != Who::Helper => cull_answer(s.culls.ask(&body, &|rel| shown(s, rel) && resolve(s, rel).is_ok_and(|p| p.is_file()))),
+        (Method::Post, ["v1", "cull", "undo"]) if who != Who::Helper => cull_answer(s.culls.undo(&body)),
+        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25))))),
+        (Method::Post, ["v1", "cull", "report"]) => helper_only(cull_answer(s.culls.report(&body))),
         (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
         (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {
             Ok(file) => {
@@ -1046,8 +1059,14 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
             let rel = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
             let ready = !raw || cache_path(s, &cache_key(&rel, &meta)).exists();
             let kind = files::extension_of(&e.path()).to_uppercase();
-            let rating = rating_of(s, &rel, &e.path(), sidecars.contains(&format!("{name}.dvlp")));
-            photos.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw, "rating": rating }));
+            let (rating, checks, counted) = rating_of(s, &rel, &e.path(), sidecars.contains(&format!("{name}.dvlp")));
+            // "checks": how many of the stars Quick rating gave (drawn in teal on the phone);
+            // "counted": the Quick rating checks that have counted for the photo already.
+            let mut entry = serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw, "rating": rating, "checks": checks });
+            if !counted.is_empty() {
+                entry["counted"] = serde_json::json!(counted);
+            }
+            photos.push(entry);
             if raw {
                 raws.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready }));
             }
@@ -1062,7 +1081,7 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 
 /// A photo's stars (0-5): from a phone's edit waiting on the server, or the edit file beside the
 /// photo in the library, whichever was saved last.
-fn rating_of(s: &Server, rel: &str, path: &Path, has_sidecar: bool) -> u8 {
+fn rating_of(s: &Server, rel: &str, path: &Path, has_sidecar: bool) -> (u8, u8, Vec<String>) {
     let sidecar = develop_engine::dvlp::sidecar_path(path);
     let library = has_sidecar.then(|| std::fs::read_to_string(&sidecar).ok()).flatten();
     let library_time = has_sidecar
@@ -1074,7 +1093,10 @@ fn rating_of(s: &Server, rel: &str, path: &Path, has_sidecar: bool) -> u8 {
         Some((bytes, _, saved)) if library.is_none() || saved >= library_time => String::from_utf8(bytes).ok(),
         _ => library,
     };
-    text.map_or(0, |t| develop_engine::dvlp::parse_sidecar(&t).rating)
+    text.map_or((0, 0, Vec::new()), |t| {
+        let side = develop_engine::dvlp::parse_sidecar(&t);
+        (side.rating, side.checks.stars.min(side.rating), side.checks.counted)
+    })
 }
 
 /// The engine's starting edit of a photo nobody has edited: Temperature at the as-shot Kelvin

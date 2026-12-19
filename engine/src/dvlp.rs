@@ -202,7 +202,47 @@ pub struct Sidecar {
     /// The version shown for the photo (a `star` line naming it), set by Develop mobile; kept
     /// as it is here.
     pub star: Option<String>,
+    /// Quick rating: how many of the stars it gave, and which checks have counted for the
+    /// photo (each counts once, ever). A `checks` line; see `Checks`.
+    pub checks: Checks,
+    /// Lines this version doesn't know (written by a newer Develop or by Develop mobile): kept
+    /// as they are, in order.
+    pub other: Vec<String>,
 }
+
+/// What Quick rating has done to a photo: `stars` of its stars came from Quick rating, and
+/// `counted` are the checks that gave them (focus, exposure, eyes, burst, edge). When someone
+/// sets the stars themselves, the stars become theirs (`stars` 0) and the checks stay counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Checks {
+    pub stars: u8,
+    pub counted: Vec<String>,
+}
+
+impl Checks {
+    pub fn is_empty(&self) -> bool {
+        self.stars == 0 && self.counted.is_empty()
+    }
+
+    /// The `checks` line, or None when there is nothing to record.
+    pub fn line(&self) -> Option<String> {
+        (!self.is_empty()).then(|| format!("checks\t{}\t{}", self.stars, self.counted.join(",")))
+    }
+
+    pub fn parse(rest: &str) -> Checks {
+        let (stars, list) = rest.split_once('\t').unwrap_or((rest, ""));
+        let mut counted: Vec<String> = Vec::new();
+        for c in list.split(',').map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric())) {
+            if !counted.contains(&c) {
+                counted.push(c);
+            }
+        }
+        Checks { stars: stars.trim().parse::<u8>().unwrap_or(0).min(5), counted }
+    }
+}
+
+/// Lines `parse_sidecar` reads itself; any other line is kept in `Sidecar::other`.
+const KNOWN_LINES: [&str; 8] = ["settings\t", "rating\t", "keywords\t", "people\t", "star\t", "phone\t", "version\t", "checks\t"];
 
 /// Words for the keywords and people lines: no tabs or line breaks, at most 60 characters, no
 /// empty ones, and no repeats (ignoring case).
@@ -233,6 +273,8 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
         } else if let Some(rest) = line.strip_prefix("phone\t") {
             let (name, time) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
             out.phone = Some((clean_name(name), time.trim().parse().unwrap_or(0)));
+        } else if let Some(rest) = line.strip_prefix("checks\t") {
+            out.checks = Checks::parse(rest);
         } else if let Some(rest) = line.strip_prefix("version\t") {
             // version <tab> name <tab> time <tab> settings fields
             let mut parts = rest.splitn(3, '\t');
@@ -241,6 +283,19 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
                     out.versions.push(Version { name: clean_name(name), time: time.trim().parse().unwrap_or(0), saved });
                 }
             }
+        } else if !line.trim().is_empty() && line != SIDECAR_HEADER && !line.starts_with("Develop settings") && !KNOWN_LINES.iter().any(|k| line.starts_with(k)) {
+            out.other.push(line.trim_end_matches('\r').to_owned());
+        }
+    }
+    out
+}
+
+/// Lines either side doesn't know, ours first, each once.
+fn other_lines(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
+    let mut out = mine.other.clone();
+    for l in &theirs.other {
+        if !out.contains(l) {
+            out.push(l.clone());
         }
     }
     out
@@ -314,10 +369,11 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     if let Some(s) = &settings {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
-    let rating = if theirs.rating > 0 { theirs.rating } else { mine.rating };
+    let (rating, checks) = if theirs.rating > 0 { (theirs.rating, &theirs.checks) } else { (mine.rating, &mine.checks) };
     if rating > 0 {
         lines.push(format!("rating\t{rating}"));
     }
+    lines.extend(checks.line());
     let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
     if !keywords.is_empty() {
         lines.push(format!("keywords\t{}", keywords.join("\t")));
@@ -357,6 +413,7 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
         lines.push(format!("star\t{}", clean_name(star)));
     }
     lines.push(format!("phone\t{}\t{saved_at}", clean_name(phone)));
+    lines.extend(other_lines(&mine, &theirs));
     Some(lines.join("\n") + "\n")
 }
 
@@ -375,6 +432,7 @@ fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
     if rating > 0 {
         lines.push(format!("rating\t{rating}"));
     }
+    lines.extend(theirs.checks.line());
     let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
     if !keywords.is_empty() {
         lines.push(format!("keywords\t{}", keywords.join("\t")));
@@ -397,12 +455,31 @@ fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
     if let Some((name, time)) = &mine.phone {
         lines.push(format!("phone\t{}\t{time}", clean_name(name)));
     }
+    lines.extend(other_lines(mine, theirs));
     lines.join("\n") + "\n"
 }
 
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn quick_rating_lines_are_read_and_kept_through_a_phone_edit() {
+        let ours = format!("{SIDECAR_HEADER}\nrating\t3\nchecks\t1\tfocus,exposure\nfuture\tsomething new\n");
+        let side = parse_sidecar(&ours);
+        assert_eq!((side.rating, side.checks.stars), (3, 1));
+        assert_eq!(side.checks.counted, ["focus", "exposure"]);
+        assert_eq!(side.other, ["future\tsomething new"]);
+        // A phone edit without a rating keeps ours, with its Quick rating stars and lines we
+        // don't know yet.
+        let phone = format!("{SIDECAR_HEADER}\nkeywords\tbeach\n");
+        let merged = parse_sidecar(&with_phone_edit(&ours, &phone, "phone", 10, "here").unwrap());
+        assert_eq!((merged.rating, merged.checks.stars, merged.other.len()), (3, 1, 1));
+        // A rating set on the phone wins, with the phone's Quick rating line (none).
+        let phone = format!("{SIDECAR_HEADER}\nrating\t5\n");
+        let merged = parse_sidecar(&with_phone_edit(&ours, &phone, "phone", 10, "here").unwrap());
+        assert_eq!((merged.rating, merged.checks.stars), (5, 0));
+    }
 
     #[test]
     fn a_version_edited_on_the_phone_replaces_its_copy_here() {

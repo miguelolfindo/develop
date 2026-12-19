@@ -1169,7 +1169,13 @@ impl Filmstrip {
             }
             let rating = store.rating(&item.path);
             if rating > 0 {
-                let galley = painter.layout_no_wrap(stars(rating), theme::font(10.0), theme::ACCENT);
+                // Stars Quick rating added are the last ones, in teal.
+                let quick = store.checks(&item.path).stars.min(rating);
+                let mut job = egui::text::LayoutJob::default();
+                let format = |color| egui::TextFormat { font_id: theme::font(10.0), color, ..Default::default() };
+                job.append(&stars(rating - quick), 0.0, format(theme::ACCENT));
+                job.append(&stars(quick), 0.0, format(theme::TEAL));
+                let galley = painter.layout_job(job);
                 let back = egui::Rect::from_min_size(card.left_bottom() + egui::vec2(5.0, -5.0 - galley.size().y - 2.0), galley.size() + egui::vec2(6.0, 2.0));
                 painter.rect_filled(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0));
                 painter.galley(back.min + egui::vec2(3.0, 1.0), galley, theme::ACCENT);
@@ -1217,7 +1223,7 @@ impl Filmstrip {
         };
         response.on_hover_text(hover).context_menu(|ui| {
             let targets = if is_selected && d.selection_paths.len() > 1 { d.selection_paths.to_vec() } else { vec![path.clone()] };
-            if let Some(picked) = edit_menu(ui, path, &targets, is_current || is_edited, d.can_paste) {
+            if let Some(picked) = edit_menu(ui, path, &targets, is_current || is_edited, d.can_paste, targets.iter().any(|t| store.checks(t).stars > 0)) {
                 *action = Some(picked);
             }
         });
@@ -1333,6 +1339,10 @@ pub enum Action {
     DeleteVersion(PathBuf, usize),
     /// Send these photos to Develop server.
     Send(Vec<PathBuf>),
+    /// Quick rating for these photos.
+    QuickRate(Vec<PathBuf>),
+    /// Take off the stars Quick rating gave these photos.
+    RemoveQuick(Vec<PathBuf>),
 }
 
 /// Whether the photo has every part of `search` in its file name, keywords or people (see
@@ -1361,7 +1371,7 @@ pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in folder"
 };
 
-pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy: bool, can_paste: bool) -> Option<Action> {
+pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy: bool, can_paste: bool, has_quick: bool) -> Option<Action> {
     let mut action = None;
     if ui.button(REVEAL).on_hover_text(photo.display().to_string()).clicked() {
         crate::reveal_in_folder(photo);
@@ -1411,6 +1421,15 @@ pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy:
         ui.close_menu();
     }
     ui.separator();
+    let quick = if targets.len() > 1 { format!("Quick rating for {} photos…", targets.len()) } else { "Quick rating…".to_owned() };
+    if ui.button(quick).on_hover_text("Add a star to photos that pass the checks you tick (sharp, well exposed…), on top of their stars").clicked() {
+        action = Some(Action::QuickRate(targets.to_vec()));
+        ui.close_menu();
+    }
+    if has_quick && ui.button("Remove Quick rating stars").on_hover_text("Take off only the stars Quick rating added (shown in teal)").clicked() {
+        action = Some(Action::RemoveQuick(targets.to_vec()));
+        ui.close_menu();
+    }
     let rate = if targets.len() > 1 { format!("Rate {} photos", targets.len()) } else { "Rating".to_owned() };
     ui.menu_button(rate, |ui| {
         for n in (0..=5u8).rev() {

@@ -406,3 +406,32 @@ fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>
     let _ = std::fs::remove_file(&temp);
     Ok((workcopy::to_upload(&prepared?)?, false))
 }
+
+/// Quick rating asked for from a phone: wait up to `wait` for the next request the server holds
+/// (None when there is none). Asking also tells the server this computer can do Quick rating.
+pub fn cull_next(j: &Joined, name: &str, wait: Duration) -> Result<Option<serde_json::Value>, String> {
+    let mut r = agent()
+        .get(format!("{}/v1/cull/next?wait={}", j.server, wait.as_secs()))
+        .header("X-Develop-Key", &j.key)
+        .header("X-Develop-Helper", name)
+        .call()
+        .map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => {
+            let v: serde_json::Value = serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(v.get("job").is_some().then_some(v))
+        }
+        404 => Err("this server can't do Quick rating".into()),
+        code => Err(format!("server said {code}")),
+    }
+}
+
+/// Tell the server how a Quick rating request stands (`done` when finished).
+pub fn cull_report(j: &Joined, job: &str, result: serde_json::Value, done: bool) -> Result<(), String> {
+    let body = serde_json::json!({ "job": job, "result": result, "done": done });
+    let r = agent().post(format!("{}/v1/cull/report", j.server)).header("X-Develop-Key", &j.key).send(body.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => Ok(()),
+        code => Err(format!("server said {code}")),
+    }
+}

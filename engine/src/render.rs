@@ -116,6 +116,11 @@ pub struct Photo<'a> {
     pub photo: crate::meta::PhotoMeta,
     /// What AI noise reduction did, when it was asked for.
     pub denoise_note: Option<String>,
+    /// How bright the recorded picture is, before any edit (see `raw::Levels`).
+    pub levels: raw::Levels,
+    /// Stops the camera recorded below its usual exposure on purpose (see
+    /// `DecodedImage::exposure_compensation`), for judging how much a dark shot needs pushing.
+    pub exposure_compensation: f32,
 }
 
 impl<'a> Photo<'a> {
@@ -123,6 +128,7 @@ impl<'a> Photo<'a> {
     /// the exposure after the edit is applied (for measuring only; the edit is not changed).
     pub fn open(gpu: &Gpu, lens_db: &'a lens::Database, path: &Path, saved: Option<&Saved>, exposure_shift: f32) -> Result<Self, String> {
         let image = raw::load(path, gpu.max_texture(), saved.is_some_and(|s| s.denoise))?;
+        let levels = raw::levels(&image.mips);
         let mut renderer = ImageRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Bgra8Unorm);
         renderer.upload(&gpu.device, &gpu.queue, &image.mips);
         let color = color::CameraColor::new(image.xyz_to_cam, image.as_shot_wb);
@@ -207,6 +213,8 @@ impl<'a> Photo<'a> {
             profile_kelvin,
             photo: image.photo,
             denoise_note: image.denoise_note,
+            levels,
+            exposure_compensation: image.exposure_compensation,
         };
         // A straightened or perspective-corrected photo's crop is fit inside the picture again.
         if !crate::transform::is_identity(&photo.edit.transform) || photo.edit.angle != 0.0 {

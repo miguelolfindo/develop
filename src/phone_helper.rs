@@ -133,6 +133,10 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                     let (joined, controls, status, edits_stop) = (joined.clone(), controls.clone(), status.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("phone edits".into()).spawn(move || fetch_phone_edits(&joined, &controls, &edits_stop, &status));
                 }
+                {
+                    let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
+                    let _ = std::thread::Builder::new().name("quick rating".into()).spawn(move || take_quick_ratings(&joined, &controls, &edits_stop));
+                }
                 let settings = helper::Settings {
                     folders: joined.folders,
                     server: joined.server,
@@ -215,6 +219,43 @@ fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &At
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Take the Quick ratings phones ask for through the server, one at a time, and hand each to
+/// the window (quick::remote_step), which does it with its own photos and settings.
+fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
+    let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
+    while !stopped() {
+        if crate::quick::REMOTE.lock().unwrap().is_some() {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        match helper::cull_next(joined, &computer_name(), Duration::from_secs(25)) {
+            Ok(Some(v)) => {
+                let photos: Vec<PathBuf> = v["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str())
+                    .filter(|rel| !rel.split(['/', '\\']).any(|p| p == ".." || p.contains(':')))
+                    .filter_map(|rel| local_photo(joined, rel))
+                    .filter(|p| p.is_file())
+                    .collect();
+                *crate::quick::REMOTE.lock().unwrap() = Some(crate::quick::Remote::new(joined.clone(), &v, photos));
+                crate::quick::wake();
+            }
+            Ok(None) => {}
+            // An older server: ask again now and then, in case it is updated.
+            Err(_) => {
+                for _ in 0..60 {
+                    if stopped() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
         }
     }
 }

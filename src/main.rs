@@ -32,6 +32,7 @@ mod network;
 mod people;
 mod store;
 mod pictures;
+mod quick;
 mod pipeline {
     pub use crate::paint::ImageCallback;
     pub use develop_engine::pipeline::*;
@@ -158,6 +159,13 @@ fn main() -> eframe::Result<()> {
             Err(e) => e,
         };
         let _ = std::fs::write(&args[3], text);
+        return Ok(());
+    }
+
+    // `app --quick-measure <list> <out>`: Quick rating's measuring, run by the window in its own
+    // process (see quick.rs).
+    if args.len() >= 4 && args[1] == "--quick-measure" {
+        quick::measure_cli(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]));
         return Ok(());
     }
 
@@ -1347,6 +1355,10 @@ struct App {
     share_result: Option<(String, bool)>,
     /// Send to the server: the photos and the batch name being typed.
     send_ask: Option<(Vec<PathBuf>, String)>,
+    /// Quick rating: its window, the ticks chosen, and what the last run added (for Undo).
+    quick: Option<quick::Window>,
+    quick_choices: quick::Choices,
+    quick_undo: Option<(Vec<(PathBuf, Vec<String>, bool)>, std::time::Instant)>,
     /// Connect to a server with a code: address, code, address away from home.
     connect_ask: Option<(String, String, String)>,
     /// Filing for uploads: pattern, and the folder for photos with no date (None: skip them).
@@ -1640,6 +1652,9 @@ impl App {
             unshare_ask: None,
             share_result: None,
             send_ask: None,
+            quick: None,
+            quick_choices: quick::Choices::default(),
+            quick_undo: None,
             connect_ask: None,
             filing_ask: None,
             dates_asked: None,
@@ -2941,6 +2956,17 @@ impl App {
             Action::Send(targets) => {
                 uploads::refresh_rules();
                 self.send_ask = Some((targets, String::new()));
+            }
+            Action::QuickRate(targets) => {
+                if self.quick.is_none() {
+                    self.quick = Some(quick::Window::open(targets, ctx));
+                }
+            }
+            Action::RemoveQuick(targets) => {
+                for target in targets {
+                    self.store.remove_quick_stars(&target);
+                }
+                self.quick_undo = None;
             }
             Action::DeleteVersion(path, n) => {
                 let mut versions = self.store.versions(&path).to_vec();
@@ -6094,6 +6120,61 @@ impl App {
         }
     }
 
+    /// Quick rating's window, and the bar with Undo after stars were added.
+    fn quick_windows(&mut self, ctx: &egui::Context) {
+        quick::remote_step(&mut self.store, ctx);
+        if let Some(window) = &mut self.quick {
+            match window.show(ctx, &mut self.quick_choices, &self.store) {
+                Some(quick::Asked::Close) => self.quick = None,
+                Some(quick::Asked::Add(add)) => {
+                    let run: Vec<(PathBuf, Vec<String>, bool)> = add
+                        .into_iter()
+                        .map(|(photo, checks)| {
+                            let added = self.store.add_quick_star(&photo, &checks);
+                            (photo, checks, added)
+                        })
+                        .collect();
+                    self.quick = None;
+                    self.quick_undo = Some((run, std::time::Instant::now()));
+                }
+                None => {}
+            }
+        }
+        if let Some((run, when)) = &self.quick_undo {
+            const SHOWN: std::time::Duration = std::time::Duration::from_secs(20);
+            if when.elapsed() > SHOWN {
+                self.quick_undo = None;
+                return;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            let stars = run.iter().filter(|r| r.2).count();
+            let text = match stars {
+                1 => "Quick rating added 1 star".to_owned(),
+                n => format!("Quick rating added {n} stars"),
+            };
+            let (mut undo, mut close) = (false, false);
+            egui::Area::new(egui::Id::new("quick-undo")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0)).show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("★").color(theme::TEAL));
+                        ui.label(text);
+                        undo = ui::button(ui, "Undo", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(12.0), None).clicked();
+                        close = ui::button(ui, "×", egui::vec2(22.0, 22.0), ui::Look::ghost(), theme::font(12.0), None).clicked();
+                    });
+                });
+            });
+            if undo {
+                if let Some((run, _)) = self.quick_undo.take() {
+                    for (photo, checks, added) in run {
+                        self.store.undo_quick_star(&photo, &checks, added);
+                    }
+                }
+            } else if close {
+                self.quick_undo = None;
+            }
+        }
+    }
+
     /// The dialogs for uploads: send, connect, and filing.
     fn upload_windows(&mut self, ctx: &egui::Context) {
         if let Some((photos, mut name)) = self.send_ask.clone() {
@@ -8777,7 +8858,7 @@ impl App {
             let targets = self.filmstrip.targets_for(&path);
             let can_paste = self.clipboard.is_some();
             response.context_menu(|ui| {
-                if let Some(action) = filmstrip::edit_menu(ui, &path, &targets, true, can_paste) {
+                if let Some(action) = filmstrip::edit_menu(ui, &path, &targets, true, can_paste, targets.iter().any(|t| self.store.checks(t).stars > 0)) {
                     self.menu_action = Some(action);
                 }
             });
@@ -9438,6 +9519,15 @@ impl App {
                         if let Some(top) = self.explorer.share_request.take() {
                             self.share_ask = Some(top);
                         }
+                        if let Some(dir) = self.explorer.quick_request.take() {
+                            let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && develop_engine::files::is_supported(p)).collect();
+                            photos.sort();
+                            if photos.is_empty() {
+                                self.share_result = Some(("There are no photos in that folder (its subfolders are rated one at a time).".to_owned(), false));
+                            } else if self.quick.is_none() {
+                                self.quick = Some(quick::Window::open(photos, ui.ctx()));
+                            }
+                        }
                         if let Some(dir) = self.explorer.send_request.take() {
                             let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && develop_engine::files::is_supported(p)).collect();
                             photos.sort();
@@ -9605,6 +9695,7 @@ impl App {
         self.move_windows(ctx);
         self.share_windows(ctx);
         self.upload_windows(ctx);
+        self.quick_windows(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
         if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {

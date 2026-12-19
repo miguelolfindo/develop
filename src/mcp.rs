@@ -1260,7 +1260,7 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 /// The graphics connection, made on first use and kept for as long as the server runs. The
 /// graphics card if it can be reached without a window, else the processor. No window is ever
 /// opened.
-fn gpu() -> Result<&'static develop_engine::render::Gpu, String> {
+pub(crate) fn gpu() -> Result<&'static develop_engine::render::Gpu, String> {
     static GPU: std::sync::OnceLock<Result<develop_engine::render::Gpu, String>> = std::sync::OnceLock::new();
     GPU.get_or_init(|| develop_engine::render::Gpu::new(false).or_else(|_| develop_engine::render::Gpu::new(true))).as_ref().map_err(Clone::clone)
 }
@@ -1271,7 +1271,7 @@ fn lens_db() -> &'static develop_engine::lens::Database {
 }
 
 /// Open `photo` with its saved edit, ready to draw.
-fn open_photo(photo: &Path, exposure_shift: f32) -> Result<develop_engine::render::Photo<'static>, String> {
+pub(crate) fn open_photo(photo: &Path, exposure_shift: f32) -> Result<develop_engine::render::Photo<'static>, String> {
     let saved = settings::read_sidecar(photo);
     develop_engine::render::Photo::open(gpu()?, lens_db(), photo, saved.as_ref(), exposure_shift).map_err(|e| format!("Could not open {}: {e}", photo.display()))
 }

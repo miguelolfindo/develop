@@ -1,3 +1,18 @@
+## Next release (not released yet)
+
+### New
+- **Quick rating.** Right-click photos or a folder and choose **Quick rating…**. Tick the checks you
+  want (focus, exposure, best of the burst, nobody cut off) and how strict, and photos that pass all
+  of them get one more star on top of the stars they have. Each check counts once per photo, stars
+  from Quick rating show in teal, and Undo or **Remove Quick rating stars** takes off only those. It
+  works without Develop server.
+- **Quick rating from the phone.** With Develop server, a computer running Develop that has joined
+  the server does a Quick rating the phone asks for.
+
+### Fixed
+- The mouse wheel over a slider scrolls the panel instead of moving the slider.
+- A version edited on the phone replaces its copy on the computer instead of appearing twice.
+
 ## Develop 0.5.5
 
 New colour for raw photos, one-click Auto looks, a whole photo collection shared between computers in

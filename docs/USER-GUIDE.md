@@ -420,6 +420,33 @@ Press **1** to **5** to give the selected photos (or the open photo) that many s
 remove the rating, or use **Rating** in the right-click menu. Ratings are kept in each photo's
 `.dvlp` file.
 
+### Quick rating
+
+Quick rating adds a star to photos that pass checks you choose, on top of the stars they already
+have. Right-click a photo (or several selected photos) and choose **Quick rating…**, or right-click
+a folder under Folders and choose **Quick rating for its photos…**. Tick the checks:
+
+- **Focus**: sharp on the eyes when there is a face, otherwise sharp somewhere in the frame. Bigger
+  pictures and higher ISO are allowed a little more softness.
+- **Exposure**: not too bright or too dark to bring back. Silhouettes against a bright sky pass.
+- **Best of the burst**: of near-identical shots taken within a few seconds, only the sharpest.
+- **Nobody cut off**: no face cut by the edge of the frame.
+- **Eyes open** needs a download that is not part of Develop yet, so it can't be ticked.
+
+Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background (you
+can keep working) and shows how many would get a star before anything changes. Click **Add the
+stars** to add them.
+
+- A photo gets one star when it passes every ticked check, and never more than 5 stars.
+- Each check counts once per photo: running Focus again on the same photos adds nothing. Ticking a
+  new check later can add one more star.
+- Stars from Quick rating show in teal on the cards. Right after adding them, **Undo** takes them
+  back. Later, **Remove Quick rating stars** in the right-click menu takes off only those stars.
+- Changing a photo's rating yourself makes all its stars your own.
+
+With Develop server, the phone can ask for a Quick rating too: a computer running Develop that has
+joined the server does the work and the stars show on the phone.
+
 ### Right-click menu
 
 Right-click a photo in the filmstrip, or the photo in the viewer:
@@ -427,6 +454,7 @@ Right-click a photo in the filmstrip, or the photo in the viewer:
 - **Export…** (or **Export N photos…** when several are selected)
 - **Convert to DNG…** and **Convert to DNG, embedding the original…**
 - **Copy settings** and **Paste settings** (to N photos)
+- **Quick rating…** and, when it added stars, **Remove Quick rating stars**
 - **Rating**
 - **Show in File Explorer** (Windows) or **Show in Finder** (Mac): opens the photo's folder with
   the photo selected. Also in the grid and the People view.
@@ -1002,7 +1030,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Double-click the photo | Fit / 100% (in crop mode: finish) |
 | Middle-button drag | Pan (also in Retouch and with the mask brush) |
 | Double-click a slider's name | Back to its default |
-| Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Rating, Show in File Explorer / Finder |
+| Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Show in File Explorer / Finder |
 | Right-click a folder | Add to / Remove from Library, Move to… |
 | Ctrl-click / Shift-click in the filmstrip, grid or People view | Add to the selection / select a range |
 | Double-click a photo in the grid or People view | Open it |

@@ -36,6 +36,8 @@ pub struct Explorer {
     pub share_request: Option<PathBuf>,
     /// "Send its photos to the server" picked on this folder.
     pub send_request: Option<PathBuf>,
+    /// Quick rating for this folder's photos.
+    pub quick_request: Option<PathBuf>,
     /// A folder the user asked to move (Move to…), taken by the app.
     pub move_request: Option<PathBuf>,
     roots: Vec<PathBuf>,
@@ -173,6 +175,7 @@ impl Explorer {
             library_change: None,
             share_request: None,
             send_request: None,
+            quick_request: None,
             move_request: None,
             roots,
             children: HashMap::new(),
@@ -443,6 +446,10 @@ impl Explorer {
                     }
                     if self.library.iter().any(|l| crate::store::inside(l, f)) && ui.button("Share its library folders…").on_hover_text("Use the same people, names and search on other computers: they add this folder, and every library folder in it comes along").clicked() {
                         self.share_request = Some(f.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("Quick rating for its photos…").on_hover_text("Add a star to this folder's photos (not its subfolders) that pass the checks you tick").clicked() {
+                        self.quick_request = Some(f.clone());
                         ui.close_menu();
                     }
                     if crate::uploads::available() && ui.button("Send its photos to the server…").on_hover_text("Copy this folder's photos (not its subfolders) into the upload folder on Develop server").clicked() {

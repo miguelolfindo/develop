@@ -136,6 +136,48 @@ If you can see images, look at the 100% crop of the sharpest area to confirm.";
     )
 }
 
+/// The sharpest part of the whole picture (edge width in pixels), if anything had detail.
+pub fn sharpest(rgb: &[u16], width: u32, height: u32) -> Option<f32> {
+    measure(rgb, width, height).0["sharpest_edge_px"].as_f64().map(|v| v as f32)
+}
+
+/// The edge width in pixels within one square of the picture (left `x`, top `y`, `side`
+/// across), for judging focus on a chosen spot such as a face's eyes. None when the square
+/// has too little detail to judge.
+pub fn edge_width_in(rgb: &[u16], width: u32, height: u32, x: u32, y: u32, side: u32) -> Option<f32> {
+    let margin = REACH as u32 + 2;
+    let (x0, y0) = (x.saturating_sub(margin), y.saturating_sub(margin));
+    let (x1, y1) = ((x + side + margin).min(width), (y + side + margin).min(height));
+    if x1 <= x0 + 8 || y1 <= y0 + 8 {
+        return None;
+    }
+    let (cw, ch) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut luma = Vec::with_capacity(cw * ch);
+    for row in y0..y1 {
+        let start = ((row * width + x0) * 3) as usize;
+        luma.extend(rgb[start..start + cw * 3].chunks_exact(3).map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 257.0));
+    }
+    let smooth = smooth121(&luma, cw, ch);
+    let (ix, iy) = ((x - x0) as usize, (y - y0) as usize);
+    // Patches of a quarter of the square (as the whole-picture measure uses tiles): the
+    // sharpest patch decides, so the crisp lashes count rather than the smooth skin around.
+    let s = side as usize;
+    let patch = (s / 4).max(48).min(s);
+    let mut best = f32::INFINITY;
+    let mut py = iy;
+    while py + patch <= iy + s {
+        let mut px = ix;
+        while px + patch <= ix + s {
+            let across = edge_widths(&luma, &smooth, cw, ch, px, py, patch, 1).unwrap_or(f32::INFINITY);
+            let down = edge_widths(&luma, &smooth, cw, ch, px, py, patch, cw).unwrap_or(f32::INFINITY);
+            best = best.min(across.min(down));
+            px += patch / 2;
+        }
+        py += patch / 2;
+    }
+    best.is_finite().then_some(best)
+}
+
 /// 1-2-1 smoothing across and then down (edges of the picture copied).
 fn smooth121(src: &[f32], w: usize, h: usize) -> Vec<f32> {
     use rayon::prelude::*;

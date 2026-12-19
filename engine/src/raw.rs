@@ -17,6 +17,36 @@ pub struct MipLevel {
     pub rgba: Vec<u16>,
 }
 
+/// How bright the recorded picture is, read from the sensor data before any edit (for Quick
+/// rating's exposure check): the share of the picture where every colour reached the top of
+/// what the camera records, and the brightness of its brightest parts (the 99th percentile of
+/// the strongest colour, 1.0 = the top).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Levels {
+    pub clipped: f32,
+    pub high: f32,
+}
+
+/// `Levels` from a small level of the picture (a few hundred pixels across is plenty).
+pub fn levels(mips: &[MipLevel]) -> Levels {
+    let Some(level) = mips.iter().rev().find(|m| m.width >= 400).or(mips.first()) else { return Levels::default() };
+    let px = level.rgba.chunks_exact(4);
+    let n = px.len().max(1);
+    let mut strongest: Vec<f32> = Vec::with_capacity(n);
+    let mut clipped = 0usize;
+    for p in px {
+        let [r, g, b] = [p[0], p[1], p[2]].map(|v| half::f16::from_bits(v).to_f32());
+        // A colour at 97% of the top counts as clipped (the top is not always exactly 1.0).
+        if r >= 0.97 && g >= 0.97 && b >= 0.97 {
+            clipped += 1;
+        }
+        strongest.push(r.max(g).max(b));
+    }
+    strongest.sort_by(f32::total_cmp);
+    let high = strongest.get(strongest.len() * 99 / 100).copied().unwrap_or(0.0);
+    Levels { clipped: clipped as f32 / n as f32, high }
+}
+
 pub struct DecodedImage {
     /// Level 0 first. If the sensor image is larger than the GPU's texture limit the chain
     /// simply starts at the first level that fits.
