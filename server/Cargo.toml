@@ -1,6 +1,6 @@
 [package]
 name = "develop-server"
-version = "0.5.5"
+version = "0.6.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Develop's file-server side: makes working copies of raws for the phone, with desktop helpers"

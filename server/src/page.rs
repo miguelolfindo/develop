@@ -24,7 +24,9 @@ a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;just
 <div class="row"><span>State</span><span id="state">…</span></div>
 <div class="row"><span>Made</span><span id="made">…</span></div>
 <div class="row"><span>Waiting</span><span id="waiting">…</span></div>
-<div class="row"><span>Copies kept</span><span><span id="cache">…</span> <button class="quiet small" onclick="setSpace()">Change</button></span></div>
+<div class="row"><span>Keep copies</span><span><select id="keep" onchange="post('/admin/keep',this.value)"><option value="recent">Recently used, up to a limit</option><option value="all">All of them</option><option value="none">Only while in use</option></select></span></div>
+<div class="row"><span>Copies kept</span><span><span id="cache">…</span> <button class="quiet small" id="space" onclick="setSpace()">Change</button></span></div>
+<p class="dim" id="keepnote"></p>
 <div id="helpers" class="dim"></div>
 <button id="pause" onclick="post(paused?'/admin/resume':'/admin/pause')">Pause</button>
 </section>
@@ -66,7 +68,10 @@ async function refresh(){
  document.getElementById('made').textContent=s.made+' since the server started';
  document.getElementById('waiting').textContent=s.waiting+(s.waiting_for_phone?' ('+s.waiting_for_phone+' for the phone now)':'');
  limitGb=s.cache_limit/1e9;
- document.getElementById('cache').textContent=(s.cache_bytes<1e9?Math.round(s.cache_bytes/1e6)+' MB':(s.cache_bytes/1e9).toFixed(1)+' GB')+' of '+(s.cache_limit/1e9).toFixed(0)+' GB';
+ const k=document.getElementById('keep');if(document.activeElement!==k)k.value=s.keep||'recent';
+ document.getElementById('space').style.display=(s.keep||'recent')==='recent'?'':'none';
+ document.getElementById('keepnote').textContent={recent:'The least recently used copies are removed when the space fills, and made again when a phone asks.',all:'Nothing is removed. A copy takes under 1 MB whatever the camera (they are 2048 pixels long), so 10,000 raws need about 7 GB.',none:'Copies are removed an hour after they were last used. Phones wait a few seconds for a new copy each time a raw is opened again.'}[s.keep||'recent'];
+ document.getElementById('cache').textContent=(s.cache_bytes<1e9?Math.round(s.cache_bytes/1e6)+' MB':(s.cache_bytes/1e9).toFixed(1)+' GB')+((s.keep||'recent')==='recent'?' of '+(s.cache_limit/1e9).toFixed(0)+' GB':'');
  document.getElementById('pause').textContent=s.paused?'Resume':'Pause';
  document.getElementById('helpers').innerHTML=s.helpers.length?'Helping: '+s.helpers.map(h=>esc(h.name==='server'?'this server':h.name)+' ('+h.made+', '+ago(h.last_seen_seconds_ago)+')').join(', '):'';
  const cb=document.getElementById('codebox');

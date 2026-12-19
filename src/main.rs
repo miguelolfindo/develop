@@ -1378,6 +1378,8 @@ struct App {
     delete_ask: Option<Vec<PathBuf>>,
     /// What went wrong deleting, to show.
     delete_note: Option<String>,
+    /// Tests only (DEVELOP_SHOW=deleteyes): answer the Delete question with yes.
+    delete_test_yes: bool,
     /// Quick rating: its window, the ticks chosen, and what the last run added (for Undo).
     quick: Option<quick::Window>,
     quick_choices: quick::Choices,
@@ -1679,6 +1681,7 @@ impl App {
             send_ask: None,
             delete_ask: None,
             delete_note: None,
+            delete_test_yes: false,
             quick: None,
             quick_choices: quick::Choices::default(),
             quick_undo: None,
@@ -9388,7 +9391,8 @@ impl App {
         egui::Window::new("Delete").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(format!("Move {what} to the {}?", trash::BIN));
-            ui.label(ui::dim(&format!("Their edits go with them. You can put them back from the {}.", trash::BIN), 11.5));
+            let note = if photos.len() == 1 { "Its edits go with it. You can put it back from the" } else { "Their edits go with them. You can put them back from the" };
+            ui.label(ui::dim(&format!("{note} {}.", trash::BIN), 11.5));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 yes = ui::button(ui, &format!("Move to {}", trash::BIN), egui::vec2(0.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
@@ -9398,6 +9402,9 @@ impl App {
                 no = true;
             }
         });
+        if std::mem::take(&mut self.delete_test_yes) {
+            yes = true;
+        }
         if no {
             self.delete_ask = None;
             return;
@@ -10036,6 +10043,11 @@ impl App {
             if show.contains("mask") {
                 self.new_mask();
                 self.set_mask_tool(true);
+            }
+            // "delete": the Delete question for the open photo; "deleteyes" answers it, for tests.
+            if show.contains("delete") {
+                self.delete_ask = Some(vec![path.clone()]);
+                self.delete_test_yes = show.contains("deleteyes");
             }
         }
         self.quick_windows(ctx);

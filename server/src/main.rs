@@ -22,7 +22,7 @@ mod uploads;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,8 @@ struct Server {
     paused: AtomicBool,
     cache_limit: AtomicU64,
     cache_bytes: AtomicU64,
+    /// Which copies are kept (chosen on the setup page): `KEEP_RECENT`, `KEEP_ALL` or `KEEP_NONE`.
+    keep: AtomicU8,
     /// Where the phone's edits are kept (in the data folder).
     edits: PathBuf,
     phones: phones::Phones,
@@ -138,6 +140,7 @@ fn main() {
     // Space for copies: chosen on the setup page, else as asked, else from the free space.
     let chosen = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["cache_limit_gb"].as_f64());
     let cache_limit = (chosen.or_else(|| value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok())).unwrap_or_else(|| auto_cache_gb(&data)) * 1e9) as u64;
+    let keep = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["keep"].as_str().map(keep_from)).unwrap_or(KEEP_RECENT);
     lock_down();
     let roots = library_roots(&library, has("--find-mounts").then_some(data.as_path()));
     let same_as = same_folders(&roots);
@@ -169,6 +172,7 @@ fn main() {
         discoverable: AtomicBool::new(true),
         paused: AtomicBool::new(paused),
         cache_limit: AtomicU64::new(cache_limit),
+        keep: AtomicU8::new(keep),
         phones: phones::Phones::load(&data),
         tailscale: tailscale::Tailscale::start(&data),
         data,
@@ -184,6 +188,16 @@ fn main() {
     if !has("--no-self") {
         let server = server.clone();
         std::thread::spawn(move || self_worker(&server, idle_below));
+    }
+    {
+        // "Don't keep copies": every few minutes, those not used for a while go.
+        let server = server.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(300));
+            if server.keep.load(Ordering::Relaxed) == KEEP_NONE {
+                trim_cache(&server);
+            }
+        });
     }
     // Enough for phones waiting to hear about new copies, beside everything else.
     let threads: Vec<_> = (0..16)
@@ -274,6 +288,45 @@ fn memory_bytes() -> Option<u64> {
 
 /// Space for copies when none was chosen: a tenth of the free space where they are kept, between
 /// 2 and 20 GB.
+/// Keep the most recently used copies, up to the space limit (the default).
+const KEEP_RECENT: u8 = 0;
+/// Keep every copy: no limit. A copy is about 0.7 MB whatever the camera (2048 pixels long).
+const KEEP_ALL: u8 = 1;
+/// Keep copies only while they are in use: removed once unused for `UNUSED_FOR`.
+const KEEP_NONE: u8 = 2;
+/// How long a copy is kept after it was last used, when copies aren't kept.
+const UNUSED_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+fn keep_from(name: &str) -> u8 {
+    match name {
+        "all" => KEEP_ALL,
+        "none" => KEEP_NONE,
+        _ => KEEP_RECENT,
+    }
+}
+
+fn keep_name(keep: u8) -> &'static str {
+    match keep {
+        KEEP_ALL => "all",
+        KEEP_NONE => "none",
+        _ => "recent",
+    }
+}
+
+/// Whether the copies, at `total` bytes, should be trimmed now.
+fn over_limit(s: &Server, total: u64) -> bool {
+    s.keep.load(Ordering::Relaxed) == KEEP_RECENT && total > s.cache_limit.load(Ordering::Relaxed)
+}
+
+/// Save one of the setup page's copy settings, keeping the others as they were (a limit not
+/// chosen stays worked out from the free space).
+fn save_setting(s: &Server, key: &str, value: serde_json::Value) {
+    let file = s.data.join("settings.json");
+    let mut v = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    v[key] = value;
+    let _ = std::fs::write(&file, serde_json::to_vec_pretty(&v).unwrap_or_default());
+}
+
 fn auto_cache_gb(data: &Path) -> f64 {
     let free_kb = std::process::Command::new("df").args(["-Pk"]).arg(data).output().ok().and_then(|o| {
         String::from_utf8_lossy(&o.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<f64>().ok()
@@ -864,6 +917,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             v["paused"] = serde_json::json!(s.paused.load(Ordering::Relaxed));
             v["cache_bytes"] = serde_json::json!(s.cache_bytes.load(Ordering::Relaxed));
             v["cache_limit"] = serde_json::json!(s.cache_limit.load(Ordering::Relaxed));
+            v["keep"] = serde_json::json!(keep_name(s.keep.load(Ordering::Relaxed)));
             v["discoverable"] = serde_json::json!(s.discoverable.load(Ordering::Relaxed));
             v["code"] = serde_json::json!(code.as_ref().map(|c| c.0.clone()));
             v["code_seconds"] = serde_json::json!(code.map(|c| c.1));
@@ -934,9 +988,21 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             let Some(gb) = String::from_utf8_lossy(body).trim().parse::<f64>().ok().filter(|g| (1.0..=10000.0).contains(g)) else {
                 return json(400, serde_json::json!({ "error": "give the space in GB, 1 or more" }));
             };
-            let _ = std::fs::write(s.data.join("settings.json"), serde_json::to_vec_pretty(&serde_json::json!({ "cache_limit_gb": gb })).unwrap_or_default());
             s.cache_limit.store((gb * 1e9) as u64, Ordering::Relaxed);
-            if s.cache_bytes.load(Ordering::Relaxed) > s.cache_limit.load(Ordering::Relaxed) {
+            save_setting(s, "cache_limit_gb", serde_json::json!(gb));
+            if over_limit(s, s.cache_bytes.load(Ordering::Relaxed)) {
+                trim_cache(s);
+            }
+            ok()
+        }
+        (Method::Post, ["admin", "keep"]) => {
+            let name = String::from_utf8_lossy(body).trim().to_owned();
+            if !matches!(name.as_str(), "recent" | "all" | "none") {
+                return json(400, serde_json::json!({ "error": "keep is \"recent\", \"all\" or \"none\"" }));
+            }
+            s.keep.store(keep_from(&name), Ordering::Relaxed);
+            save_setting(s, "keep", serde_json::json!(name));
+            if over_limit(s, s.cache_bytes.load(Ordering::Relaxed)) || name == "none" {
                 trim_cache(s);
             }
             ok()
@@ -1004,7 +1070,7 @@ fn picture_copy(s: &Server, rel: &str, path: &Path, meta: &std::fs::Metadata) ->
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| (500, e.to_string()))?;
     let temp = file.with_extension("part");
     std::fs::write(&temp, &bytes).and_then(|_| std::fs::rename(&temp, &file)).map_err(|e| (500, e.to_string()))?;
-    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit.load(Ordering::Relaxed) {
+    if over_limit(s, s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64) {
         trim_cache(s);
     }
     Ok((file, "image/jpeg"))
@@ -1073,8 +1139,9 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
             }
         }
     }
-    dirs.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-    raws.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    // As people read them: case ignored, numbers by value ("Trip 9" before "Trip 10").
+    dirs.sort_by(|a, b| files::natural_cmp(a.as_str().unwrap_or(""), b.as_str().unwrap_or("")));
+    raws.sort_by(|a, b| files::natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
     photos.sort_by(|a, b| files::natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
     // "raws" stays for phone builds from before pictures were listed.
     json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "photos": photos, "raws": raws }))
@@ -1373,14 +1440,15 @@ fn store(s: &Server, key: &str, prepared: &workcopy::Prepared) -> Result<u64, St
     let temp = path.with_extension("part");
     std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
-    if s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > s.cache_limit.load(Ordering::Relaxed) {
+    if over_limit(s, s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64) {
         trim_cache(s);
     }
     Ok(bytes.len() as u64)
 }
 
 /// Keep the working copies under the size limit: the least recently used go first, down to
-/// 90% of the limit. They are made again if a phone asks for them.
+/// 90% of the limit. When copies aren't kept, those unused for `UNUSED_FOR` go instead. They
+/// are made again if a phone asks for them.
 fn trim_cache(s: &Server) {
     static TRIMMING: AtomicBool = AtomicBool::new(false);
     if TRIMMING.swap(true, Ordering::Relaxed) {
@@ -1400,10 +1468,17 @@ fn trim_cache(s: &Server) {
     }
     files.sort();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
+    let keep = s.keep.load(Ordering::Relaxed);
     let target = s.cache_limit.load(Ordering::Relaxed) / 10 * 9;
+    let unused_since = std::time::SystemTime::now() - UNUSED_FOR;
     let mut removed = 0;
-    for (_, len, path) in files {
-        if total <= target {
+    for (used, len, path) in files {
+        let stop = match keep {
+            KEEP_ALL => true,
+            KEEP_NONE => used > unused_since,
+            _ => total <= target,
+        };
+        if stop {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -1413,7 +1488,10 @@ fn trim_cache(s: &Server) {
     }
     s.cache_bytes.store(total, Ordering::Relaxed);
     if removed > 0 {
-        println!("kept copies under {:.1} GB: removed {removed} least recently used", s.cache_limit.load(Ordering::Relaxed) as f64 / 1e9);
+        match keep {
+            KEEP_NONE => println!("removed {removed} copies unused for an hour"),
+            _ => println!("kept copies under {:.1} GB: removed {removed} least recently used", s.cache_limit.load(Ordering::Relaxed) as f64 / 1e9),
+        }
     }
     TRIMMING.store(false, Ordering::Relaxed);
 }

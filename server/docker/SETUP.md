@@ -117,9 +117,15 @@ Develop on your phone then reaches your server from anywhere.
   memory is short (about half a GB per core), always at low priority, and it makes copies
   itself only while the file server isn't busy with anything else. To limit it further, set
   CPU and memory limits in Container Manager's **Resource limitation**; the server follows them.
-- **Space for copies:** a tenth of the free space, between 2 and 20 GB. Change it on the
-  server's page with **Change** next to "Copies kept". The oldest copies are removed when it
-  fills.
+- **Which copies are kept:** on the server's page, **Keep copies** chooses:
+  - **Recently used, up to a limit** (the default). The limit is a tenth of the free space,
+    between 2 and 20 GB; change it with **Change** next to "Copies kept". The least recently used
+    copies are removed when it fills, and made again when a phone asks.
+  - **All of them**: nothing is removed. A copy takes under 1 MB whatever the camera (it is 2048
+    pixels long), so 10,000 raws need about 7 GB.
+  - **Only while in use**: copies are removed an hour after they were last used. This saves the
+    most space, but phones wait for a new copy each time a raw is opened again: a few seconds on
+    a fast processor, longer on a slow one.
 - **Port:** the page is on port 8740. If something else on your file server uses it, set the
   container's **Command** to `--port 8750` (computers still find the server by themselves; open
   the page on the new port).

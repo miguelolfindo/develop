@@ -1,6 +1,17 @@
 ## Develop 0.6.1
 
-Sharing a library no longer stops you working, and phones can follow Quick rating as it goes.
+Delete photos from Develop, a filmstrip that keeps up with the folder, sharing a library without
+stopping work, and phones that can follow Quick rating as it goes.
+
+
+### New
+- **Delete.** Right-click photos and choose **Delete…**, or press the **Delete** key. After asking,
+  Develop moves them to the Recycle Bin (Windows) or the Trash (Mac), never away for good, with their
+  edits and their own .xmp files, so you can put them back from there. If the open photo goes, the
+  next one opens.
+- **Develop server: choose which phone copies are kept.** The server's page has **Keep copies**:
+  recently used up to a space limit (as before, the default), all of them (under 1 MB each), or only
+  while in use (an hour after last use).
 
 
 ### Fixed
@@ -9,6 +20,10 @@ Sharing a library no longer stops you working, and phones can follow Quick ratin
   can keep editing; the top bar shows **Sharing library** with how many files are done (click
   **Details**), Faces & Metadata waits until it's finished, and sharing slows down while you drag a
   slider, load or export. If you close Develop, sharing carries on next time from where it got to.
+- **The filmstrip keeps up with the folder.** Photos added, removed or renamed outside Develop now show
+  up or go away by themselves; you no longer need to press Refresh.
+- **Develop server lists folders in a natural order.** Folder names are sorted ignoring capitals and
+  with numbers by value ("Trip 9" before "Trip 10"), the way photos already were.
 - **Quick rating from the phone shows its progress.** The Develop server now tells phones how far a
   Quick rating has got and when it's finished, and the same for Undo, so the phone can show a progress
   bar and the new stars without waiting or guessing. (The phone apps need an update to show it.)

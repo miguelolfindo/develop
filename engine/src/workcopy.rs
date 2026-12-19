@@ -293,3 +293,27 @@ mod wb_table_tests {
         assert!(gains[2][2] > gains[32 * 5 + 2][2], "a warmer setting adds blue");
     }
 }
+
+#[cfg(all(test, feature = "encode"))]
+mod bench {
+    /// Measures working copies made on the processor: `DEVELOP_WC_BENCH=<folder of raws>`,
+    /// `DEVELOP_WC_N` photos (default 10). Prints the time and size of each copy.
+    #[test]
+    #[ignore]
+    fn working_copy_cost() {
+        let Ok(dir) = std::env::var("DEVELOP_WC_BENCH") else { return };
+        let n: usize = std::env::var("DEVELOP_WC_N").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let mut raws: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::files::is_raw(p)).collect();
+        raws.sort();
+        let (mut ms, mut bytes, mut raw_bytes) = (0.0, 0u64, 0u64);
+        for p in raws.iter().take(n) {
+            let t = std::time::Instant::now();
+            let copy = super::encode(&super::prepare(p, None).unwrap()).unwrap();
+            ms += t.elapsed().as_secs_f64() * 1000.0;
+            bytes += copy.len() as u64;
+            raw_bytes += std::fs::metadata(p).unwrap().len();
+        }
+        let k = raws.len().min(n) as f64;
+        println!("WCBENCH {k} copies: {:.0} ms each, {:.2} MB each, raw {:.1} MB each", ms / k, bytes as f64 / k / 1e6, raw_bytes as f64 / k / 1e6);
+    }
+}

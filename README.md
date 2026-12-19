@@ -164,7 +164,10 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   over a cable: over Wi-Fi it works, but reading it and finding faces are much slower.
 - **Non-destructive:** edits are saved in a small `.dvlp` sidecar file next to each photo;
   the original is never changed. Changes made by another program (an AI assistant, or a
-  second copy of Develop) show at once in the open folder, and Undo goes back.
+  second copy of Develop) show at once in the open folder, and Undo goes back. Photos added or
+  removed outside Develop show up or go away in the filmstrip by themselves.
+- **Delete** (right-click, or the Delete key) moves photos to the Recycle Bin or Trash after
+  asking, with their edits, so they can always be put back.
 - **Export** to JPEG, PNG or TIFF, with resizing and metadata options, one photo or a
   batch (right-click a photo, or select several, also on a person's page), with a progress bar and **Show in folder**
   when it is done.

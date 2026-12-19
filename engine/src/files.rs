@@ -601,3 +601,21 @@ pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
         .flatten()
         .or_else(|| decoder.thumbnail_image(&source, &params).ok().flatten())
 }
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn natural_order_ignores_case_and_reads_numbers() {
+        let mut v = vec!["trip 10", "Trip 9", "beach", "Zoo", "2024", "2023"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["2023", "2024", "beach", "Trip 9", "trip 10", "Zoo"]);
+    }
+
+    #[test]
+    fn file_types_ignore_case() {
+        assert!(is_supported(Path::new("IMG_1.heic")) && is_supported(Path::new("IMG_1.HEIC")));
+        assert!(is_raw(Path::new("a.arw")) && is_raw(Path::new("a.ARW")));
+    }
+}

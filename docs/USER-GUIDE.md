@@ -186,7 +186,9 @@ when it has saved versions.
 - **Left and right arrow keys** move to the previous or next photo.
 - **Sort** by Capture Date, File Name or File Type, ascending or descending (the arrow button).
 - **Filter** to show only rated photos, a minimum number of stars, or five stars only.
-- **Refresh** (the circular arrow) reads the folder again for new or deleted files.
+- Photos added to the folder, removed or renamed outside Develop (in File Explorer or Finder, or by
+  another program) show up or go away in the filmstrip by themselves, a moment after the files stop
+  changing. **Refresh** (the circular arrow) reads the folder again by hand.
 - **Search** the folder or the whole library (see [Search](#search)).
 - **Grid** shows the thumbnails across the whole window (see [Grid view](#grid-view)).
 - The header shows the folder, which photo of how many is open, and how many are selected.
@@ -499,6 +501,12 @@ Right-click a photo in the filmstrip, or the photo in the viewer:
 - **Rating**
 - **Show in File Explorer** (Windows) or **Show in Finder** (Mac): opens the photo's folder with
   the photo selected. Also in the grid and the People view.
+- **Delete…** (or **Delete N photos…**, or the **Delete** key): after asking, moves the photos to
+  the Recycle Bin (Windows) or the Trash (Mac), never away for good. Each photo's edits go with it,
+  and so does an .xmp file beside it that belongs to it alone (one shared with a JPEG of the same
+  name stays). Put them back from the Recycle Bin or Trash to undo. If the open photo is deleted,
+  the next one opens. On a folder of another computer that has no Recycle Bin, Windows asks first,
+  since there the files would be gone for good.
 
 When several photos are selected and you right-click one of them, the menu applies to all of them.
 
@@ -1069,7 +1077,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | H | In Retouch: hide / show the outlines |
 | Space+drag | In Retouch or with the mask brush: pan |
 | Esc | In Retouch: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |
-| Delete | In the People view: take the picked photos out of the set |
+| Delete | Move the selected photos (or the open one) to the Recycle Bin / Trash, after asking; in the People view: take the picked photos out of the set |
 
 | Mouse | Action |
 |---|---|
@@ -1078,7 +1086,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Double-click the photo | Fit / 100% (in crop mode: finish) |
 | Middle-button drag | Pan (also in Retouch and with the mask brush) |
 | Double-click a slider's name | Back to its default |
-| Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Show in File Explorer / Finder |
+| Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Delete, Show in File Explorer / Finder |
 | Right-click a folder | Add to / Remove from Library, Move to… |
 | Ctrl-click / Shift-click in the filmstrip, grid or People view | Add to the selection / select a range |
 | Double-click a photo in the grid or People view | Open it |
