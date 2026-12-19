@@ -306,6 +306,9 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
         return None;
     }
     let theirs = parse_sidecar(phone_text);
+    if theirs.saved.is_some() && theirs.saved == mine.saved {
+        return Some(versions_only(&mine, &theirs, saved_at));
+    }
     let mut lines = vec![SIDECAR_HEADER.to_owned()];
     let settings = theirs.saved.clone().or_else(|| mine.saved.clone());
     if let Some(s) = &settings {
@@ -350,9 +353,66 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     Some(lines.join("\n") + "\n")
 }
 
+/// A phone edit that leaves the main edit as it is: a version edited, added or deleted on the
+/// phone. The phone's list of versions is taken as it is (it started from this file), except
+/// versions here that it doesn't have and that were saved here after the phone saved (made or
+/// edited meanwhile), which stay. No version for the phone, and the photo is not marked as
+/// edited on it; rating and keywords as for any phone edit.
+fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
+    let mut lines = vec![SIDECAR_HEADER.to_owned()];
+    if let Some(s) = &mine.saved {
+        lines.push(format!("settings\t{}", saved_fields(s)));
+    }
+    let rating = if theirs.rating > 0 { theirs.rating } else { mine.rating };
+    if rating > 0 {
+        lines.push(format!("rating\t{rating}"));
+    }
+    let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
+    if !keywords.is_empty() {
+        lines.push(format!("keywords\t{}", keywords.join("\t")));
+    }
+    if !mine.people.is_empty() {
+        lines.push(format!("people\t{}", mine.people.join("\t")));
+    }
+    let mut versions = theirs.versions.clone();
+    for v in &mine.versions {
+        if v.time > saved_at && !versions.iter().any(|t| t.name == v.name) {
+            versions.push(v.clone());
+        }
+    }
+    for v in &versions {
+        lines.push(format!("version\t{}\t{}\t{}", clean_name(&v.name), v.time, saved_fields(&v.saved)));
+    }
+    if let Some(star) = theirs.star.as_ref().or(mine.star.as_ref()) {
+        lines.push(format!("star\t{}", clean_name(star)));
+    }
+    if let Some((name, time)) = &mine.phone {
+        lines.push(format!("phone\t{}\t{time}", clean_name(name)));
+    }
+    lines.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn version_changes_alone_make_no_phone_version() {
+        let main = parse_line("p\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tDefault").unwrap().1;
+        let mut other = main.clone();
+        other.values[1] = 0.5;
+        let (m, o) = (saved_fields(&main), saved_fields(&other));
+        let ours = format!("{SIDECAR_HEADER}\nsettings\t{m}\nrating\t3\nversion\tV a\t5\t{m}\nversion\tV b\t6\t{m}\nversion\tMade here later\t50\t{m}\n");
+        // The phone edited V a, deleted V b, added Version 1; the main edit is as it was.
+        let theirs = format!("{SIDECAR_HEADER}\nsettings\t{m}\nrating\t3\nversion\tV a\t20\t{o}\nversion\tVersion 1\t21\t{o}\n");
+        let merged = parse_sidecar(&with_phone_edit(&ours, &theirs, "Pixel", 30, "Desk").unwrap());
+        let names: Vec<&str> = merged.versions.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["V a", "Version 1", "Made here later"]);
+        assert_eq!(merged.versions[0].saved, other);
+        assert_eq!(merged.saved, Some(main));
+        assert_eq!(merged.rating, 3);
+        assert!(merged.phone.is_none());
+    }
 
     #[test]
     fn star_is_kept_through_a_phone_edit() {
