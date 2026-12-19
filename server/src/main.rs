@@ -16,6 +16,7 @@
 mod page;
 mod phones;
 mod tailscale;
+mod uploads;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -101,6 +102,10 @@ struct Server {
     edits: PathBuf,
     phones: phones::Phones,
     tailscale: tailscale::Tailscale,
+    /// The upload folder and filing rules (see uploads.rs), kept in the data folder.
+    uploads: Mutex<uploads::Settings>,
+    /// Photos saved by uploads, with the change number they were saved at (for /v1/changes).
+    uploaded: Mutex<Vec<(u64, String)>>,
 }
 
 fn main() {
@@ -133,6 +138,8 @@ fn main() {
     let helper_keys = std::fs::read(data.join("helpers.json")).ok().and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok()).unwrap_or_default();
     let server = Arc::new(Server {
         edits: data.join("phone-edits"),
+        uploads: Mutex::new(uploads::load(&data)),
+        uploaded: Mutex::new(Vec::new()),
         roots,
         cache_bytes: AtomicU64::new(folder_size(&cache)),
         cache,
@@ -732,6 +739,10 @@ fn handle(s: &Server, mut r: Request) {
             let since = query(&url, "since").and_then(|v| v.parse().ok()).unwrap_or(0);
             json(200, serde_json::json!({ "now": phones::now(), "edits": phones::changed_since(&s.edits, since) }))
         }
+        (_, ["v1", "uploads", rest @ ..]) => {
+            let size = header(&r, "X-Develop-Size").and_then(|v| v.trim().parse().ok());
+            uploads_request(s, &method, rest, &url, &body, size)
+        }
         (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
         (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {
             Ok(file) => {
@@ -768,6 +779,22 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
             v["phones"] = serde_json::json!(s.phones.list().iter().map(|p| serde_json::json!({ "name": p.name, "seen_seconds_ago": phones::now().saturating_sub(p.last_seen) })).collect::<Vec<_>>());
             v["remote"] = serde_json::json!({ "available": t.available, "running": t.running, "login_url": t.login_url, "name": t.name, "address": t.address, "problem": t.problem });
             json(200, v)
+        }
+        (Method::Post, ["admin", "uploads", "folder"]) => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let folder = v["folder"].as_str().map(|f| f.trim_matches(['/', '\\']).to_owned()).filter(|f| !f.is_empty());
+            if let Some(f) = &folder {
+                match resolve(s, f) {
+                    Ok(p) if p.is_dir() => uploads::tidy(&p),
+                    _ => return json(400, serde_json::json!({ "error": "no such folder in the library" })),
+                }
+            }
+            let mut u = s.uploads.lock().unwrap();
+            u.folder = folder;
+            match uploads::save(&s.data, &u) {
+                Ok(()) => ok(),
+                Err(e) => json(500, serde_json::json!({ "error": e })),
+            }
         }
         (Method::Post, ["admin", "pause"]) => {
             s.paused.store(true, Ordering::Relaxed);
@@ -1048,9 +1075,11 @@ fn changes(s: &Server, since: u64, wait: u64) -> Response<std::io::Cursor<Vec<u8
         q = s.made_signal.wait_timeout_while(q, Duration::from_secs(wait.min(10)), |q| q.ready_seq <= since).unwrap().0;
     }
     let ready: Vec<&String> = q.ready.iter().filter(|(n, _)| *n > since).map(|(_, r)| r).collect();
+    let uploaded: Vec<String> = s.uploaded.lock().unwrap().iter().filter(|(n, _)| *n > since).map(|(_, r)| r.clone()).collect();
     json(200, serde_json::json!({
         "seq": q.ready_seq,
         "ready": ready,
+        "uploaded": uploaded,
         "queue": queue_state(&q),
         "seconds_per_copy": q.per_copy,
         "paused": s.paused.load(Ordering::Relaxed),
@@ -1284,7 +1313,116 @@ fn status_value(s: &Server) -> serde_json::Value {
         "made": q.made,
         "failed": q.failed.len(),
         "helpers": helpers,
+        "uploads": uploads_value(s),
     })
+}
+
+/// The upload settings as the apps and the setup page see them.
+fn uploads_value(s: &Server) -> serde_json::Value {
+    let u = s.uploads.lock().unwrap().clone();
+    let writable = u.folder.as_deref().and_then(|f| resolve(s, f).ok()).is_some_and(|p| uploads::writable(&p));
+    serde_json::json!({ "folder": u.folder, "writable": writable, "pattern": u.pattern, "no_date": u.no_date, "tokens": uploads::TOKENS })
+}
+
+/// Handle /v1/uploads/...: settings, filing rules, preview, check and the upload itself.
+fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: &[u8], size: Option<u64>) -> Response<std::io::Cursor<Vec<u8>>> {
+    let err = |code: u16, e: &str| json(code, serde_json::json!({ "error": e }));
+    match (method, rest) {
+        (Method::Get, []) => json(200, uploads_value(s)),
+        (Method::Put, ["rules"]) => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let pattern = v["pattern"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+            if let Some(p) = &pattern {
+                if let Err(e) = uploads::check_pattern(p) {
+                    return err(400, &e);
+                }
+            }
+            let no_date: uploads::NoDate = serde_json::from_value(v["no_date"].clone()).unwrap_or_default();
+            if !matches!(no_date.action.as_str(), "skip" | "folder") || no_date.folder.as_deref().is_some_and(|f| uploads::check_pattern(f).is_err() || f.contains('{')) {
+                return err(400, "no_date: action is \"skip\" or \"folder\", with a folder inside the upload folder");
+            }
+            let mut u = s.uploads.lock().unwrap();
+            u.pattern = pattern;
+            u.no_date = no_date;
+            match uploads::save(&s.data, &u) {
+                Ok(()) => json(200, serde_json::json!({ "ok": true })),
+                Err(e) => err(500, &e),
+            }
+        }
+        (Method::Post, ["preview"]) => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let mut u = s.uploads.lock().unwrap().clone();
+            // A pattern sent with the preview is tried without being saved.
+            if let Some(p) = v["pattern"].as_str() {
+                if let Err(e) = uploads::check_pattern(p) {
+                    return err(400, &e);
+                }
+                u.pattern = Some(p.to_owned()).filter(|p| !p.trim().is_empty());
+            }
+            let Some(folder) = u.folder.clone() else { return err(409, "no upload folder chosen") };
+            let Some(file) = uploads::file_name(v["file"].as_str().unwrap_or("photo.jpg")) else { return err(400, "bad file name") };
+            match uploads::target(&u, v["taken"].as_str().and_then(uploads::ymd), v["name"].as_str().unwrap_or(""), &file) {
+                Ok(rel) => json(200, serde_json::json!({ "path": format!("{folder}/{rel}") })),
+                Err(()) => json(200, serde_json::json!({ "skipped": "no capture date" })),
+            }
+        }
+        (Method::Post, ["check"]) => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let list = v["files"].as_array().cloned().unwrap_or_default();
+            if list.len() > 500 {
+                return err(400, "at most 500 files per check");
+            }
+            let u = s.uploads.lock().unwrap().clone();
+            let Some(root) = u.folder.as_deref().and_then(|f| resolve(s, f).ok()) else { return err(409, "no upload folder chosen") };
+            let files: Vec<(String, u64, Option<String>, String)> = list
+                .iter()
+                .map(|f| (f["file"].as_str().unwrap_or("").to_owned(), f["bytes"].as_u64().unwrap_or(0), f["taken"].as_str().map(str::to_owned), f["name"].as_str().unwrap_or("").to_owned()))
+                .collect();
+            json(200, serde_json::json!({ "sent": uploads::already_sent(&u, &root, &files) }))
+        }
+        (Method::Put, ["file"]) => {
+            let u = s.uploads.lock().unwrap().clone();
+            let Some(folder) = u.folder.clone() else { return err(409, "no upload folder chosen") };
+            let Ok(root) = resolve(s, &folder) else { return err(409, "no upload folder chosen") };
+            let Some(file) = query(url, "file").as_deref().and_then(uploads::file_name) else { return err(400, "bad file name") };
+            if !uploads::is_photo(&file) {
+                return err(415, "not a photo");
+            }
+            if size.is_some_and(|n| n != body.len() as u64) {
+                return err(400, "the upload was cut off; send it again");
+            }
+            if body.is_empty() {
+                return err(400, "empty file");
+            }
+            if !uploads::writable(&root) {
+                return err(507, "upload folder is not writable");
+            }
+            let name = query(url, "name").unwrap_or_default();
+            let taken = query(url, "taken");
+            match uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body) {
+                Ok(uploads::Saved::New(path)) => {
+                    // Phones waiting on /v1/changes hear about it at once.
+                    let mut q = s.queue.lock().unwrap();
+                    q.ready_seq += 1;
+                    let seq = q.ready_seq;
+                    drop(q);
+                    let mut list = s.uploaded.lock().unwrap();
+                    list.push((seq, path.clone()));
+                    let n = list.len();
+                    if n > 1000 {
+                        list.drain(..n - 1000);
+                    }
+                    drop(list);
+                    s.made_signal.notify_all();
+                    json(200, serde_json::json!({ "saved": path }))
+                }
+                Ok(uploads::Saved::Already(path)) => json(200, serde_json::json!({ "already": path })),
+                Ok(uploads::Saved::Skipped) => json(422, serde_json::json!({ "skipped": "no capture date" })),
+                Err(e) => err(500, &e),
+            }
+        }
+        _ => err(404, "no such page"),
+    }
 }
 
 // ---- the server's own work ---------------------------------------------------------------

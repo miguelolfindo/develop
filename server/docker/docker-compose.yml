@@ -17,6 +17,8 @@ services:
     volumes:
       # One line per folder with photos: <folder on your file server>:<anywhere inside>:ro
       - /volume1/photo:/photos:ro
+      # Optional: a folder for photos sent from your phone or computer, without :ro (SETUP.md, Uploads)
+      # - /volume1/photo/Uploads:/uploads
       - develop-data:/data
 volumes:
   develop-data:            # the server's own data, kept by Docker; no folder to create

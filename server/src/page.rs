@@ -1,5 +1,5 @@
 //! The server's setup page, at the server's address in a browser on the home network: how it
-//! is doing, Pause, pairing a phone, the folders that hold photos, and remote access.
+//! is doing, Pause, pairing a phone, the folders that hold photos, uploads and remote access.
 
 pub const HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -42,6 +42,11 @@ a{color:#7cc4b3}ul{margin:6px 0 0;padding:0;list-style:none}li{display:flex;just
 <button class="quiet" id="savefolders" onclick="saveFolders()" hidden>Save</button>
 </section>
 
+<section><h2>Uploads</h2>
+<p class="dim">Photos sent from your phone or from Develop on a computer go into one folder you choose. It is the only folder the server writes to.</p>
+<div id="uploads">…</div>
+</section>
+
 <section><h2>Remote access</h2>
 <div id="remote">…</div>
 </section>
@@ -67,11 +72,29 @@ async function refresh(){
  const cb=document.getElementById('codebox');
  if(s.code){cb.hidden=false;document.getElementById('code').textContent=s.code;document.getElementById('codeleft').textContent='Works once, for '+Math.ceil(s.code_seconds/60)+' more min';}else cb.hidden=true;
  document.getElementById('phones').innerHTML=s.phones.map((p,i)=>'<li><span>'+esc(p.name)+' <span class="dim">· seen '+ago(p.seen_seconds_ago)+'</span></span><button class="quiet" onclick="if(confirm(\'Remove this phone? It will need a new code to connect again.\'))post(\'/admin/phones/remove\',\''+i+'\')">Remove</button></li>').join('');
+ if(s.uploads)showUploads(s.uploads);
  const r=s.remote,el=document.getElementById('remote');
  if(!r.available)el.innerHTML='<p class="dim">Remote access needs Tailscale in the server\'s container.</p>'+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':'');
  else if(r.running)el.innerHTML='<p>Remote access is on'+(r.name?' as <b>'+esc(r.name)+'</b>':'')+'.</p><p class="dim">On your phone, install Tailscale and sign in with the same account. Develop then reaches this server from anywhere.</p><button class="quiet" onclick="if(confirm(\'Turn off remote access?\'))post(\'/admin/remote/off\')">Turn off remote access</button>';
  else if(r.login_url)el.innerHTML='<p>Sign in to finish:</p><p><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p><p class="dim">Choose Google, Microsoft or Apple. Use the same account on your phone\'s Tailscale app.</p>';
  else el.innerHTML='<p class="dim">See your photos on your phone away from home. You sign in with Google, Microsoft or Apple; no new password.</p><button onclick="post(\'/admin/remote/connect\')">Connect for remote access</button>'+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':'');
+}
+let tree=[];
+function showUploads(u){
+ const el=document.getElementById('uploads'),all=tree.flatMap(t=>[t.path,...t.folders]);
+ const pick='<select id="upfolder"><option value="">Choose a folder…</option>'+all.map(p=>'<option'+(p===u.folder?' selected':'')+'>'+esc(p)+'</option>').join('')+'</select> <button class="quiet small" onclick="setUploadFolder()">Save</button>';
+ let h='<div class="row"><span>Folder</span><span>'+(u.folder?esc(u.folder):'not chosen')+'</span></div>';
+ if(u.folder&&!u.writable)h+='<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give the server one folder it may write to.</p>';
+ h+='<div class="row"><span>Filed by</span><span>'+(u.pattern?esc(u.folder+'/'+u.pattern):'straight into the folder')+'</span></div>';
+ h+='<div class="row"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'into '+esc(u.no_date.folder||'the folder'):'not uploaded')+'</span></div>';
+ h+='<p class="dim">You set the filing in Develop on your phone or computer.</p>'+pick;
+ if(document.activeElement&&document.activeElement.id==='upfolder')return;
+ el.innerHTML=h;
+}
+async function setUploadFolder(){
+ const f=document.getElementById('upfolder').value;
+ const r=await fetch('/admin/uploads/folder',{method:'POST',body:JSON.stringify({folder:f||null})});
+ if(!r.ok)alert((await r.json()).error);refresh();
 }
 let limitGb=0;
 async function setSpace(){
@@ -80,6 +103,7 @@ async function setSpace(){
 }
 async function loadFolders(){
  const f=await (await fetch('/admin/folders')).json();
+ tree=f.tree;
  const on=p=>f.photo_folders.some(x=>p===x||p.startsWith(x+'/'));
  document.getElementById('folderhint').textContent=f.photo_folders.length
   ?'Your phone shows these folders. Develop on your computers adds its library folders here by itself; you can also tick folders yourself.'

@@ -38,6 +38,7 @@ From that page you can:
 - **Pair your phone:** press "Make a code" and type the code into Develop on your phone.
 - **Pause** making copies, if you need the file server for something else.
 - **Change the space for copies** (see below).
+- **Choose the upload folder**, where photos sent from your phone or computer go (see below).
 - **Turn on remote access**, to use your photos away from home (see below).
 
 There is nothing to set up on your computers. Develop finds the server by itself and starts
@@ -55,6 +56,26 @@ copies and phone edits stay.
 
 Stop the container in **Container**, choose **Edit**, change the folders under **Volume
 settings**, and start it again. New folders show on the server's page to tick.
+
+## Uploads
+
+Develop on your phone and on your computers can send photos to the server. They all go into one
+folder you choose, filed into folders by date if you like (for example by year and month); you
+set the filing in Develop. Nothing is ever overwritten: a photo already there is skipped, and a
+different photo with the same name is saved as "name (2)".
+
+The server only reads your photo folders, so give it one folder it may write to:
+
+1. Create a folder for uploads in a shared folder, for example `Uploads` inside your photos.
+2. Stop the container in **Container**, choose **Edit**, and under **Volume settings** press
+   **Add Folder**, pick that folder, give it a **Mount path** such as `/uploads`, and leave
+   **Read-only** off. Start it again.
+3. On the server's page, choose it under **Uploads** and press **Save**.
+
+If you'd rather file uploads into a folder you already gave the server read-only, change that
+folder's line to not read-only instead. The server then writes only into the folder you choose
+on its page, never anywhere else. With Docker Compose, add a line without `:ro`, for example
+`- /volume1/photo/Uploads:/uploads`.
 
 ## Remote access
 
@@ -78,7 +99,8 @@ Develop on your phone then reaches your server from anywhere.
   the page on the new port).
 - **Safety:** started as the administrator (the usual way), the server gives up every right
   except reading and writing files, so it can read your photo folders whatever their
-  permissions. Your photo folders are mounted read-only, and the server never writes to them.
+  permissions. Your photo folders are mounted read-only, and the server never writes to them,
+  except the one upload folder you choose (see Uploads).
 - The server's page only opens on your home network (and through your own Tailscale).
 
 ## With Docker Compose (other file servers, or for the technically minded)
