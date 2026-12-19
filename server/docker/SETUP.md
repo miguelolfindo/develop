@@ -5,7 +5,8 @@ your raws so Develop on your phone can show and edit them quickly, and it keeps 
 make on the phone. Computers at home with Develop help make the copies while you're not using
 them, which is much faster.
 
-Your photos are only ever **read**. Nothing is written into your photo folders.
+Your photos are only ever **read**. The server writes only into its own data folder and into
+one upload folder you give it, for photos sent from your phone or computer.
 
 ## Set up on a Synology
 
@@ -17,14 +18,23 @@ You need the **Container Manager** app, from Package Center.
    - **Container name:** `develop-server`. Tick **Enable auto-restart**.
    - **Network:** choose **Use the same network as Docker Host** (or "host"). Computers at home
      need this to find the server.
-   - **Volume settings:** press **Add Folder** and pick a shared folder that holds your photos.
-     For **Mount path** type any name starting with `/`, for example `/photos`, and choose
-     **Read-only**. Do the same for every other folder with photos (`/family`, `/scans` and so
-     on). You can pick a whole shared folder and choose the photo folders inside it later.
-   - **Optional, the server's own data:** press **Add Folder** again, open the `docker` folder,
-     press **Create folder** and call it `develop-server`, then pick it with **Mount path**
-     `/data` (not read-only). Its copies, paired phones and phone edits are then kept there.
-     If you skip this, Container Manager keeps them for you.
+   - **Volume settings:** add three kinds of folder now. Container Manager may not let you
+     add folders to the container later, so it's easiest to set them all up here.
+     - **Your photos:** press **Add Folder** and pick a shared folder that holds your photos.
+       For **Mount path** type any name starting with `/`, for example `/photos`, and choose
+       **Read-only**. Do the same for every other folder with photos (`/family`, `/scans` and
+       so on). You can pick a whole shared folder and choose the photo folders inside it later.
+     - **Uploads:** create a folder for photos sent from your phone or computer, for example
+       `Uploads` inside your photos shared folder, and add it with a **Mount path** such as
+       `/uploads`, **not** read-only. It's the only one of your folders the server writes to,
+       and nothing in it is ever overwritten. Even if you don't plan to send photos yet,
+       adding it now saves creating the container again later.
+     - **The server's own data:** press **Add Folder** again, open the `docker` folder, press
+       **Create folder** and call it `develop-server` (or any name you like), then pick it
+       with **Mount path** `/data`, not read-only. Its settings, paired phones, phone edits
+       and copies are kept there, so they're safe even if the container is ever created
+       again. (If you skip this, Container Manager keeps them inside the container: they
+       survive updates, but not deleting the container.)
    - Press **Next** and **Done**. It starts within a few seconds.
 3. **Open its page.** On a computer or phone at home, open
    `http://<your file server's address>:8740/`, for example `http://192.168.1.20:8740/`.
@@ -38,7 +48,8 @@ From that page you can:
 - **Pair your phone:** press "Make a code" and type the code into Develop on your phone.
 - **Pause** making copies, if you need the file server for something else.
 - **Change the space for copies** (see below).
-- **Choose the upload folder**, where photos sent from your phone or computer go (see below).
+- **Choose the upload folder** (the writable one you added), where photos sent from your phone
+  or computer go (see below).
 - **Turn on remote access**, to use your photos away from home (see below).
 
 There is nothing to set up on your computers. Develop finds the server by itself and starts
@@ -47,15 +58,31 @@ there, at the top of the library panel.
 
 ## Updating
 
-In Container Manager, go to **Registry**, find `develop-server` and press **Download** again
-(`latest`). Then go to **Container**, stop `develop-server`, and choose **Action → Reset** to
-start it again on the new version, with the same settings. Your paired phones, chosen folders,
-copies and phone edits stay.
+In Container Manager:
 
-## Adding or removing photo folders later
+- If **Image** shows **Update available** next to `develop-server`, select it and press
+  **Update**. The container starts again on the new version.
+- Otherwise, go to **Registry**, find `develop-server` and press **Download** again
+  (`latest`). Then go to **Container**, stop `develop-server`, and choose **Action → Reset**.
+  It starts again on the new version with the same folders.
 
-Stop the container in **Container**, choose **Edit**, change the folders under **Volume
-settings**, and start it again. New folders show on the server's page to tick.
+With a data folder (`/data`, see "Set up"), your settings, paired phones, chosen folders,
+phone edits and copies stay either way: updating doesn't touch that folder. Without one, use
+**Download** and **Reset**, which keeps the container and what's inside it.
+
+## Adding or removing folders later
+
+Some versions of Container Manager let you stop the container, choose **Edit** and change its
+folders under **Volume settings**. If yours doesn't, create the container again:
+
+1. Note its folders and mount paths (**Container**, select it, **Details**).
+2. If you didn't give it a data folder (`/data`), open Develop on a computer at home first, so
+   any edits made on your phone are taken into your library. Without a data folder, a new
+   container starts fresh: phones need a new code, and the copies are made again.
+3. Stop and delete the container, then run the image again as in "Set up" above, with the same
+   folders plus the new one. With the same data folder, everything carries on as before.
+
+New photo folders show on the server's page to tick.
 
 ## Uploads
 
@@ -64,18 +91,17 @@ folder you choose, filed into folders by date if you like (for example by year a
 set the filing in Develop. Nothing is ever overwritten: a photo already there is skipped, and a
 different photo with the same name is saved as "name (2)".
 
-The server only reads your photo folders, so give it one folder it may write to:
+The server only reads your photo folders. It writes uploads into the one folder you added
+without **Read-only** when you set it up (see "Set up" above):
 
-1. Create a folder for uploads in a shared folder, for example `Uploads` inside your photos.
-2. Stop the container in **Container**, choose **Edit**, and under **Volume settings** press
-   **Add Folder**, pick that folder, give it a **Mount path** such as `/uploads`, and leave
-   **Read-only** off. Start it again.
-3. On the server's page, choose it under **Uploads** and press **Save**.
+1. On the server's page, under **Uploads**, choose that folder and press **Save**.
+2. In Develop, set how photos are filed: **Filing…** in the Library panel on a computer, or
+   from the upload button in Develop on your phone. Both use the same filing.
 
-If you'd rather file uploads into a folder you already gave the server read-only, change that
-folder's line to not read-only instead. The server then writes only into the folder you choose
-on its page, never anywhere else. With Docker Compose, add a line without `:ro`, for example
-`- /volume1/photo/Uploads:/uploads`.
+If the page says the server can't write to the folder you chose, it was added read-only. Add a
+writable upload folder as in "Adding or removing folders later". With Docker Compose, add a
+line without `:ro`, for example `- /volume1/photo/Uploads:/uploads`, and run
+`docker compose up -d` again.
 
 ## Remote access
 

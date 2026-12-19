@@ -17,7 +17,8 @@ services:
     volumes:
       # One line per folder with photos: <folder on your file server>:<anywhere inside>:ro
       - /volume1/photo:/photos:ro
-      # Optional: a folder for photos sent from your phone or computer, without :ro (SETUP.md, Uploads)
+      # A folder for photos sent from your phone or computer, without :ro: create it, change the
+      # path to yours and remove the # before the first start (SETUP.md, Uploads)
       # - /volume1/photo/Uploads:/uploads
       - develop-data:/data
 volumes:
