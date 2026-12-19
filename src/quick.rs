@@ -1091,8 +1091,9 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
     let o = outcome(&rows, &ticked, job.strictness);
     let counts = json!({ "count": o.photos, "stars": o.stars, "gains": o.gains, "per_check": o.per_check, "at_five": o.at_five, "counted_already": o.counted_already, "looked_at": p.done, "total": p.total, "failed": p.failed.len() });
     if !p.finished {
-        // A dry run's counts so far, every few seconds, for a phone that can't wait for all.
-        if job.kind == "dry" && job.reported.map_or(true, |t| t.elapsed().as_secs() >= 3) {
+        // The counts so far, every few seconds: a dry run's for a phone that can't wait for all,
+        // and a run's for the phone's progress bar (stars are added only once all are looked at).
+        if job.reported.map_or(true, |t| t.elapsed().as_secs() >= 3) {
             report(&job.joined, &job.id, counts, false);
             job.reported = Some(std::time::Instant::now());
         }

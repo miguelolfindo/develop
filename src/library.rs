@@ -19,6 +19,56 @@ pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Set while a slider (or anything else beside the photo) is being dragged: finding faces and
 /// reading content wait, so the picture keeps up on a basic machine.
 pub static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the window is busy with something the user waits on (loading a photo, exporting,
+/// moving photos): sharing in the background waits meanwhile.
+pub static USER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while library folders are being shared in the background. The library in the window is
+/// not saved meanwhile (the sharing writes all of it), and no pass over the photos starts.
+pub static SHARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many files the sharing will write, once worked out (for its progress bar; 0 before).
+pub static SHARE_PLANNED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Set on the thread doing the sharing.
+    static SHARE_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether saving the library's data has to wait: sharing is under way, on another thread.
+pub fn saving_held() -> bool {
+    SHARING.load(std::sync::atomic::Ordering::Relaxed) && !SHARE_THREAD.with(|c| c.get())
+}
+
+/// On the sharing thread, between files: wait while the user drags a slider or waits on the
+/// window, so the photo keeps up.
+pub fn share_wait() {
+    if !SHARE_THREAD.with(|c| c.get()) {
+        return;
+    }
+    let busy = || DRAGGING.load(std::sync::atomic::Ordering::Relaxed) || USER_BUSY.load(std::sync::atomic::Ordering::Relaxed);
+    let since = Instant::now();
+    // At most a minute at a time, so sharing still gets on during long work.
+    while busy() && since.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }    // DEVELOP_TEST_SHARE_SLOW=<ms>: wait that long before each file (to see sharing's progress
+    // on a small test library).
+    if let Some(ms) = std::env::var("DEVELOP_TEST_SHARE_SLOW").ok().and_then(|v| v.parse::<u64>().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+/// The folders still being shared when Develop last closed (sharing carries on next time).
+fn pending_file() -> Option<PathBuf> {
+    crate::settings::settings_dir().map(|d| d.join("sharing-pending.tsv"))
+}
+
+/// Run the sharing on this thread at low priority (the disk and processor go to the window first).
+fn share_quietly() {
+    SHARE_THREAD.with(|c| c.set(true));
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
 /// Paused by the user (remembered: a `faces-paused` file in the settings folder), until they
 /// resume it.
 static USER_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -179,7 +229,24 @@ fn shared_places() -> Vec<crate::store::Place> {
 impl Work {
     /// Do it and read the library again; with what to tell the user (and whether it went well).
     pub fn run(self, report: &dyn Fn(f32, &str)) -> (Library, Option<(String, bool)>) {
+        let pending = pending_file().filter(|_| !self.make.is_empty());
+        if let Some(f) = &pending {
+            share_quietly();
+            // Remembered until done: if Develop is closed meanwhile, it carries on next time
+            // (what was written already is not written again).
+            let mut text: String = self.make.iter().map(|m| format!("make\t{}\n", m.display())).collect();
+            if let Some(top) = &self.top {
+                text += &format!("top\t{}\n", top.display());
+            }
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(f, text);
+        }
         let outcome = self.share(report);
+        if let Some(f) = &pending {
+            let _ = std::fs::remove_file(f);
+        }
         let library = Library::load_with(report);
         let before = match outcome {
             Ok(n) => n,
@@ -237,7 +304,7 @@ impl Work {
         report(0.0, "people and faces");
         let mut people = crate::people::People::load();
         let count = faces_in(&people, &self.make);
-        people.save_all();
+        people.save_all_counted(&|n| SHARE_PLANNED.store(n, std::sync::atomic::Ordering::Relaxed));
         drop(people);
         report(0.0, "search data");
         crate::clip::Pictures::load().save_all();
@@ -570,7 +637,19 @@ impl Library {
         let pictures = crate::clip::Pictures::load();
         report(1.0, "done");
         crate::timing("start: content (search) read", t);
-        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work: None, stop: Default::default(), looking: None, looked: None, sorted }
+        // Sharing that was under way when Develop closed carries on.
+        let work = pending_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|text| {
+            let mut w = Work { tell: true, ..Default::default() };
+            for line in text.lines() {
+                match line.split_once('\t') {
+                    Some(("make", p)) if Path::new(p).is_dir() => w.make.push(PathBuf::from(p)),
+                    Some(("top", p)) => w.top = Some(PathBuf::from(p)),
+                    _ => {}
+                }
+            }
+            (!w.make.is_empty()).then_some(w)
+        });
+        Self { folders, shared: Arc::new(Mutex::new(Shared { entries, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -900,6 +979,9 @@ impl Library {
 
     /// Start a pass over the library in the background, unless one is running.
     pub fn reindex(&mut self, ctx: &egui::Context) {
+        if SHARING.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         {
             let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") else { return };
             if s.indexing {

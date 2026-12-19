@@ -418,6 +418,13 @@ impl Filmstrip {
         self.dir.as_deref()
     }
 
+    /// Read the open folder again, when it is showing (photos added or removed outside Develop).
+    pub fn refresh(&mut self) {
+        if !self.results {
+            self.rescan();
+        }
+    }
+
     /// Read the folder again (new or deleted files).
     fn rescan(&mut self) {
         let Some(dir) = &self.dir else { return };
@@ -1343,6 +1350,8 @@ pub enum Action {
     QuickRate(Vec<PathBuf>),
     /// Take off the stars Quick rating gave these photos.
     RemoveQuick(Vec<PathBuf>),
+    /// Move these photos to the Recycle Bin or Trash (asked first).
+    Delete(Vec<PathBuf>),
 }
 
 /// Whether the photo has every part of `search` in its file name, keywords or people (see
@@ -1440,6 +1449,12 @@ pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy:
             }
         }
     });
+    ui.separator();
+    let delete = if targets.len() > 1 { format!("Delete {} photos…", targets.len()) } else { "Delete…".to_owned() };
+    if ui.button(delete).on_hover_text(format!("Move to the {} with their edits (asked first); they can be put back from there. Key: Delete", crate::trash::BIN)).clicked() {
+        action = Some(Action::Delete(targets.to_vec()));
+        ui.close_menu();
+    }
     action
 }
 

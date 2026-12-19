@@ -1097,6 +1097,16 @@ impl People {
         self.save();
     }
 
+    /// Write everything again, here and now, saying first how many files that takes (for
+    /// sharing's progress bar).
+    pub fn save_all_counted(&mut self, planned: &dyn Fn(usize)) {
+        self.write_set_aside();
+        let job = self.plan_save();
+        planned(job.people.iter().chain(&job.faces).map(|p| p.write.len()).sum());
+        let done = job.write();
+        self.finish_save(done);
+    }
+
     /// Where each named person was last named (computer, seconds since 1970): for "named on …".
     pub fn named_on(&self, id: u32) -> Option<(String, u64)> {
         self.people.iter().find(|p| p.id == id).filter(|p| !p.named.1.is_empty()).map(|p| (p.named.1.clone(), p.named.0))
@@ -1250,6 +1260,11 @@ impl People {
     }
 
     pub fn save(&mut self) {
+        // While sharing writes the library in the background, this copy waits (and is read
+        // again afterwards).
+        if crate::library::saving_held() {
+            return;
+        }
         self.write_set_aside();
         if !self.changed {
             return;

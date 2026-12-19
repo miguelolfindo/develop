@@ -1,3 +1,19 @@
+## Develop 0.6.1
+
+Sharing a library no longer stops you working, and phones can follow Quick rating as it goes.
+
+
+### Fixed
+- **Sharing a library happens in the background.** Develop used to fill the window with a sharing box
+  and wait, which could take a long time with a big library, and its progress bar didn't move. Now you
+  can keep editing; the top bar shows **Sharing library** with how many files are done (click
+  **Details**), Faces & Metadata waits until it's finished, and sharing slows down while you drag a
+  slider, load or export. If you close Develop, sharing carries on next time from where it got to.
+- **Quick rating from the phone shows its progress.** The Develop server now tells phones how far a
+  Quick rating has got and when it's finished, and the same for Undo, so the phone can show a progress
+  bar and the new stars without waiting or guessing. (The phone apps need an update to show it.)
+
+
 ## Develop 0.6.0
 
 Quick rating, a Settings window, and a calmer screen: Develop can now give stars to the photos that

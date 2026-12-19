@@ -8,7 +8,13 @@
 //!   (`{count, per_check, looked_at, total}`; when the computer has not finished in time,
 //!   `partial: true` with the counts so far, and asking again continues where it got to).
 //!   Without, answers `{job}` at once and the computer adds the stars.
-//! - `POST /v1/cull/undo {job}`: takes back the stars that run added.
+//! - `POST /v1/cull/undo {job}`: takes back the stars that run added; answers `{ok, job}`, the
+//!   undo's own job, to follow like any other.
+//! - `GET /v1/cull/status?job=<id>`: how a job is getting on, for a progress bar:
+//!   `{job, kind, state, looked_at, total, computer_on, result}`, where `state` is "waiting" (no
+//!   computer has taken it yet), "working" or "done", and `result` holds the counts so far (the
+//!   final ones when done). 404 once the job is forgotten (a day after it was asked for, or after
+//!   the server restarts).
 //! - 503 when no computer that can do Quick rating is on.
 
 use serde_json::{json, Value};
@@ -142,8 +148,28 @@ impl Culls {
         if !Self::on(&st) {
             return err(503, "no computer running Develop is on to do Quick rating");
         }
-        self.add(&mut st, "undo", json!({ "undo": job }));
-        Answer::Json(200, json!({ "ok": true }))
+        let id = self.add(&mut st, "undo", json!({ "undo": job }));
+        Answer::Json(200, json!({ "ok": true, "job": id }))
+    }
+
+    /// A phone's `GET /v1/cull/status?job=<id>`.
+    pub fn status(&self, job: &str) -> Answer {
+        let st = self.state.lock().unwrap();
+        let Some(r) = st.requests.iter().find(|r| r.id == job) else { return err(404, "no such Quick rating") };
+        let state = if r.done {
+            "done"
+        } else if r.taken.is_some() {
+            "working"
+        } else {
+            "waiting"
+        };
+        let result = r.result.clone().unwrap_or(Value::Null);
+        let n = |k: &str| result.get(k).and_then(Value::as_u64);
+        // Before the computer has said how many, the photos asked for (an undo has none).
+        let asked = r.ask["paths"].as_array().map_or(0, |a| a.len() as u64);
+        let total = n("total").unwrap_or(asked);
+        let looked_at = if r.done { n("looked_at").unwrap_or(total) } else { n("looked_at").unwrap_or(0) };
+        Answer::Json(200, json!({ "job": r.id, "kind": r.kind, "state": state, "looked_at": looked_at, "total": total, "computer_on": Self::on(&st), "result": result }))
     }
 
     /// A computer's `GET /v1/cull/next`: the next request, waiting up to `wait` for one.
@@ -209,6 +235,28 @@ mod tests {
     fn answer(a: Answer) -> (u16, Value) {
         let Answer::Json(c, v) = a;
         (c, v)
+    }
+
+    #[test]
+    fn status_follows_a_job_to_the_end() {
+        let c = Culls::default();
+        c.state.lock().unwrap().seen = Some(Instant::now());
+        let (_, v) = answer(c.ask(json!({ "paths": ["a.ARW", "b.ARW"], "checks": ["focus"] }).to_string().as_bytes(), &|_| true));
+        let job = v["job"].as_str().unwrap().to_owned();
+        let (code, s) = answer(c.status(&job));
+        assert_eq!((code, s["state"].as_str(), s["total"].as_u64(), s["looked_at"].as_u64()), (200, Some("waiting"), Some(2), Some(0)));
+        let _ = c.next(Duration::from_millis(10), "pc", None);
+        c.report(json!({ "job": job, "result": { "looked_at": 1, "total": 2 }, "done": false }).to_string().as_bytes());
+        let (_, s) = answer(c.status(&job));
+        assert_eq!((s["state"].as_str(), s["looked_at"].as_u64()), (Some("working"), Some(1)));
+        c.report(json!({ "job": job, "result": { "count": 2, "looked_at": 2, "total": 2 }, "done": true }).to_string().as_bytes());
+        let (_, s) = answer(c.status(&job));
+        assert_eq!((s["state"].as_str(), s["result"]["count"].as_u64()), (Some("done"), Some(2)));
+        // Undo answers with its own job, followed the same way.
+        let (_, u) = answer(c.undo(json!({ "job": job }).to_string().as_bytes()));
+        let (code, s) = answer(c.status(u["job"].as_str().unwrap()));
+        assert_eq!((code, s["kind"].as_str(), s["state"].as_str()), (200, Some("undo"), Some("waiting")));
+        assert_eq!(answer(c.status("nope")).0, 404);
     }
 
     #[test]

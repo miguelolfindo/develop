@@ -310,8 +310,11 @@ file server. One computer shares it; the others add the same folder to their lib
 **Share it.** If your library is several folders inside one (a `Photos` folder with a folder per
 year), share them together: right-click any of them under **LIBRARY**, choose **Share this
 library…**, then **Share all N**. (**Only 2019** shares just that one.) Or right-click `Photos`
-under Folders and choose **Share its library folders…**. Sharing a big library can take several
-minutes, and Develop can't be used meanwhile; keep it open until it is done.
+under Folders and choose **Share its library folders…**. Sharing a big library can take a while.
+It happens in the background: you can keep editing photos, and the top bar shows **Sharing library**
+with how far it has got (click **Details** for more). Faces & Metadata waits until it is done, and
+sharing slows down while you drag a slider, load or export. If you close Develop, sharing carries on
+the next time you open it, from where it got to.
 
 **Add it on the other computer.** Connect to the share first (on a Mac, in Finder: **Go > Connect
 to Server**, `smb://computer/share`), then add `Photos` with **+ Add**. Every shared folder in it

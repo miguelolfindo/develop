@@ -680,6 +680,7 @@ pub fn write_planned_with(plan: Planned, theirs_newer: &dyn Fn(&str, &str) -> bo
                 }
             }
         }
+        crate::library::share_wait();
         let tmp = plan.dir.join(format!("{}.{}.tmp", f.name, instance()));
         if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, plan.dir.join(&f.name)).is_ok() {
             WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -837,6 +838,7 @@ impl Files {
         let _ = std::fs::create_dir_all(&dir);
         let mut wanted = std::collections::HashSet::new();
         for (folder, hash) in summaries {
+            crate::library::share_wait();
             let name = self.place.file_name(folder);
             wanted.insert(name.clone());
             if self.summaries.get(&name) == Some(hash) {

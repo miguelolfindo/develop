@@ -56,6 +56,7 @@ mod theme;
 use develop_engine::tone;
 use develop_engine::transform;
 mod todng;
+mod trash;
 mod ui;
 mod update;
 mod watch;
@@ -1359,6 +1360,10 @@ struct App {
     person_cards_face: bool,
     /// While the library is read at start: the start-up box, and what waits for the library.
     starting: Option<Starting>,
+    /// Library folders being shared in the background (the window carries on meanwhile).
+    sharing: Option<Starting>,
+    /// The sharing details window is open (from the top bar).
+    sharing_open: bool,
     move_result: Option<(String, bool)>,
     /// The folder whose capture dates were last asked of the library's index.
     dates_asked: Option<PathBuf>,
@@ -1369,6 +1374,10 @@ struct App {
     share_result: Option<(String, bool)>,
     /// Send to the server: the photos and the batch name being typed.
     send_ask: Option<(Vec<PathBuf>, String)>,
+    /// Photos to move to the Recycle Bin or Trash, once the user says yes.
+    delete_ask: Option<Vec<PathBuf>>,
+    /// What went wrong deleting, to show.
+    delete_note: Option<String>,
     /// Quick rating: its window, the ticks chosen, and what the last run added (for Undo).
     quick: Option<quick::Window>,
     quick_choices: quick::Choices,
@@ -1668,6 +1677,8 @@ impl App {
             unshare_ask: None,
             share_result: None,
             send_ask: None,
+            delete_ask: None,
+            delete_note: None,
             quick: None,
             quick_choices: quick::Choices::default(),
             quick_undo: None,
@@ -1692,6 +1703,8 @@ impl App {
             person_show: PersonShow::All,
             person_cards_face: false,
             starting: None,
+            sharing: None,
+            sharing_open: false,
             move_result: None,
             quit_asked: false,
             quit_ok: false,
@@ -2983,6 +2996,11 @@ impl App {
             Action::QuickRate(targets) => {
                 if self.quick.is_none() {
                     self.quick = Some(quick::Window::open(targets, ctx));
+                }
+            }
+            Action::Delete(targets) => {
+                if !targets.is_empty() {
+                    self.delete_ask = Some(targets);
                 }
             }
             Action::RemoveQuick(targets) => {
@@ -4323,6 +4341,10 @@ impl App {
         self.outside.extend(settled.photos);
         if settled.everything {
             self.outside.extend(self.store.photos_in(&dir));
+        }
+        // Photos added or removed outside Develop: the filmstrip lists the folder again.
+        if settled.files || settled.everything {
+            self.filmstrip.refresh();
         }
         // Not while a photo is opening: its settings are put on it when it is ready.
         if self.outside.is_empty() || self.loading.is_some() {
@@ -5776,6 +5798,24 @@ impl App {
                         });
                     });
                 }
+                // Sharing in the background: click for the details.
+                if let Some((text, _)) = self.sharing_text() {
+                    let color = theme::TEAL;
+                    let mut open = false;
+                    ui::pill(ui, theme::tint(color, 0.10), egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add(egui::Spinner::new().size(11.0).color(color));
+                            ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(color));
+                            if ui.add(egui::Button::new(egui::RichText::new("Details").font(theme::bold(11.5)).color(color)).frame(false)).on_hover_text("What sharing does, and how far it has got").clicked() {
+                                open = true;
+                            }
+                        });
+                    });
+                    if open {
+                        self.sharing_open = true;
+                    }
+                }
                 // Quick rating folded into the top bar while it looks: click to see it again.
                 if let Some((text, finished)) = self.quick.as_ref().and_then(|q| q.top_bar()) {
                     let color = if finished { theme::ACCENT } else { theme::TEAL };
@@ -6391,6 +6431,18 @@ impl App {
     /// found across the library; the library's folders. Returns a library folder clicked.
     fn faces_metadata_panel(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
         freeze::step("faces metadata panel");
+        if self.sharing.is_some() {
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Sharing the library").font(theme::bold(13.0)).color(theme::TEXT_BRIGHT));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Keywords, people and faces come back here when sharing is done. You can keep editing photos meanwhile.").font(theme::font(12.0)).color(theme::TEXT));
+            if let Some((text, Some(f))) = self.sharing_text() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(theme::TEAL));
+                ui.add(egui::ProgressBar::new(f));
+            }
+            return None;
+        }
         let open = None;
         egui::ScrollArea::vertical().id_source("faces_metadata").auto_shrink([false, false]).show(ui, |ui| {
             // Which photo the EXIF and Keywords below are for.
@@ -9153,7 +9205,8 @@ impl App {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.guide_overlay(ui, &response, &map, rect);
         }
-        if self.show_faces && !self.spot_tool && !self.mask_tool && !self.ab_split {
+        // Faces can't be named while sharing writes the library.
+        if self.show_faces && self.sharing.is_none() && !self.spot_tool && !self.mask_tool && !self.ab_split {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.face_overlay(ui, &map, rect);
         }
@@ -9217,14 +9270,28 @@ impl App {
         if !self.remember {
             return;
         }
-        self.library.look_for_shared(ctx);
         let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down());
+        library::USER_BUSY.store(self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if self.sharing.is_some() {
+            self.sharing_step(ctx);
+            return;
+        }
+        self.library.look_for_shared(ctx);
         if busy {
             return;
         }
         if let Some(work) = self.library.take_work() {
             self.store.flush(true);
-            self.starting = Some(Starting::begin(ctx, work));
+            if work.make.is_empty() {
+                self.starting = Some(Starting::begin(ctx, work));
+            } else {
+                // Sharing writes all the library's data, which takes a while in a big library:
+                // in the background, with the window carrying on. The library here is not saved
+                // meanwhile, and is read again afterwards.
+                library::SHARE_PLANNED.store(0, std::sync::atomic::Ordering::Relaxed);
+                library::SHARING.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.sharing = Some(Starting::begin(ctx, work));
+            }
             // People are numbered afresh when read again.
             self.person_view = None;
             self.person_view_data = None;
@@ -9234,6 +9301,179 @@ impl App {
             self.person_selected.clear();
             self.maybe_selected.clear();
             ctx.request_repaint();
+        }
+    }
+
+    /// The library read again (at start, after other work, or after sharing) goes in.
+    fn take_library(&mut self, library: library::Library, told: Option<(String, bool)>, ctx: &egui::Context) {
+        self.library = library;
+        // The window never waits on saving faces and names (hundreds of photos dragged onto a face).
+        people::People::start_saver(&self.library.people);
+        let sorted = std::mem::take(&mut self.library.sorted);
+        if sorted > 0 {
+            self.regroup_note = Some((format!("Sorted {sorted} unnamed groups that held different people into smaller ones."), std::time::Instant::now()));
+        }
+        if told.is_some() {
+            self.share_result = told;
+        }
+        self.starting = None;
+        if let Some(n) = self.person_at_start.take() {
+            let id = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.list().get(n).map(|e| e.0));
+            if let Some(id) = id {
+                self.open_person(id);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Sharing in the background: how far along, and the library read again once done.
+    fn sharing_step(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.sharing.as_mut() else { return };
+        let mut done = None;
+        while let Ok(msg) = s.rx.try_recv() {
+            match msg {
+                StartMsg::Progress(f, step) => {
+                    s.target = f;
+                    s.step = step;
+                }
+                StartMsg::Done(library, told) => done = Some((library, told)),
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let Some((library, told)) = done else { return };
+        self.sharing = None;
+        self.sharing_open = false;
+        // People are numbered afresh when read again.
+        self.person_view = None;
+        self.person_view_data = None;
+        self.person_check = None;
+        self.person_find = None;
+        self.person_return = None;
+        self.person_selected.clear();
+        self.maybe_selected.clear();
+        self.take_library(library, told, ctx);
+        library::SHARING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the top bar says about sharing in the background: the text, and how far (0..1, or
+    /// None before the number of files is known).
+    fn sharing_text(&self) -> Option<(String, Option<f32>)> {
+        let s = self.sharing.as_ref()?;
+        let planned = library::SHARE_PLANNED.load(std::sync::atomic::Ordering::Relaxed);
+        let written = store::WRITTEN.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(s.written).min(planned);
+        Some(match s.step.as_str() {
+            "people and faces" if planned > 0 => (format!("Sharing library  {written} of {planned}"), Some(written as f32 / planned as f32)),
+            "people and faces" | "making a backup first" | "the photo index" => ("Sharing library: getting ready".to_owned(), None),
+            _ => ("Sharing library: finishing".to_owned(), Some(1.0)),
+        })
+    }
+
+    /// Asked before photos go to the Recycle Bin or Trash; then they go, with their edits.
+    fn delete_window(&mut self, ctx: &egui::Context) {
+        if let Some(note) = self.delete_note.clone() {
+            let mut close = false;
+            egui::Window::new("Delete").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(note);
+                ui.add_space(8.0);
+                close = ui::button(ui, "OK", egui::vec2(72.0, 28.0), ui::Look::primary(), theme::bold(13.0), None).clicked();
+            });
+            if close {
+                self.delete_note = None;
+            }
+        }
+        let Some(photos) = self.delete_ask.clone() else { return };
+        let (mut yes, mut no) = (false, false);
+        let what = if photos.len() == 1 { photos[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { format!("{} photos", photos.len()) };
+        egui::Window::new("Delete").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(format!("Move {what} to the {}?", trash::BIN));
+            ui.label(ui::dim(&format!("Their edits go with them. You can put them back from the {}.", trash::BIN), 11.5));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                yes = ui::button(ui, &format!("Move to {}", trash::BIN), egui::vec2(0.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
+                no = ui::button(ui, "Cancel", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked();
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                no = true;
+            }
+        });
+        if no {
+            self.delete_ask = None;
+            return;
+        }
+        if !yes {
+            return;
+        }
+        self.delete_ask = None;
+        // Anything waiting to be saved is saved first, so nothing is written back afterwards.
+        self.store.flush(true);
+        let open = self.loaded.as_ref().map(|l| l.path.clone());
+        let open_goes = open.as_ref().is_some_and(|o| photos.contains(o));
+        // The photo to open instead: the next one that stays (else the one before).
+        let next = open_goes.then(|| {
+            let mut at = open.clone();
+            for step in [1isize, -1] {
+                at = open.clone();
+                for _ in 0..photos.len() + 1 {
+                    at = self.filmstrip.neighbour(at.as_deref(), step, &self.store);
+                    match &at {
+                        Some(p) if photos.contains(p) => continue,
+                        _ => break,
+                    }
+                }
+                if at.is_some() {
+                    break;
+                }
+            }
+            at
+        }).flatten();
+        let files: Vec<PathBuf> = photos.iter().flat_map(|p| trash::files_of(p)).collect();
+        if let Err(e) = trash::to_trash(&files) {
+            self.delete_note = Some(e);
+        }
+        // What is gone: its saved thumbnail too.
+        for p in photos.iter().filter(|p| !p.exists()) {
+            if let Some(file) = settings::thumb_file(p) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        self.filmstrip.refresh();
+        if open_goes && open.as_ref().is_some_and(|o| !o.exists()) {
+            if let Some(next) = next {
+                self.start_loading(next, ctx);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The sharing details window, opened from the top bar.
+    fn sharing_window(&mut self, ctx: &egui::Context) {
+        if !self.sharing_open {
+            return;
+        }
+        let Some((text, how_far)) = self.sharing_text() else {
+            self.sharing_open = false;
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Sharing the library").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(text);
+            if let Some(f) = how_far {
+                ui.add(egui::ProgressBar::new(f).desired_width(400.0));
+            } else {
+                ui.add(egui::Spinner::new());
+            }
+            ui.add_space(6.0);
+            ui.label("Develop is moving the people, faces and search data of the shared folders into those folders, so other computers can use them. A backup was made first.");
+            ui.add_space(4.0);
+            ui.label("You can keep editing meanwhile. Faces & Metadata waits until it is done. Sharing slows down while you drag a slider, load or export.");
+            ui.add_space(4.0);
+            ui.label("If you close Develop, sharing carries on next time from where it got to.");
+        });
+        if !open {
+            self.sharing_open = false;
         }
     }
 
@@ -9260,24 +9500,7 @@ impl App {
             }
         }
         if let Some((library, told)) = done {
-            self.library = library;
-            // The window never waits on saving faces and names (hundreds of photos dragged onto a face).
-            people::People::start_saver(&self.library.people);
-            let sorted = std::mem::take(&mut self.library.sorted);
-            if sorted > 0 {
-                self.regroup_note = Some((format!("Sorted {sorted} unnamed groups that held different people into smaller ones."), std::time::Instant::now()));
-            }
-            if told.is_some() {
-                self.share_result = told;
-            }
-            self.starting = None;
-            if let Some(n) = self.person_at_start.take() {
-                let id = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.list().get(n).map(|e| e.0));
-                if let Some(id) = id {
-                    self.open_person(id);
-                }
-            }
-            ctx.request_repaint();
+            self.take_library(library, told, ctx);
             return;
         }
         // The bar moves smoothly toward how far along it is.
@@ -9559,6 +9782,9 @@ impl App {
                     if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)) {
                         return Some(filmstrip::Action::Rate(targets.clone(), stars as u8));
                     }
+                    if i.key_pressed(egui::Key::Delete) && !targets.is_empty() {
+                        return Some(filmstrip::Action::Delete(targets.clone()));
+                    }
                 }
                 let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
                 let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
@@ -9813,6 +10039,8 @@ impl App {
             }
         }
         self.quick_windows(ctx);
+        self.sharing_window(ctx);
+        self.delete_window(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
         if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {

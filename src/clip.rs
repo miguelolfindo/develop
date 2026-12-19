@@ -374,7 +374,7 @@ impl Pictures {
     }
 
     pub fn save(&mut self) {
-        if !self.changed {
+        if !self.changed || crate::library::saving_held() {
             return;
         }
         self.changed = false;
