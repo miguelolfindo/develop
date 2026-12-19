@@ -64,6 +64,7 @@ pub fn pro_slider_with(
     if response.double_clicked() {
         *value = default_val;
         typing = None;
+        crate::prefs::used("reset");
     } else if response.dragged() {
         let dx = response.drag_delta().x;
         let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
@@ -381,6 +382,7 @@ pub enum Icon {
     Ascending,
     Descending,
     Grid,
+    Gear,
 }
 
 /// Points along an arc; angles in radians, clockwise from the positive x axis (screen y down).
@@ -416,6 +418,16 @@ pub fn draw_icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Gear => {
+            // A ring with eight teeth.
+            for k in 0..8 {
+                let a = k as f32 / 8.0 * tau;
+                let d = egui::vec2(a.cos(), a.sin());
+                painter.line_segment([c + d * r * 0.62, c + d * r * 0.98], Stroke::new(2.2_f32, color));
+            }
+            painter.circle_stroke(c, r * 0.62, stroke);
+            painter.circle_stroke(c, r * 0.26, stroke);
         }
         Icon::Grid => {
             // Four small squares.

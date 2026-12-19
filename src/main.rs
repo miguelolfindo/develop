@@ -32,7 +32,9 @@ mod network;
 mod people;
 mod store;
 mod pictures;
+mod prefs;
 mod quick;
+mod settings_window;
 mod pipeline {
     pub use crate::paint::ImageCallback;
     pub use develop_engine::pipeline::*;
@@ -134,6 +136,10 @@ fn draft_size(ctx: &egui::Context, canvas: egui::Rect) -> Option<(u32, u32)> {
     if !dragging {
         return None;
     }
+    if !settings_window::use_smaller() {
+        settings_window::note_full_frame(ctx.input(|i| i.unstable_dt));
+        return None;
+    }
     let ppp = ctx.pixels_per_point();
     let (w, h) = (canvas.width() * ppp, canvas.height() * ppp);
     let scale = 0.5_f32.min(1280.0 / w.max(h));
@@ -151,6 +157,10 @@ pub fn timing(what: &str, since: std::time::Instant) {
 
 fn main() -> eframe::Result<()> {
     started();
+    // Where the AI models run, as chosen in Settings (the environment variable still wins).
+    if std::env::var_os("DEVELOP_AI_DEVICE").is_none() && prefs::ai_device() != "auto" {
+        std::env::set_var("DEVELOP_AI_DEVICE", prefs::ai_device());
+    }
     // Diagnostic: `app --dump-dcp <profile.dcp> <out.txt>` writes a summary of a camera profile.
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 4 && args[1] == "--dump-dcp" {
@@ -1288,6 +1298,8 @@ struct App {
     editing_version: Option<(PathBuf, String)>,
     /// The UI size last saved (1.0 = as Windows or macOS scales the screen).
     ui_size: f32,
+    /// The Settings window, while open.
+    settings_win: Option<settings_window::Window>,
     curve_drag: Option<usize>,
     /// The white balance eyedropper is waiting for a click on the picture (W).
     wb_pick: bool,
@@ -1629,6 +1641,7 @@ impl App {
             pending_version: None,
             editing_version: None,
             ui_size: 1.0,
+            settings_win: None,
             curve_drag: None,
             wb_pick: false,
             auto_wb_note: None,
@@ -2411,6 +2424,7 @@ impl App {
                 if self.face_naming.as_ref().is_some_and(|f| !f.2) {
                     self.face_naming = None;
                 }
+                settings_window::new_photo();
                 self.loaded = Some(Loaded {
                     name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     info: format!(
@@ -4873,6 +4887,8 @@ impl App {
             self.spot_selected = None;
             self.crop_mode = false;
             self.mask_reveal = true;
+            ui::set_section_open("Whole photo", false);
+            ui::set_section_open("Masks", true);
             if self.mask_selected.filter(|&i| i < self.masks.len()).is_none() {
                 self.mask_selected = self.masks.len().checked_sub(1);
             }
@@ -5703,8 +5719,9 @@ impl App {
             }
             ui.label(egui::RichText::new("Develop").font(theme::bold(13.5)).color(theme::TEXT_BRIGHT));
 
-            // Telemetry pill: the open file in one line.
-            if let Some(loaded) = &self.loaded {
+            // Telemetry pill: the open file in one line (Settings, Show photo info; key I).
+            let info = prefs::flag("photo_info", true);
+            if let Some(loaded) = self.loaded.as_ref().filter(|_| info) {
                 let megapixels = loaded.full_size.0 as f32 * loaded.full_size.1 as f32 / 1.0e6;
                 let kind = match self.input_mode {
                     0 => format!("{}-bit RAW", loaded.bits),
@@ -5726,24 +5743,10 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // UI size, on top of the system's display scaling (Ctrl + and Ctrl - too).
-                let now = ui.ctx().zoom_factor();
-                let mut pick = None;
-                egui::ComboBox::from_id_source("ui size")
-                    .selected_text(egui::RichText::new(format!("UI {:.0}%", now * 100.0)).font(theme::font(11.5)))
-                    .width(84.0)
-                    .show_ui(ui, |ui| {
-                        for percent in [80, 90, 100, 110, 125, 150, 175, 200] {
-                            let z = percent as f32 / 100.0;
-                            if ui.selectable_label((now - z).abs() < 0.005, format!("{percent}%")).clicked() {
-                                pick = Some(z);
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("How big the buttons, text and panels are, on top of your display's own scaling. Ctrl + and Ctrl − change it too.");
-                if let Some(z) = pick {
-                    ui.ctx().set_zoom_factor(z);
+                // Settings (Ctrl+, or Cmd+,).
+                let shortcut = if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," };
+                if ui::icon_button(ui, ui::Icon::Gear, 24.0, ui::Look::ghost()).on_hover_text(format!("Settings ({shortcut})")).clicked() {
+                    self.toggle_settings();
                 }
                 // Which graphics API the picture is being drawn with.
                 let backend = match self.render_state.adapter.get_info().backend {
@@ -5754,14 +5757,16 @@ impl App {
                     wgpu::Backend::BrowserWebGpu => "WebGPU",
                     _ => "GPU",
                 };
-                ui::pill(ui, theme::tint(theme::TEAL, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
-                        ui::dot(ui.painter(), dot.center(), theme::TEAL);
-                        ui.label(egui::RichText::new(format!("{backend} Active")).font(theme::mono(11.5)).color(theme::TEAL));
+                if info {
+                    ui::pill(ui, theme::tint(theme::TEAL, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                            ui::dot(ui.painter(), dot.center(), theme::TEAL);
+                            ui.label(egui::RichText::new(format!("{backend} Active")).font(theme::mono(11.5)).color(theme::TEAL));
+                        });
                     });
-                });
+                }
                 // Faces being read in the background: visible from any tab; click to see them.
                 if let Some((read, total, _)) = self.library.reading() {
                     let moving = library::PAUSED.load(std::sync::atomic::Ordering::Relaxed);
@@ -5795,7 +5800,7 @@ impl App {
                         library::set_user_paused(!paused);
                     }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                } else if ui.available_width() > 330.0 {
+                } else if info && prefs::hint_wanted() && ui.available_width() > 330.0 {
                     ui.label(ui::dim("Double-click label to reset • Drag canvas to pan", 11.5));
                 }
             });
@@ -6121,6 +6126,13 @@ impl App {
     }
 
     /// Quick rating's window, and the bar with Undo after stars were added.
+    fn toggle_settings(&mut self) {
+        self.settings_win = match self.settings_win {
+            Some(_) => None,
+            None => Some(settings_window::Window::new()),
+        };
+    }
+
     fn quick_windows(&mut self, ctx: &egui::Context) {
         quick::remote_step(&mut self.store, ctx);
         if let Some(window) = &mut self.quick {
@@ -8364,6 +8376,37 @@ impl App {
             }
             ui.add_space(6.0);
         }
+        // Selection mode: while a mask is being painted, its name and Done at the top, its
+        // sliders next, and the adjustments for the whole photo folded underneath.
+        let selected = self.mask_selected.filter(|&i| self.mask_tool && i < self.masks.len());
+        if let Some(i) = selected {
+            let name = self.masks[i].name.clone();
+            let mut done = false;
+            ui::pill(ui, theme::tint(theme::TEAL, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 6.0, egui::Margin::symmetric(10.0, 6.0), |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Editing: {name}")).font(theme::bold(13.0)).color(theme::TEAL));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui::button(ui, "Done", egui::vec2(64.0, 24.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text("K. Back to editing the whole photo").clicked() {
+                            done = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(6.0);
+            if done {
+                self.set_mask_tool(false);
+            }
+            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you brush in  (K)", |ui| self.mask_panel(ui));
+            ui::section(ui, "Whole photo", false, "The adjustments that change the whole photo, folded while you work on a mask", |ui| self.pane_adjustments(ui, amber, true));
+        } else {
+            self.pane_adjustments(ui, amber, false);
+        }
+    }
+
+    /// The edit panel's adjustments for the whole photo (see pane_middle). With `selection`,
+    /// a mask is being worked on and its section is shown above instead.
+    fn pane_adjustments(&mut self, ui: &mut egui::Ui, amber: egui::Color32, selection: bool) {
         ui::section(ui, "Versions", false, "Versions of this photo's edit: click one to edit it, saved as you go", |ui| self.versions_panel(ui));
         ui::section(ui, "Presets", false, "Save the current look as a preset, and apply presets to the open or selected photos", |ui| self.presets_panel(ui));
         ui::section(ui, "Auto", true, "One-click looks, worked out for each photo", |ui| self.auto_panel(ui));
@@ -8580,9 +8623,11 @@ impl App {
         if reveal {
             ui::set_section_open("Masks", true);
         }
-        ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you brush in  (K)", |ui| self.mask_panel(ui));
-        if reveal {
-            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        if !selection {
+            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you brush in  (K)", |ui| self.mask_panel(ui));
+            if reveal {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
         }
 
         // Switching the spot tool on opens this section and scrolls it into view.
@@ -8972,6 +9017,9 @@ impl App {
             || (self.guide_tool && (!space || self.guide_drag.is_some()));
         if (response.dragged_by(egui::PointerButton::Primary) && !spot_busy) || response.dragged_by(egui::PointerButton::Middle) {
             self.center -= response.drag_delta() * ppp / (dims * zoom);
+        }
+        if response.drag_stopped() && self.zoom.is_some() {
+            prefs::used("pan");
         }
         self.zoom = if zoom <= fit * 1.0001 { None } else { Some(zoom) };
 
@@ -9620,6 +9668,25 @@ impl App {
             }
         }
 
+        // Ctrl+, (Cmd+, on a Mac) opens and closes Settings; I shows and hides the photo info.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.toggle_settings();
+        }
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::I) && !i.modifiers.any()) {
+            prefs::set_flag("photo_info", !prefs::flag("photo_info", true));
+        }
+        if let Some(mut win) = self.settings_win.take() {
+            let backend = match self.render_state.adapter.get_info().backend {
+                wgpu::Backend::Metal => "Metal",
+                wgpu::Backend::Dx12 => "DirectX 12",
+                wgpu::Backend::Vulkan => "Vulkan",
+                wgpu::Backend::Gl => "OpenGL",
+                _ => "the graphics card",
+            };
+            if win.show(ctx, &mut self.ui_size, backend) {
+                self.settings_win = Some(win);
+            }
+        }
         // R switches crop mode on and off.
         if self.loaded.is_some() && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::R) && !i.modifiers.any()) {
             self.crop_mode = !self.crop_mode;

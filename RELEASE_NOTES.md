@@ -12,6 +12,14 @@
   stars photos have, with the same checks and rules as the window, instead of setting fixed
   ratings.
 
+- **Settings.** A gear in the top bar (or Ctrl+, / Cmd+,) opens Settings: how the photo is drawn
+  while you drag a slider (Automatic keeps it full size unless your computer can't keep up), the
+  size of buttons and text, space used by thumbnails, and where the AI tools run.
+- **Show photo info** (key I) hides the file details, the hint line and the graphics badge in the
+  top bar. The hint line also goes away by itself once you know the tricks.
+- **Clearer masks.** While you paint a mask, the Inspector says "Editing: Mask 1" with a Done
+  button, shows that mask's sliders first, and folds the whole-photo sliders away.
+
 ### Fixed
 - The mouse wheel over a slider scrolls the panel instead of moving the slider.
 - A version edited on the phone replaces its copy on the computer instead of appearing twice.

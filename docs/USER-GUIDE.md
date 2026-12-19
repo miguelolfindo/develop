@@ -90,8 +90,11 @@ are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be 
 ```
 
 - **Top bar:** the open photo's file name, camera, size and bit depth; while Develop is reading
-  new library photos, "Finding faces 37 of 410" with a **Pause** button; and which graphics system Develop is using
-  (Vulkan, DX12, Metal, OpenGL or WebGPU).
+  new library photos, "Finding faces 37 of 410" with a **Pause** button; which graphics system Develop is using
+  (Vulkan, DX12, Metal, OpenGL or WebGPU); and the gear that opens [Settings](#settings). Press
+  **I** to hide or show the photo's details and the graphics system (also in Settings, **Show photo
+  info**). The hint line "Double-click label to reset • Drag canvas to pan" goes away by itself
+  once you have done both a few times.
 - **Tabs:** **Folders** and **Faces & Metadata** choose what the left panel shows; **Inspector**
   shows or hides the right panel. The tab showing is highlighted and joins its panel; click it
   again to hide the panel (`[` and `]` do the same).
@@ -113,6 +116,24 @@ tab and the grid view for next time.
 Sections, in the Inspector and in Faces & Metadata, collapse and expand by clicking their titles.
 Develop remembers which are open for next time; the first time, they are all open.
 Double-clicking a slider's name puts it back to its default.
+
+### Settings
+
+Click the gear at the right of the top bar, or press **Ctrl+,** (**Cmd+,** on a Mac).
+
+- **Speed: Preview while dragging a slider.** **Automatic** (the default) draws the photo at full
+  size while you drag, and switches to a smaller, faster preview only when a change takes too long
+  to show on your computer; it measures again for each photo. **Always full size** stays sharp,
+  **Always faster** always uses the smaller preview. The photo is drawn sharp again as soon as you
+  let go.
+- **Display:** the size of buttons and text (on top of your display's own scaling; Ctrl + and
+  Ctrl − change it too), **Show photo info**, and **Show tips again** to bring back the hint line.
+- **Storage:** how much space the photo thumbnails and Quick rating measurements take, with
+  **Clear** for each. They are made again when needed; your photos, edits and stars are not
+  touched.
+- **Graphics:** which graphics system draws the photo, and where the AI tools (denoise, faces,
+  search, Quick rating) run: **Automatic** times both on your computer and uses the faster one, or
+  choose the graphics card or the processor. This one is used from the next time Develop starts.
 
 ---
 
@@ -790,6 +811,9 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
 
 - Click **Brush** (or press **K**) and paint on the photo. The first stroke starts **Mask 1**.
   Click again (or press **Esc**) when you are done.
+- While you paint, the top of the Inspector says **Editing: Mask 1** (the mask's name) with a
+  **Done** button, the mask's sliders come right below, and the sliders for the whole photo are
+  folded under **Whole photo** (click it to open them).
 - **+ New** starts another mask, with its own sliders. A photo can have up to 8 masks. Click a
   mask's name in the list to select it: painting and the sliders below act on the selected mask.
 - Each mask has **Temp**, **Tint**, **Exposure**, **Contrast**, **Highlights**, **Shadows**,
@@ -1015,6 +1039,8 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | F | Show / hide the faces on the photo, to name them |
 | Q | Retouch (spot removal) on / off |
 | K | Mask brush on / off |
+| I | Show / hide the photo info in the top bar |
+| Ctrl+, | Settings |
 | O | With the mask brush: show / hide the red overlay |
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
 | [ / ] | Show / hide the folder panel / inspector; in Retouch or with the mask brush, brush smaller / bigger |
@@ -1121,7 +1147,9 @@ Other `--name value` options set sliders for testing.
   of Develop, and that both can reach the folder. On a Mac, connect to the share in Finder before
   opening Develop.
 - **Graphics problems.** The top bar shows which graphics system Develop uses; updating the
-  graphics driver usually helps.
+  graphics driver usually helps. If the AI tools cause trouble, choose **The processor** under
+  Settings, Graphics.
+- **Dragging a slider feels slow.** In Settings, Speed, choose **Always faster**.
 - **macOS says the app is damaged or will not open.** See the README's
   [Installing on macOS](../README.md#installing-on-macos).
 
