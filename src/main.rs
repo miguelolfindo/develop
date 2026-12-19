@@ -48,6 +48,7 @@ mod spots {
 mod screen_map;
 mod paint;
 mod phone_helper;
+mod uploads;
 mod theme;
 use develop_engine::tone;
 use develop_engine::transform;
@@ -1344,6 +1345,12 @@ struct App {
     /// A shared library folder the user asked to stop sharing (the question showing).
     unshare_ask: Option<PathBuf>,
     share_result: Option<(String, bool)>,
+    /// Send to the server: the photos and the batch name being typed.
+    send_ask: Option<(Vec<PathBuf>, String)>,
+    /// Connect to a server with a code: address, code, address away from home.
+    connect_ask: Option<(String, String, String)>,
+    /// Filing for uploads: pattern, and the folder for photos with no date (None: skip them).
+    filing_ask: Option<(String, Option<String>)>,
     /// What the last Find more or Undo did, shown for a few seconds.
     regroup_note: Option<(String, std::time::Instant)>,
     /// The last faces added (Find more) are kept, so it can be undone.
@@ -1632,6 +1639,9 @@ impl App {
             share_ask: None,
             unshare_ask: None,
             share_result: None,
+            send_ask: None,
+            connect_ask: None,
+            filing_ask: None,
             dates_asked: None,
             move_plan: None,
             move_job: None,
@@ -2927,6 +2937,10 @@ impl App {
                     self.pending_version = Some((path.clone(), n));
                     self.start_loading(path, ctx);
                 }
+            }
+            Action::Send(targets) => {
+                uploads::refresh_rules();
+                self.send_ask = Some((targets, String::new()));
             }
             Action::DeleteVersion(path, n) => {
                 let mut versions = self.store.versions(&path).to_vec();
@@ -6022,7 +6036,230 @@ impl App {
             ui.label(ui::dim(&format!("{count} photo{} indexed", if count == 1 { "" } else { "s" }), 11.0));
         }
         ui.add_space(4.0);
+        self.uploads_panel(ui);
         open
+    }
+
+    /// Uploads to Develop server, under the library: how a send is doing, the filing, and
+    /// connecting this computer to a server.
+    fn uploads_panel(&mut self, ui: &mut egui::Ui) {
+        let p = uploads::progress();
+        let joined = uploads::joined_server();
+        let paired = uploads::paired();
+        if joined.is_none() && paired.is_none() {
+            ui.horizontal(|ui| {
+                ui.label(ui::dim("Develop server: not connected", 11.0));
+                if ui::button(ui, "Connect…", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.0), None)
+                    .on_hover_text("Send photos to Develop server on your file server: type a code from the server's page")
+                    .clicked()
+                {
+                    self.connect_ask = Some((String::new(), String::new(), String::new()));
+                }
+            });
+            return;
+        }
+        ui.label(egui::RichText::new("Uploads to the server").font(theme::font(11.5)).color(theme::TEXT));
+        ui.horizontal(|ui| {
+            {
+                if ui::button(ui, "Connect…", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.0), None).on_hover_text("Connect with a code from the server's page, and set its address for away from home").clicked() {
+                    let (server, away) = paired.clone().unwrap_or_else(|| (joined.clone().unwrap_or_default(), String::new()));
+                    self.connect_ask = Some((server, String::new(), away));
+                }
+                if ui::button(ui, "Filing…", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.0), None).on_hover_text("How photos sent to the server are filed into folders (the same for your phone)").clicked() {
+                    uploads::refresh_rules();
+                    let r = uploads::rules().unwrap_or_default();
+                    self.filing_ask = Some((r.pattern.unwrap_or_default(), r.no_date_folder));
+                }
+            }
+        });
+        if p.running {
+            ui.add(egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32).desired_height(6.0).fill(theme::TEAL));
+            ui.label(ui::dim(&format!("Sending {} of {}", (p.done + 1).min(p.total), p.total), 11.0));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        } else if p.total > 0 {
+            let mut parts = vec![format!("{} sent", p.saved)];
+            if p.already > 0 {
+                parts.push(format!("{} there already", p.already));
+            }
+            if p.skipped > 0 {
+                parts.push(format!("{} skipped (no date)", p.skipped));
+            }
+            if p.failed > 0 {
+                parts.push(format!("{} not sent", p.failed));
+            }
+            ui.label(ui::dim(&parts.join("  •  "), 11.0));
+        }
+        if let Some(problem) = p.problem.or_else(uploads::note) {
+            ui.label(egui::RichText::new(problem).font(theme::font(11.0)).color(theme::ACCENT));
+        }
+    }
+
+    /// The dialogs for uploads: send, connect, and filing.
+    fn upload_windows(&mut self, ctx: &egui::Context) {
+        if let Some((photos, mut name)) = self.send_ask.clone() {
+            let rules = uploads::rules();
+            let (mut send, mut cancel) = (false, false);
+            let title = if photos.len() == 1 { "Send to the server".to_owned() } else { format!("Send {} photos to the server", photos.len()) };
+            egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                match &rules {
+                    None => {
+                        ui.label(uploads::note().unwrap_or_else(|| "Asking the server…".to_owned()));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                    }
+                    Some(r) if r.folder.is_none() => {
+                        ui.label("The server has no upload folder yet. Choose one on the server's page, under Uploads, then try again.");
+                    }
+                    Some(r) if !r.writable => {
+                        ui.label("The server can't write to its upload folder. Its page, under Uploads, says how to give it one folder it may write to.");
+                    }
+                    Some(r) => {
+                        let on_server = photos.iter().filter(|p| uploads::on_server(p)).count();
+                        if on_server == photos.len() {
+                            ui.label("These photos are on the server already: their folder is in the library there.");
+                        } else {
+                            ui.label("Copies go to the server's upload folder. Your photos here stay as they are, and nothing on the server is replaced.");
+                            if on_server > 0 {
+                                ui.label(ui::dim(&format!("{on_server} of them are on the server already and are left out."), 11.5));
+                            }
+                            if r.pattern.as_deref().is_some_and(|p| p.contains("{name}")) {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Name for this batch");
+                                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("for example Beach trip").desired_width(200.0));
+                                });
+                            }
+                            if let Some(first) = photos.iter().find(|p| !uploads::on_server(p)) {
+                                ui.add_space(6.0);
+                                let shown = match uploads::preview(&name, first) {
+                                    Some(path) => path,
+                                    None => {
+                                        uploads::ask_preview(&name, first);
+                                        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                                        "…".to_owned()
+                                    }
+                                };
+                                ui.label(ui::dim(&format!("For example: {shown}"), 11.5));
+                            }
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ready = rules.as_ref().is_some_and(|r| r.folder.is_some() && r.writable) && photos.iter().any(|p| !uploads::on_server(p));
+                    if ready {
+                        send = ui::button(ui, "Send", egui::vec2(90.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
+                    }
+                    cancel = ui::button(ui, if ready { "Cancel" } else { "Close" }, egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked();
+                });
+            });
+            if send {
+                uploads::send(photos.into_iter().filter(|p| !uploads::on_server(p)).collect(), name);
+                self.send_ask = None;
+            } else if cancel {
+                self.send_ask = None;
+            } else if let Some(ask) = &mut self.send_ask {
+                ask.1 = name;
+            }
+        }
+        if let Some((mut server, mut code, mut away)) = self.connect_ask.clone() {
+            let (mut connect, mut close, mut forget) = (false, false, false);
+            egui::Window::new("Connect to Develop server").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                ui.set_max_width(470.0);
+                ui.label("On the server's page (open its address in a browser), press \u{201c}Make a code\u{201d} under Phones and type the code here.");
+                ui.add_space(8.0);
+                egui::Grid::new("connect").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                    ui.label("Server address");
+                    ui.add(egui::TextEdit::singleline(&mut server).hint_text("the address you open its page at").desired_width(240.0));
+                    ui.end_row();
+                    ui.label("Code");
+                    ui.add(egui::TextEdit::singleline(&mut code).desired_width(120.0));
+                    ui.end_row();
+                    ui.label("Away from home");
+                    ui.add(egui::TextEdit::singleline(&mut away).hint_text("optional").desired_width(240.0));
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.label(ui::dim("Away from home: turn on Remote access on the server's page, install Tailscale on this computer and sign in with the same account, then type the server's name shown there, with the port (8740 unless you changed it). At home the first address is used.", 11.0));
+                if let Some(note) = uploads::note() {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(note).font(theme::font(11.0)).color(theme::ACCENT));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    connect = ui::button(ui, "Connect", egui::vec2(90.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
+                    close = ui::button(ui, "Close", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked();
+                    if uploads::paired().is_some() {
+                        forget = ui::button(ui, "Disconnect", egui::vec2(0.0, 28.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Forget the code-based connection on this computer").clicked();
+                    }
+                });
+            });
+            if connect && !server.trim().is_empty() && !code.trim().is_empty() {
+                uploads::pair(&uploads::address(&server), &code, &uploads::address(&away));
+                self.connect_ask = None;
+            } else if close {
+                self.connect_ask = None;
+            } else if forget {
+                uploads::unpair();
+                self.connect_ask = None;
+            } else if let Some(ask) = &mut self.connect_ask {
+                *ask = (server, code, away);
+            }
+        }
+        if let Some((mut pattern, mut no_date)) = self.filing_ask.clone() {
+            let (mut save, mut close) = (false, false);
+            egui::Window::new("Filing photos sent to the server").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                ui.set_max_width(470.0);
+                let folder = uploads::rules().and_then(|r| r.folder).unwrap_or_else(|| "the upload folder (choose it on the server's page)".to_owned());
+                ui.label(format!("Photos go into {folder}, in folders made from each photo's capture date. Your phone uses the same filing."));
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, value) in [("No folders", ""), ("Year", "{year}"), ("Year / month", "{year}/{month}"), ("Year / month / day", "{year}/{month}/{day}"), ("Year / month / name", "{year}/{month}/{name}")] {
+                        if ui.selectable_label(pattern == value, label).clicked() {
+                            pattern = value.to_owned();
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Folders");
+                    ui.add(egui::TextEdit::singleline(&mut pattern).hint_text("straight into the upload folder").desired_width(260.0));
+                });
+                ui.label(ui::dim("Use {year}, {month}, {day} and {name} (the name you give each batch), with your own folder names between slashes.", 11.0));
+                ui.add_space(8.0);
+                let mut into = no_date.is_some();
+                ui.horizontal(|ui| {
+                    ui.label("Photos with no date");
+                    ui.radio_value(&mut into, false, "Don't send them");
+                    ui.radio_value(&mut into, true, "Put them in");
+                    if into {
+                        let mut f = no_date.clone().unwrap_or_else(|| "No date".to_owned());
+                        ui.add(egui::TextEdit::singleline(&mut f).desired_width(110.0));
+                        no_date = Some(f);
+                    } else {
+                        no_date = None;
+                    }
+                });
+                if let Some(note) = uploads::note() {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(note).font(theme::font(11.0)).color(theme::ACCENT));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    save = ui::button(ui, "Save", egui::vec2(90.0, 28.0), ui::Look::primary(), theme::font(12.5), None).clicked();
+                    close = ui::button(ui, "Cancel", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked();
+                });
+            });
+            if save {
+                let pattern = Some(pattern.trim().to_owned()).filter(|p| !p.is_empty());
+                uploads::save_rules(pattern, no_date.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()));
+                self.filing_ask = None;
+            } else if close {
+                self.filing_ask = None;
+            } else {
+                self.filing_ask = Some((pattern, no_date));
+            }
+        }
     }
 
     /// The Faces & Metadata panel: the open photo's keywords, people and suggestions; the people
@@ -9201,6 +9438,16 @@ impl App {
                         if let Some(top) = self.explorer.share_request.take() {
                             self.share_ask = Some(top);
                         }
+                        if let Some(dir) = self.explorer.send_request.take() {
+                            let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && develop_engine::files::is_supported(p)).collect();
+                            photos.sort();
+                            if photos.is_empty() {
+                                self.share_result = Some(("There are no photos in that folder (its subfolders are sent one at a time).".to_owned(), false));
+                            } else {
+                                uploads::refresh_rules();
+                                self.send_ask = Some((photos, String::new()));
+                            }
+                        }
                         if let Some((f, add)) = self.explorer.library_change.take() {
                             if add {
                                 self.library.add_folder(f, ui.ctx());
@@ -9357,6 +9604,7 @@ impl App {
         self.export_window(ctx);
         self.move_windows(ctx);
         self.share_windows(ctx);
+        self.upload_windows(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
         if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {

@@ -1126,6 +1126,19 @@ impl Filmstrip {
             let back = egui::Rect::from_min_size(card.min + egui::vec2(5.0, 5.0), label.size() + egui::vec2(8.0, 3.0));
             painter.rect(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(badge_color, 0.45)));
             painter.galley(back.min + egui::vec2(4.0, 1.5), label, badge_color);
+            // Where the photo is, once there is a server: only here, on the server, or both.
+            if let Some(place) = crate::uploads::place(&item.path).filter(|_| d.card >= 80.0) {
+                let (text, color) = match place {
+                    crate::uploads::Place::ThisPc => ("THIS PC", theme::FADED),
+                    crate::uploads::Place::Server => ("SERVER", theme::TEAL),
+                    crate::uploads::Place::Both => ("BOTH", theme::TEAL),
+                };
+                let galley = painter.layout_no_wrap(text.to_owned(), theme::bold(8.0), color);
+                let pill = egui::Rect::from_min_size(egui::pos2(back.max.x + 4.0, back.min.y), egui::vec2(galley.size().x + 8.0, back.height()));
+                let fill = if place == crate::uploads::Place::Both { theme::tint(theme::TEAL, 0.25) } else { egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0) };
+                painter.rect(pill, 3.0, fill, egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)));
+                painter.galley(egui::pos2(pill.min.x + 4.0, pill.center().y - galley.size().y * 0.5), galley, color);
+            }
             if is_edited {
                 // "Edited" mark, top right: a dark disc with two little sliders.
                 let c = card.right_top() + egui::vec2(-13.0, 13.0);
@@ -1318,6 +1331,8 @@ pub enum Action {
     OpenVersion(PathBuf, usize),
     /// Delete this photo's saved version number n.
     DeleteVersion(PathBuf, usize),
+    /// Send these photos to Develop server.
+    Send(Vec<PathBuf>),
 }
 
 /// Whether the photo has every part of `search` in its file name, keywords or people (see
@@ -1357,6 +1372,13 @@ pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy:
     if ui.button(export).clicked() {
         action = Some(Action::Export(targets.to_vec()));
         ui.close_menu();
+    }
+    if crate::uploads::available() {
+        let send = if targets.len() > 1 { format!("Send {} photos to the server…", targets.len()) } else { "Send to the server…".to_owned() };
+        if ui.button(send).on_hover_text("Copy into the upload folder on Develop server, filed as set in the Library panel").clicked() {
+            action = Some(Action::Send(targets.to_vec()));
+            ui.close_menu();
+        }
     }
     let any_raw = targets.iter().any(|p| is_raw(p) && extension_of(p) != "dng");
     let to_dng = if targets.len() > 1 { format!("Convert {} photos to DNG…", targets.len()) } else { "Convert to DNG…".to_owned() };

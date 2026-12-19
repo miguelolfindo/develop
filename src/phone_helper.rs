@@ -127,6 +127,7 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                     st.problem = None;
                 }
                 crate::timing(&format!("phone helper: joined the server at {}", joined.server), std::time::Instant::now());
+                crate::uploads::set_joined(&joined.server, &joined.key, joined.folders.iter().map(|f| f.1.clone()).collect());
                 let edits_stop = Arc::new(AtomicBool::new(false));
                 {
                     let (joined, controls, status, edits_stop) = (joined.clone(), controls.clone(), status.clone(), edits_stop.clone());
