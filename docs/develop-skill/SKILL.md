@@ -54,10 +54,11 @@ non-destructive and the original raw file is never touched.
   `start = next_start` until `next_start` is null. Add `focus: true` to measure focus at full size.
   When culling, group bursts by `taken`: frames seconds apart are one burst; a minute or more
   apart are usually different shots, even when they look alike.
-- `cull_photos(folder)`: rate a whole folder by focus. Call it until `status` is `done` (each
-  call measures for about 35 seconds; measurements are kept), read the bursts marked `check`,
-  then call it again with `apply: true` to save the ratings. Use this for culling, not
-  `check_photos`.
+- `cull_photos(folder, checks)`: Quick rating. Photos that pass every check (focus, exposure,
+  burst, edge) get one more star on top of their stars, at most 5; each check counts once per
+  photo. Call it until `status` is `done` (each call measures for about 35 seconds; measurements
+  are kept), tell the user what it would do, then call it again with `apply: true`.
+  `remove_quick_stars: true` takes those stars off again.
 - `auto_white_balance(paths)`: Develop sets white balance itself: from the neutral areas when there
   are enough, else from skin when there are faces (right for firelight and tungsten). Temperature
   and tint only, never exposure. Use it instead of adjusting temperature by hand; look at the
@@ -157,14 +158,14 @@ Make one or two changes, preview, and repeat. Three small rounds beat one big gu
 ## Workflows
 
 ### Culling and rating
-1. For focus, call `cull_photos(folder)` until `status` is `done`. Do not re-read or keep the
-   measuring replies; only the final one matters.
-2. Look only at the bursts with a `check` note: `check_focus` on the keeper (its crop shows
-   whether the sharp part is the subject) and change a suggestion with `set_rating` if needed.
-3. Call `cull_photos(folder, apply: true)` to save the ratings, then `list_photos(folder,
-   min_rating: 4)` for the keepers to edit. Tell the user how many photos got each rating.
-4. For things focus cannot judge (eyes closed, expression), preview the keepers small (e.g.
-   `long_edge` 512). Common scale: 1 reject-but-keep, 3 usable, 4 good, 5 portfolio.
+1. Call `cull_photos(folder, checks)` until `status` is `done` (checks such as focus and burst;
+   ask the user which they want). Do not re-read or keep the measuring replies; only the final
+   one matters.
+2. Tell the user how many photos would get a star and how many pass each check. If they agree,
+   call it again with `apply: true`.
+3. Never give stars a meaning of your own (such as 1 for a reject or 4 for a keeper): people use
+   stars in their own way. Set a rating with `set_rating` only when the user tells you which
+   number to use.
 
 ### Correcting colour
 1. `auto_white_balance` on the photos (a list of paths; call again while `remaining` is above 0).

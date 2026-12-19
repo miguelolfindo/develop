@@ -8,6 +8,9 @@
   works without Develop server.
 - **Quick rating from the phone.** With Develop server, a computer running Develop that has joined
   the server does a Quick rating the phone asks for.
+- **AI assistants use Quick rating too.** The `cull_photos` tool now adds a star on top of the
+  stars photos have, with the same checks and rules as the window, instead of setting fixed
+  ratings.
 
 ### Fixed
 - The mouse wheel over a slider scrolls the panel instead of moving the slider.

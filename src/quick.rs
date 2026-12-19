@@ -268,6 +268,8 @@ pub struct Outcome {
     /// For each photo (in the order given): the new checks it passed, when it passed all of
     /// them; None when it fails one, has no new checks, or was not measured.
     pub results: Vec<Option<Vec<String>>>,
+    /// For each photo, the ticked checks it passes (counted before or not).
+    pub passed: Vec<Vec<String>>,
     pub per_check: HashMap<String, usize>,
     /// Photos for which every ticked check had counted already.
     pub counted_already: usize,
@@ -279,7 +281,7 @@ pub struct Outcome {
 
 /// Work out the outcome for `photos` (measurement, checks counted before, stars now).
 pub fn outcome(photos: &[(Option<&Measured>, Vec<String>, u8)], ticked: &[&str], s: Strictness) -> Outcome {
-    let mut out = Outcome { results: vec![None; photos.len()], ..Default::default() };
+    let mut out = Outcome { results: vec![None; photos.len()], passed: vec![Vec::new(); photos.len()], ..Default::default() };
     let measured: Vec<(usize, &Measured)> = photos.iter().enumerate().filter_map(|(i, p)| p.0.map(|m| (i, m))).collect();
     let best_of_burst: HashMap<usize, bool> = if ticked.contains(&"burst") {
         let list: Vec<&Measured> = measured.iter().map(|(_, m)| *m).collect();
@@ -302,6 +304,7 @@ pub fn outcome(photos: &[(Option<&Measured>, Vec<String>, u8)], ticked: &[&str],
         for &c in ticked {
             if pass(c) {
                 *out.per_check.entry(c.to_owned()).or_default() += 1;
+                out.passed[i].push(c.to_owned());
             }
         }
         let new: Vec<String> = ticked.iter().filter(|c| !counted.iter().any(|k| k == *c)).map(|c| c.to_string()).collect();
@@ -386,7 +389,7 @@ fn eyes_width(rgb: &[u16], width: u32, height: u32, x: u32, y: u32, side: u32) -
     crate::focus::edge_width_in(&small, out, out, 0, 0, out)
 }
 
-fn measure_photo(photo: &Path) -> Result<Measured, String> {
+pub fn measure_photo(photo: &Path) -> Result<Measured, String> {
     let gpu = crate::mcp::gpu()?;
     let mut opened = crate::mcp::open_photo(photo, 0.0)?;
     let (levels, compensation) = (opened.levels, opened.exposure_compensation);
@@ -455,7 +458,7 @@ pub fn load_cache() -> HashMap<PathBuf, (String, Measured)> {
     out
 }
 
-fn save_cache(cache: &HashMap<PathBuf, (String, Measured)>) {
+pub fn save_cache(cache: &HashMap<PathBuf, (String, Measured)>) {
     let Some(file) = cache_file() else { return };
     let text: String = cache.iter().map(|(p, (k, m))| format!("{}\n", m.to_json(k, p))).collect();
     let tmp = file.with_extension("jsonl.tmp");

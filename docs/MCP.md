@@ -311,7 +311,7 @@ which returns an image.
 | `restore_version` | Make a saved version the current edit (itself saved as an AI version) | `path`, `name` |
 | `check_photo` | Render the photo with its edit and measure it: histogram, clipping, contrast, colour cast, colours, sharpness, plus plain-language notes | `path`, `long_edge` (256-2000, default 800) |
 | `check_photos` | Measure many photos at once and return one short row per photo: when it was taken, rating, edited, sharpness (`detail`), mean brightness, clipping and the colour cast in neutral areas; with `focus: true`, also the full-size focus measurement. Up to `count` photos per call; call again with `next_start` until it is null | `folder` or `paths`, `start` (default 0), `count` (1-60, default 30), `long_edge` (256-2000, default 512), `focus` (default false) |
-| `cull_photos` | Rate a whole folder by focus: group the photos into bursts by capture time and suggest 4 stars for each burst's sharpest frame, 3 for frames nearly as sharp and 1 for the rest. Returns one short row per burst, with those worth a look marked; `apply: true` saves the ratings. A large folder takes several calls while it measures (status `measuring`); measurements are kept | `folder`, `apply` (default false), `replace_ratings` (default false), `gap_seconds` (default 60), `sharp_px` (3.5), `near_px` (0.5), `soft_px` (5.5) |
+| `cull_photos` | Quick rating: one more star, on top of the photo's stars (at most 5), for photos that pass every given check (focus, exposure, burst, edge); each check counts once per photo. Reports first; `apply: true` adds the stars; `remove_quick_stars: true` takes off only Quick rating's stars. A large folder takes several calls while it measures (status `measuring`); measurements are kept | `folder` or `paths`, `checks` (default focus and burst), `strictness` (relaxed, normal, strict), `apply` (default false), `remove_quick_stars` |
 | `auto_white_balance` | Let Develop set the white balance itself, as the **Auto** button does: from the neutral areas when enough of the picture is grey or white, else from skin when there are faces (firelight, tungsten); temperature (and tint) only, never exposure. Saved in the photo's AI version. With `from: "skin"` it does what the **Skin** button does instead: goes by the faces only, temperature for skin colour strength and tint for skin hue. Returns per photo the temperature, tint, the method, readings before and after, and a `check` note when worth a look. About a second per photo, four at a time | `paths` (or `path`), `from` (`auto` or `skin`, default `auto`) |
 | `check_focus` | Measure focus on the full-size photo and return a 100% crop (512 x 512 px) of its sharpest area | `path`, `include_crop` (default true) |
 | `render_preview` | Render the photo with its edit and return the picture | `path`, `long_edge` (256-3000, default 1024) |
@@ -506,33 +506,31 @@ shots): a frame clearly softer than its neighbours missed focus or moved. They a
 photo as edited, so sharpening, texture and clarity make edges steeper, and very noisy photos read
 less reliably.
 
-### Culling a folder: cull_photos
+### Quick rating: cull_photos
 
-Rating a shoot by focus is mostly arithmetic, so Develop does it and the assistant only reviews.
-`cull_photos` measures every photo's focus as above (about a second or two per photo; a call stops
-after about 35 seconds with `status: "measuring"`, so a large folder takes several calls with the
-same arguments). The measurements are kept in the settings folder until the photo or its edit
-changes, so calling again, even in a new session, measures nothing twice.
+`cull_photos` is Quick rating, the same as in Develop's window. Photos that pass every check given
+get one more star on top of the stars they have, at most 5. It never sets stars to a fixed number:
+what stars mean is up to the user.
 
-When everything is measured (`status: "done"`), it groups the photos into **bursts**: frames taken
-within `gap_seconds` (60) of the one before. In each burst:
-
-| Stars | Which frames |
+| Check | Passes when |
 |---|---|
-| 4 | The sharpest frame, if its edge width is at most `soft_px` (5.5) |
-| 3 | Frames at most `sharp_px` (3.5) wide and within `near_px` (0.5) of the sharpest |
-| 1 | Everything else, including whole bursts where even the sharpest frame is soft |
+| `focus` | Sharp on the eyes when there is a face, otherwise on the sharpest part. Bigger pictures and higher ISO are allowed a little more softness |
+| `exposure` | Not too bright or too dark to bring back; judged on the whole frame, so silhouettes pass |
+| `burst` | The best of near-identical shots taken a few seconds apart (or a photo on its own) |
+| `edge` | No main face cut by the edge of the frame |
 
-It returns one row per burst (first and last file, number of frames, when, the keeper and its edge
-width, the 3-star frames) and a `check` note on bursts worth a look: a keeper that is only
-slightly sharp, a sharpest area near the edge of the frame (perhaps the background, not the
-subject), two frames almost equally sharp, or a soft burst close to the limit. An assistant that
-can see images can open those keepers with `check_focus`. Nothing is rated until it is called with
-`apply: true`; photos that already have a rating keep it unless `replace_ratings: true`.
+`checks` defaults to focus and burst, and `strictness` (relaxed, normal or strict) to normal. Eyes
+open is not available yet: it needs a download that is not part of Develop.
 
-A 400-photo folder takes about 10-15 minutes to measure (longer while a local AI model is using the
-same graphics card) and then rates in one call, instead of the assistant reading and rating 20 rows
-at a time.
+- Each check counts once per photo, ever: calling again with the same checks adds nothing, and a
+  check added later can add one more star. The photo's `.dvlp` file remembers which checks counted.
+- Measuring takes a few seconds per photo. A call stops after about 35 seconds with
+  `status: "measuring"`, so a large folder takes several calls with the same arguments. The
+  measurements are kept in the settings folder until the photo or its edit changes.
+- With `status: "done"` it reports how many photos would get a star, how many pass each check,
+  and one row per photo (stars before, checks passed, whether it gets a star, checks counted
+  before). Nothing changes until it is called with `apply: true`.
+- `remove_quick_stars: true` takes off every star Quick rating gave the photos, and only those.
 
 ## Good practice
 

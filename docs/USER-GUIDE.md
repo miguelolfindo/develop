@@ -989,7 +989,7 @@ An assistant can also search your library (by keyword, person, file name or desc
 keywords, suggest keywords from what is in a photo, and list the people you have named.
 
 Setup for each AI app, every tool and setting, good practice and privacy notes are in
-**[MCP.md](MCP.md)** (including `check_photos`, which lets an assistant measure a whole folder at once; focus checks that measure the full-size photo and show the assistant its sharpest area at 100%; `cull_photos`, which rates a whole shoot by focus, keeping the sharpest frame of each burst; and a skin-tone reading, so an assistant can judge white balance from people's faces in firelight or tungsten, where nothing in the picture is grey), and a ready-made guide to give your assistant is in
+**[MCP.md](MCP.md)** (including `check_photos`, which lets an assistant measure a whole folder at once; focus checks that measure the full-size photo and show the assistant its sharpest area at 100%; `cull_photos`, which runs Quick rating; and a skin-tone reading, so an assistant can judge white balance from people's faces in firelight or tungsten, where nothing in the picture is grey), and a ready-made guide to give your assistant is in
 **[develop-skill](develop-skill/SKILL.md)**.
 
 ---

@@ -140,8 +140,6 @@ struct Server {
     /// next request).
     rounds: std::collections::HashMap<PathBuf, Round>,
     last_call: Option<std::time::Instant>,
-    /// Focus measurements kept between calls and runs (see `cull.rs`), read when first needed.
-    focus_cache: Option<crate::cull::Cache>,
 }
 
 /// The AI edits on a photo in one request: the version they go into (found by its time stamp,
@@ -162,7 +160,7 @@ pub const AI_PREFIX: &str = "AI · ";
 
 impl Server {
     fn new() -> Self {
-        Self { store: settings::Store::load(), presets: settings::Presets::load(), client: "assistant".into(), rounds: Default::default(), last_call: None, focus_cache: None }
+        Self { store: settings::Store::load(), presets: settings::Presets::load(), client: "assistant".into(), rounds: Default::default(), last_call: None }
     }
 
     /// THE RULE FOR AI EDITS, enforced here whatever the assistant is told:
@@ -508,117 +506,108 @@ impl Server {
                 }))
             }
             "cull_photos" => {
-                let folder = PathBuf::from(args["folder"].as_str().ok_or("folder is required")?);
-                if !folder.is_dir() {
-                    return Err(format!("{} is not a folder", folder.display()));
-                }
-                self.store.load_folder_fresh(&folder);
-                let mut all: Vec<PathBuf> = std::fs::read_dir(&folder)
-                    .map_err(|e| e.to_string())?
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| crate::filmstrip::is_raw(p) || is_picture(p))
-                    .collect();
-                all.sort();
-                let rules = crate::cull::Rules {
-                    gap: args["gap_seconds"].as_u64().unwrap_or(60).clamp(1, 3600) as i64,
-                    sharp: args["sharp_px"].as_f64().unwrap_or(3.5).clamp(2.0, 10.0) as f32,
-                    near: args["near_px"].as_f64().unwrap_or(0.5).clamp(0.0, 5.0) as f32,
-                    soft: args["soft_px"].as_f64().unwrap_or(5.5).clamp(2.0, 20.0) as f32,
+                // Quick rating (see quick.rs): photos that pass every ticked check not counted for
+                // them yet get one star on top of their stars, at most 5. Stars keep the user's
+                // meaning: nothing is ever set to a fixed number.
+                let all: Vec<PathBuf> = if let Some(folder) = args["folder"].as_str() {
+                    let folder = PathBuf::from(folder);
+                    if !folder.is_dir() {
+                        return Err(format!("{} is not a folder", folder.display()));
+                    }
+                    self.store.load_folder_fresh(&folder);
+                    let mut all: Vec<PathBuf> = std::fs::read_dir(&folder)
+                        .map_err(|e| e.to_string())?
+                        .filter_map(|e| e.ok().map(|e| e.path()))
+                        .filter(|p| crate::filmstrip::is_raw(p) || is_picture(p))
+                        .collect();
+                    all.sort();
+                    all
+                } else {
+                    self.photos(args)?
                 };
-                let cache = self.focus_cache.get_or_insert_with(crate::cull::Cache::load);
-                // Measure what is not kept yet, a few at a time, for up to BATCH_SECONDS.
+                if args["remove_quick_stars"].as_bool().unwrap_or(false) {
+                    let had = all.iter().filter(|p| self.store.checks(p).stars > 0).count();
+                    for p in &all {
+                        self.store.remove_quick_stars(p);
+                    }
+                    self.store.flush(true);
+                    return text(json!({ "status": "done", "photos_with_quick_rating_stars_removed": had }));
+                }
+                let mut checks: Vec<String> = match args["checks"].as_array() {
+                    Some(list) => list.iter().filter_map(|c| c.as_str()).map(str::to_owned).collect(),
+                    None => vec!["focus".into(), "burst".into()],
+                };
+                checks.dedup();
+                if let Some(bad) = checks.iter().find(|c| !crate::quick::CHECKS.iter().any(|(n, ..)| n == c)) {
+                    return Err(format!("unknown check {bad}: use focus, exposure, burst or edge"));
+                }
+                if checks.iter().any(|c| !crate::quick::available(c)) {
+                    return Err("eyes (eyes open) needs a download that is not part of Develop yet; leave it out".into());
+                }
+                if checks.is_empty() {
+                    return Err("give at least one check".into());
+                }
+                let strictness = match args["strictness"].as_str().unwrap_or("normal") {
+                    s @ ("relaxed" | "normal" | "strict") => crate::quick::Strictness::from_name(s),
+                    other => return Err(format!("strictness must be relaxed, normal or strict, not {other}")),
+                };
+                // Measure what is not kept yet, one at a time, for up to BATCH_SECONDS.
+                let mut cache = crate::quick::load_cache();
                 let keys: Vec<String> = all.iter().map(|p| crate::cull::key(p)).collect();
-                let todo: Vec<usize> = (0..all.len()).filter(|&i| cache.get(&all[i], &keys[i]).is_none()).collect();
+                let kept = |cache: &std::collections::HashMap<PathBuf, (String, crate::quick::Measured)>, i: usize| cache.get(&all[i]).filter(|(k, _)| *k == keys[i]).map(|(_, m)| m.clone());
                 let started = std::time::Instant::now();
-                let mut failed = Vec::new();
-                let mut measured_now = 0;
-                for (n, group) in todo.chunks(4).enumerate() {
+                let (mut failed, mut measured_now) = (Vec::new(), 0);
+                for i in 0..all.len() {
+                    if kept(&cache, i).is_some() {
+                        continue;
+                    }
                     if started.elapsed().as_secs() >= BATCH_SECONDS {
                         break;
                     }
-                    let results: Vec<Result<Value, String>> = std::thread::scope(|s| {
-                        let handles: Vec<_> = group
-                            .iter()
-                            .enumerate()
-                            .map(|(i, &k)| {
-                                let p = &all[k];
-                                s.spawn(move || measure_photo(p, 256, n * 4 + i + 1, true, false).map(|r| r.0))
-                            })
-                            .collect();
-                        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("measuring failed".into()))).collect()
-                    });
-                    for (&k, result) in group.iter().zip(results) {
-                        let path = &all[k];
-                        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                        match result {
-                            Ok(r) if r["focus"].is_object() => {
-                                let f = &r["focus"];
-                                let num = |v: &Value| v.as_f64().map(|v| v as f32);
-                                let at = match (num(&f["sharpest_at"][0]), num(&f["sharpest_at"][1])) {
-                                    (Some(x), Some(y)) => Some([x, y]),
-                                    _ => None,
-                                };
-                                let measured = crate::cull::Measured {
-                                    taken: crate::filmstrip::capture_date(path),
-                                    sharpest: num(&f["sharpest_edge_px"]),
-                                    median: num(&f["median_edge_px"]),
-                                    at,
-                                };
-                                cache.put(path, keys[k].clone(), measured);
-                                measured_now += 1;
-                            }
-                            Ok(_) => failed.push(format!("{file}: focus could not be measured")),
-                            Err(e) => failed.push(format!("{file}: {e}")),
+                    match crate::quick::measure_photo(&all[i]) {
+                        Ok(m) => {
+                            cache.insert(all[i].clone(), (keys[i].clone(), m));
+                            measured_now += 1;
                         }
+                        Err(e) => failed.push((i, e)),
                     }
                 }
-                cache.save();
-                let shots: Vec<(usize, crate::cull::Measured)> = (0..all.len()).filter_map(|i| cache.get(&all[i], &keys[i]).map(|m| (i, m.clone()))).collect();
-                if shots.len() + failed.len() < all.len() {
+                crate::quick::save_cache(&cache);
+                let measured: Vec<Option<crate::quick::Measured>> = (0..all.len()).map(|i| kept(&cache, i)).collect();
+                let name = |i: usize| all[i].file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let done = measured.iter().filter(|m| m.is_some()).count();
+                let failed_rows: Vec<String> = failed.iter().map(|(i, e)| format!("{}: {e}", name(*i))).collect();
+                if done + failed.len() < all.len() {
                     return text(json!({
                         "status": "measuring",
-                        "measured": shots.len(),
+                        "measured": done,
                         "total": all.len(),
-                        "remaining": all.len() - shots.len(),
+                        "remaining": all.len() - done - failed.len(),
                         "measured_this_call": measured_now,
-                        "failed": failed,
-                        "next": "Call cull_photos again with the same folder to continue. Measurements are kept, so nothing is measured twice; you do not need to remember anything from this reply.",
+                        "failed": failed_rows,
+                        "next": "Call cull_photos again with the same arguments to continue. Measurements are kept, so nothing is measured twice.",
                     }));
                 }
-                let measured: Vec<crate::cull::Measured> = shots.iter().map(|(_, m)| m.clone()).collect();
-                let bursts = crate::cull::cull(&measured, &rules);
+                let ticked: Vec<&str> = checks.iter().map(String::as_str).collect();
+                let rows_in: Vec<(Option<&crate::quick::Measured>, Vec<String>, u8)> = (0..all.len()).map(|i| (measured[i].as_ref(), self.store.checks(&all[i]).counted, self.store.rating(&all[i]))).collect();
+                let o = crate::quick::outcome(&rows_in, &ticked, strictness);
                 let apply = args["apply"].as_bool().unwrap_or(false);
-                let replace = args["replace_ratings"].as_bool().unwrap_or(false);
-                let (mut counts, mut kept, mut changed) = ([0usize; 6], 0, 0);
                 let mut rows = Vec::new();
-                let name = |i: usize| all[shots[i].0].file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                for burst in &bursts {
-                    for (&i, &stars) in burst.photos.iter().zip(&burst.stars) {
-                        counts[stars as usize] += 1;
-                        if apply {
-                            let path = &all[shots[i].0];
-                            let current = self.store.rating(path);
-                            if current != 0 && !replace {
-                                kept += 1;
-                            } else if current != stars {
-                                self.store.set_rating(path, stars);
-                                changed += 1;
-                            }
-                        }
+                let mut added = 0;
+                for i in 0..all.len() {
+                    let gets = o.results[i].is_some();
+                    let mut star = gets && rows_in[i].2 < 5;
+                    if apply && gets {
+                        star = self.store.add_quick_star(&all[i], o.results[i].as_ref().unwrap());
+                        added += star as usize;
                     }
-                    let first = burst.photos[0];
-                    let last = *burst.photos.last().unwrap_or(&first);
-                    let seconds: Vec<String> = burst.photos.iter().zip(&burst.stars).filter(|(_, s)| **s == 3).map(|(i, _)| name(*i)).collect();
-                    let keeper = burst.photos.iter().zip(&burst.stars).find(|(_, s)| **s == 4).map(|(i, _)| *i);
+                    let counted = &rows_in[i].1;
                     rows.push(json!([
-                        name(first),
-                        if last == first { Value::Null } else { json!(name(last)) },
-                        burst.photos.len(),
-                        measured[first].taken,
-                        keeper.map(name),
-                        burst.best.and_then(|b| measured[b].sharpest).map(|w| (w as f64 * 100.0).round() / 100.0),
-                        seconds,
-                        if burst.check.is_empty() { Value::Null } else { json!(burst.check.join("; ")) },
+                        name(i),
+                        rows_in[i].2,
+                        o.passed[i],
+                        if measured[i].is_none() { json!("not measured") } else if star { json!(true) } else { json!(false) },
+                        if counted.is_empty() { Value::Null } else { json!(counted) },
                     ]));
                 }
                 if apply {
@@ -626,21 +615,23 @@ impl Server {
                 }
                 let mut report = json!({
                     "status": "done",
+                    "checks": checks,
+                    "strictness": strictness_name(strictness),
                     "total": all.len(),
-                    "bursts": bursts.len(),
-                    "suggested_stars": {"4": counts[4], "3": counts[3], "1": counts[1]},
-                    "columns": ["first", "last", "frames", "taken", "keeper_4_stars", "best_edge_px", "seconds_3_stars", "check"],
+                    "would_get_a_star": o.stars,
+                    "passes_per_check": o.per_check,
+                    "at_five_stars_already": o.at_five,
+                    "checks_counted_already": o.counted_already,
+                    "columns": ["photo", "stars_before", "passes", "gets_a_star", "counted_before"],
                     "rows": rows,
-                    "failed": failed,
-                    "how_to_read": "One row per burst (frames taken within gap_seconds of the one before), in capture order; last is null for a single frame. keeper_4_stars is the burst's sharpest frame (null when even that is soft, so every frame gets 1 star); best_edge_px is its edge width; seconds_3_stars are frames nearly as sharp; every other frame gets 1 star. Edge widths are in full-size pixels: about 2.7 at best, 2.5-3.5 crisp, bigger is softer. check says why a burst is worth a look: use check_focus on its keeper to see a 100% crop of the sharpest area, and set_rating to change a suggestion.",
+                    "failed": failed_rows,
+                    "how_to_read": "This is Quick rating, the same as in Develop's window. A photo gets one star on top of its stars (at most 5) when it passes every given check that has not counted for it before; each check counts once per photo, ever. passes lists the checks the photo passes. Stars from Quick rating show in teal in Develop. Never set stars to a fixed number to mean good or bad: the user decides what stars mean.",
                 });
                 if apply {
-                    report["applied"] = json!({"ratings_changed": changed, "already_rated_kept": kept});
-                    if kept > 0 {
-                        report["note"] = json!("Photos that already had a rating kept it; pass replace_ratings: true to replace those too.");
-                    }
+                    report["stars_added"] = json!(added);
+                    report["undo"] = json!("cull_photos with remove_quick_stars: true takes off every star Quick rating gave these photos (and only those).");
                 } else {
-                    report["next"] = json!("Nothing is rated yet. Call again with apply: true to save these ratings (photos that already have a rating keep it unless replace_ratings: true).");
+                    report["next"] = json!("Nothing is changed yet. Call again with apply: true to add the stars.");
                 }
                 text(report)
             }
@@ -943,7 +934,7 @@ const BATCH_SECONDS: u64 = 35;
 
 const INSTRUCTIONS: &str = "Develop is a raw photo editor. Photos are files on disk; each photo's edit lives in a .dvlp file beside it. \
 Your changes to a photo are saved automatically in one version per photo per request, labelled 'AI · ...' (it is updated as you keep working on the request; pass new_version: true to set_settings or apply_preset to start a separate version, e.g. for an alternative look such as black and white), and the user's own edit is kept first as 'Before AI · ...'; other versions are never changed. Use list_photos to see a folder, get_settings to read an edit, set_settings to change it (only the settings you name change), \
-render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos to rate a whole folder by focus (bursts grouped by capture time; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
+render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos for Quick rating (a star on top for photos that pass checks such as focus and best of the burst; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
 most other sliders -100..100, temperature in kelvin (0 = as shot), tint -150..150. Tell the user which AI versions you made. \
 If Develop is open on the same folder, it shows changes made here as they happen.";
 
@@ -986,9 +977,9 @@ curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance 
         {"name": "check_photos", "title": "Measure many photos",
          "description": "Measure a batch of photos (a folder, or a list of paths) and return one short row per photo: rating, edited, detail (sharpness) score, mean brightness, clipping and the colour cast in neutral areas. Use it to survey or compare many photos instead of calling check_photo on each. Pass focus: true to also measure focus at full size (edge width of the sharpest area; slower), for example to find the sharp photos in a shoot. Returns up to `count` photos (default 30, max 60) from `start`, fewer if measuring takes more than about 35 seconds (so the call does not time out); call again with next_start until it is null.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "start": {"type": "integer", "minimum": 0}, "count": {"type": "integer", "minimum": 1, "maximum": 60}, "long_edge": {"type": "integer", "minimum": 256, "maximum": 2000}, "focus": {"type": "boolean"}}}},
-        {"name": "cull_photos", "title": "Cull a folder by focus",
-         "description": "Rate a whole folder by focus in a few calls. Groups the photos into bursts by capture time and, in each burst, suggests 4 stars for the sharpest frame (if it is reasonably sharp), 3 for frames nearly as sharp, and 1 for the rest; returns one short row per burst, with the bursts worth a look marked. Measuring takes about a second per photo, so a large folder takes several calls: while status is measuring, call again with the same folder (measurements are kept, also between sessions). With apply: true it saves the ratings (photos that already have one keep it unless replace_ratings: true). Use this instead of check_photos when culling.",
-         "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "apply": {"type": "boolean"}, "replace_ratings": {"type": "boolean"}, "gap_seconds": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Frames taken within this many seconds of the one before are one burst (default 60)"}, "sharp_px": {"type": "number", "description": "A 3-star frame must be at most this wide (default 3.5)"}, "near_px": {"type": "number", "description": "and within this much of the keeper (default 0.5)"}, "soft_px": {"type": "number", "description": "A burst whose sharpest frame is wider than this is all rejects (default 5.5)"}}, "required": ["folder"]}},
+        {"name": "cull_photos", "title": "Quick rating",
+         "description": "Quick rating, as in Develop: photos that pass every check you give (focus: sharp on the eyes when there is a face, else on the sharpest part; exposure: not too bright or dark to bring back; burst: the best of near-identical shots taken seconds apart; edge: no face cut by the frame) get one more star on top of the stars they have, at most 5. Each check counts once per photo, ever, so running it again adds nothing; stars from Quick rating can be taken off alone with remove_quick_stars: true. It never sets stars to a fixed number: stars mean what the user decides. Measuring takes a few seconds per photo, so a large folder takes several calls: while status is measuring, call again with the same arguments (measurements are kept, also between sessions). Without apply it only reports what would happen.",
+         "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "path": path, "checks": {"type": "array", "items": {"type": "string", "enum": ["focus", "exposure", "burst", "edge"]}, "description": "Default focus and burst"}, "strictness": {"type": "string", "enum": ["relaxed", "normal", "strict"], "description": "Default normal"}, "apply": {"type": "boolean"}, "remove_quick_stars": {"type": "boolean", "description": "Take off every star Quick rating gave these photos, and only those"}}}},
         {"name": "auto_white_balance", "title": "Auto white balance",
          "description": "Let Develop set the white balance of photos itself, by measuring renders: from the grey and white parts of the picture when there are enough, otherwise (firelight, tungsten) from people's skin when there are faces (measured as if the faces were at 20%, cooled to a natural colour strength without turning pink). Changes temperature (and tint when going by neutral areas) only, never exposure, and saves into the photo's AI version. Returns, per photo, the temperature set, the method, readings before and after, and anything worth a look. Several seconds per photo; for many photos it may return early with remaining above 0: call again with the rest. Prefer this to adjusting temperature by hand.",
          "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path, "from": {"type": "string", "enum": ["auto", "skin"], "description": "auto (default): neutral areas when there are enough, else skin; skin: go by the faces only (the Skin button), setting temperature for skin colour strength and tint for skin hue"}}}},
@@ -1455,11 +1446,19 @@ mod tests {
 
     #[test]
     fn initialize_and_list() {
-        let mut server = Server { store: settings::Store::load(), presets: settings::Presets::load(), client: "test".into(), rounds: Default::default(), last_call: None, focus_cache: None };
+        let mut server = Server { store: settings::Store::load(), presets: settings::Presets::load(), client: "test".into(), rounds: Default::default(), last_call: None };
         let reply: Value = serde_json::from_str(&server.handle_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap()).unwrap();
         assert_eq!(reply["result"]["serverInfo"]["name"], "develop");
         assert!(server.handle_text(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let tools: Value = serde_json::from_str(&server.handle_text(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap()).unwrap();
         assert!(tools["result"]["tools"].as_array().unwrap().len() >= 14);
+    }
+}
+
+fn strictness_name(s: crate::quick::Strictness) -> &'static str {
+    match s {
+        crate::quick::Strictness::Relaxed => "relaxed",
+        crate::quick::Strictness::Normal => "normal",
+        crate::quick::Strictness::Strict => "strict",
     }
 }
