@@ -47,7 +47,8 @@ pub fn pro_slider_with(
     let before = *value;
     let (min, max) = (*range.start(), *range.end());
     // One thin bar, the name and the value inside it: drag anywhere to change (Shift for fine
-    // steps), scroll over it to nudge, click the number to type one, double-click to reset.
+    // steps), click the number to type one, double-click to reset. The mouse wheel is left to
+    // the panel, so scrolling past a slider never changes it.
     const ROW: f32 = 22.0;
     let enabled = ui.is_enabled();
     let fade = |c: Color32| if enabled { c } else { c.linear_multiply(0.4) };
@@ -76,17 +77,6 @@ pub fn pro_slider_with(
         ui.data_mut(|d| d.remove::<f32>(id.with("exact")));
     } else if response.clicked() && response.interact_pointer_pos().is_some_and(|p| value_rect.contains(p)) {
         typing = Some(format(*value));
-    }
-    if response.hovered() && typing.is_none() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll != 0.0 {
-            let notches = (scroll / 40.0).signum() * (scroll.abs() / 40.0).max(1.0).round();
-            *value = snap(*value + notches * step.max((max - min) / 200.0));
-            ui.input_mut(|i| {
-                i.raw_scroll_delta = Vec2::ZERO;
-                i.smooth_scroll_delta = Vec2::ZERO;
-            });
-        }
     }
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -137,7 +127,7 @@ pub fn pro_slider_with(
         ui.data_mut(|d| d.remove::<String>(typing_id));
         painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}{suffix}", format(*value)), theme::font(11.0), fade(TEXT_VALUE));
     }
-    let _ = response.on_hover_text(format!("{label}: drag or scroll to change, click the number to type, double-click to reset"));
+    let _ = response.on_hover_text(format!("{label}: drag to change (Shift for fine steps), click the number to type, double-click to reset"));
     ui.add_space(3.0);
     *value != before
 }
