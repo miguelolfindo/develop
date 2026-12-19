@@ -1274,6 +1274,11 @@ struct App {
     compare: Option<settings::Saved>,
     /// A version to switch to once its photo has opened (clicked in the filmstrip).
     pending_version: Option<(PathBuf, usize)>,
+    /// The version being edited (photo, version name): the sliders change that version, not
+    /// the photo's main edit, and save to it as they go.
+    editing_version: Option<(PathBuf, String)>,
+    /// The UI size last saved (1.0 = as Windows or macOS scales the screen).
+    ui_size: f32,
     curve_drag: Option<usize>,
     /// The white balance eyedropper is waiting for a click on the picture (W).
     wb_pick: bool,
@@ -1603,6 +1608,8 @@ impl App {
             version_name: String::new(),
             compare: None,
             pending_version: None,
+            editing_version: None,
+            ui_size: 1.0,
             curve_drag: None,
             wb_pick: false,
             auto_wb_note: None,
@@ -1806,6 +1813,10 @@ impl App {
         }
         if let Some(path) = initial {
             app.filmstrip.set_grid(false);
+            // DEVELOP_VERSION=<n>: open the photo editing its version n (1 = V1; screenshots).
+            if let Some(n) = std::env::var("DEVELOP_VERSION").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0) {
+                app.pending_version = Some((path.clone(), n - 1));
+            }
             app.start_loading(path, egui_ctx);
         } else if app.remember {
             // Started without a file: come back to the photo and folder of the last session.
@@ -1849,9 +1860,15 @@ impl App {
                 app.move_plan = mover::plan(Path::new(from), Path::new(into)).ok();
             }
         }
+        // The UI size the user chose (on top of the system's own display scaling).
+        if let Some(z) = ui_size_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse::<f32>().ok()) {
+            app.ui_size = z.clamp(0.5, 3.0);
+            egui_ctx.set_zoom_factor(app.ui_size);
+        }
         // DEVELOP_ZOOM=<factor>: draw everything larger (screenshots for phones).
         if let Some(z) = std::env::var("DEVELOP_ZOOM").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
             egui_ctx.set_zoom_factor(z.clamp(0.5, 4.0));
+            app.ui_size = z.clamp(0.5, 4.0);
         }
         // DEVELOP_HIDE=left,right: start with those panels closed (screenshots).
         if let Ok(hide) = std::env::var("DEVELOP_HIDE") {
@@ -2005,6 +2022,7 @@ impl App {
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.loading_path = Some(path.clone());
+        self.editing_version = None;
         self.store.save_soon();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -2850,6 +2868,8 @@ impl App {
         use filmstrip::Action;
         let open = self.loaded.as_ref().map(|l| l.path.clone());
         match action {
+            // The open photo's own card while a version is edited: back to its main edit.
+            Action::Open(path) if open.as_ref() == Some(&path) && self.editing_version.is_some() => self.edit_main(),
             Action::Open(path) => self.start_loading(path, ctx),
             Action::ToDng(targets, embed) => self.start_dng(targets, embed, ctx),
             Action::Export(targets) => {
@@ -2902,9 +2922,7 @@ impl App {
             }
             Action::OpenVersion(path, n) => {
                 if open.as_ref() == Some(&path) {
-                    if let Some(v) = self.store.versions(&path).get(n).cloned() {
-                        self.restore_snapshot(&v.saved);
-                    }
+                    self.edit_version(&path, n);
                 } else {
                     self.pending_version = Some((path.clone(), n));
                     self.start_loading(path, ctx);
@@ -4266,6 +4284,10 @@ impl App {
                 self.filmstrip.reload(&photo);
                 continue;
             }
+            // A version is being edited: the main edit's change shows when it is gone back to.
+            if self.editing_version.as_ref().is_some_and(|(p, _)| *p == photo) {
+                continue;
+            }
             let Some(defaults) = self.defaults.clone() else { continue };
             let theirs = self.store.get(&photo).cloned().unwrap_or_else(|| self.storable(defaults));
             if theirs == self.storable(self.snapshot()) {
@@ -5463,6 +5485,50 @@ impl App {
     }
 
     /// The "Versions" section.
+    /// Edit version `n` of the open photo: its settings go on the sliders, and changes save to
+    /// it. Undo starts afresh, so it never brings back the other edit's settings.
+    fn edit_version(&mut self, path: &Path, n: usize) {
+        let Some(v) = self.store.versions(path).get(n).cloned() else { return };
+        self.history.remove(path);
+        self.restore_snapshot(&v.saved);
+        self.editing_version = Some((path.to_path_buf(), v.name));
+    }
+
+    /// Back to the open photo's main edit from a version.
+    fn edit_main(&mut self) {
+        let Some((path, _)) = self.editing_version.take() else { return };
+        self.history.remove(&path);
+        let main = self.store.get(&path).cloned().or_else(|| self.defaults.clone().map(|d| self.storable(d)));
+        if let Some(main) = main {
+            self.restore_snapshot(&main);
+        }
+    }
+
+    /// Save the sliders to the version being edited once a change is finished (not while a
+    /// slider is held). Its thumbnail is drawn again with the new edit.
+    fn save_edited_version(&mut self, ctx: &egui::Context) {
+        let Some((path, name)) = self.editing_version.clone() else { return };
+        if self.loaded.as_ref().map(|l| &l.path) != Some(&path) || self.loading.is_some() {
+            return;
+        }
+        let mut versions = self.store.versions(&path).to_vec();
+        let Some(i) = versions.iter().position(|v| v.name == name) else {
+            // Deleted meanwhile (here or elsewhere): back to the main edit.
+            self.edit_main();
+            return;
+        };
+        let current = self.storable(self.snapshot());
+        if self.storable(versions[i].saved.clone()) == current || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        if let Some(file) = settings::version_thumb_file(&settings::version_key(&path, &versions[i])) {
+            let _ = std::fs::remove_file(file);
+        }
+        versions[i].saved = current;
+        versions[i].time = settings::now_seconds();
+        self.store.set_versions(&path, versions);
+    }
+
     fn versions_panel(&mut self, ui: &mut egui::Ui) {
         let Some(path) = self.loaded.as_ref().map(|l| l.path.clone()) else {
             ui.label(ui::dim("Open a photo to save versions of its edit.", 11.5));
@@ -5474,69 +5540,88 @@ impl App {
             ui.add_space(4.0);
         }
         let mut versions = self.store.versions(&path).to_vec();
+        let editing = self.editing_version.as_ref().filter(|(p, _)| *p == path).map(|(_, n)| n.clone());
         let mut changed = false;
-        let mut restore = None;
-        if versions.is_empty() {
-            ui.label(ui::dim("No versions yet. Save one to come back to this edit later.", 11.5));
-        }
+        let mut pick: Option<Option<usize>> = None; // Some(None): the main edit
         let mut remove = None;
-        for (i, v) in versions.iter_mut().enumerate() {
+        // One row: a teal frame on the edit the sliders change now; click a row to edit it.
+        let row = |ui: &mut egui::Ui, name: &str, when_text: &str, on: bool| -> egui::Response {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 40.0).max(60.0), 30.0), egui::Sense::click());
+            let painter = ui.painter();
+            if on {
+                painter.rect(rect, 5.0, theme::tint(theme::TEAL, 0.12), egui::Stroke::new(1.0_f32, theme::TEAL));
+            } else if response.hovered() {
+                painter.rect_filled(rect, 5.0, theme::ELEVATED);
+            }
+            let color = if on { theme::TEAL } else { theme::TEXT };
+            let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat { font_id: theme::font(12.0), color, ..Default::default() });
+            job.wrap = egui::text::TextWrapping { max_width: rect.width() - 90.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let galley = ui.fonts(|f| f.layout_job(job));
+            painter.galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5), galley, color);
+            painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, when_text, theme::font(10.5), theme::FADED);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            response
+        };
+        ui.horizontal(|ui| {
+            if row(ui, "Main edit", "", editing.is_none()).on_hover_text("The photo's own edit: what the library and Develop (export) use").clicked() {
+                pick = Some(None);
+            }
+        });
+        for (i, v) in versions.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text("Delete this version").clicked() {
-                        remove = Some(i);
-                    }
-                    if ui.small_button("Update").on_hover_text("Replace this version with the current edit").clicked() {
-                        v.saved = self.snapshot();
-                        v.time = settings::now_seconds();
-                        changed = true;
-                    }
-                    let comparing = self.compare.as_ref() == Some(&v.saved) && self.ab_split;
-                    if ui.selectable_label(comparing, "A/B").on_hover_text("Show this version as before in the A/B split").clicked() {
-                        if comparing {
-                            self.compare = None;
-                            self.ab_split = false;
-                        } else {
-                            self.compare = Some(v.saved.clone());
-                            self.ab_split = true;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = egui::RichText::new(format!("{}   ", v.name)).color(theme::TEXT);
-                        let row = ui.add(egui::Label::new(text).sense(egui::Sense::click()).truncate(true));
-                        ui.label(ui::dim(&when(v.time), 11.0));
-                        if row.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if row.on_hover_text("Switch to this version (Undo goes back)").clicked() {
-                            restore = Some(v.saved.clone());
-                        }
-                    });
-                });
+                let on = editing.as_deref() == Some(v.name.as_str());
+                if row(ui, &v.name, &when(v.time), on).on_hover_text("Edit this version: the sliders change it, saved as you go").clicked() {
+                    pick = Some(Some(i));
+                }
+                if ui.small_button("×").on_hover_text("Delete this version").clicked() {
+                    remove = Some(i);
+                }
             });
         }
         if let Some(i) = remove {
+            if let Some(file) = settings::version_thumb_file(&settings::version_key(&path, &versions[i])) {
+                let _ = std::fs::remove_file(file);
+            }
+            if editing.as_deref() == Some(versions[i].name.as_str()) {
+                self.edit_main();
+            }
             versions.remove(i);
             changed = true;
         }
         ui.add_space(6.0);
+        let mut new_at = None;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let default_name = format!("Version {}", versions.len() + 1);
-                if ui::button(ui, "Save", egui::vec2(52.0, 22.0), ui::Look::bordered(), theme::font(11.5), None).on_hover_text("Save the current edit as a version of this photo").clicked() {
-                    let name = settings::clean_name(&self.version_name);
-                    versions.push(settings::Version { name: if name.is_empty() { default_name.clone() } else { name }, time: settings::now_seconds(), saved: self.snapshot() });
+                if ui::button(ui, "+ New", egui::vec2(60.0, 22.0), ui::Look::teal(), theme::font(11.5), None).on_hover_text("Copy the current edit as a new version, and edit it").clicked() {
+                    let mut name = settings::clean_name(&self.version_name);
+                    if name.is_empty() {
+                        name = default_name.clone();
+                    }
+                    // Names tell versions apart.
+                    let base = name.clone();
+                    let mut k = 2;
+                    while versions.iter().any(|v| v.name == name) {
+                        name = format!("{base} ({k})");
+                        k += 1;
+                    }
+                    versions.push(settings::Version { name, time: settings::now_seconds(), saved: self.snapshot() });
+                    new_at = Some(versions.len() - 1);
                     self.version_name.clear();
                     changed = true;
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.version_name).hint_text(default_name).desired_width(ui.available_width()));
+                ui.add(egui::TextEdit::singleline(&mut self.version_name).hint_text(default_name).desired_width((ui.available_width() - 12.0).max(40.0)));
             });
         });
         if changed {
             self.store.set_versions(&path, versions);
         }
-        if let Some(saved) = restore {
-            self.restore_snapshot(&saved);
+        match (new_at, pick) {
+            (Some(n), _) | (None, Some(Some(n))) => self.edit_version(&path, n),
+            (None, Some(None)) => self.edit_main(),
+            _ => {}
         }
     }
 
@@ -5601,6 +5686,25 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // UI size, on top of the system's display scaling (Ctrl + and Ctrl - too).
+                let now = ui.ctx().zoom_factor();
+                let mut pick = None;
+                egui::ComboBox::from_id_source("ui size")
+                    .selected_text(egui::RichText::new(format!("UI {:.0}%", now * 100.0)).font(theme::font(11.5)))
+                    .width(84.0)
+                    .show_ui(ui, |ui| {
+                        for percent in [80, 90, 100, 110, 125, 150, 175, 200] {
+                            let z = percent as f32 / 100.0;
+                            if ui.selectable_label((now - z).abs() < 0.005, format!("{percent}%")).clicked() {
+                                pick = Some(z);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("How big the buttons, text and panels are, on top of your display's own scaling. Ctrl + and Ctrl − change it too.");
+                if let Some(z) = pick {
+                    ui.ctx().set_zoom_factor(z);
+                }
                 // Which graphics API the picture is being drawn with.
                 let backend = match self.render_state.adapter.get_info().backend {
                     wgpu::Backend::Metal => "Metal",
@@ -7864,70 +7968,68 @@ impl App {
         }
     }
 
+    /// Which of the panel's groups (Light, Colour, Detail, Effects, Optics) differ from the
+    /// photo's defaults, for the dots on their headers.
+    fn group_edits(&self) -> [bool; 5] {
+        let Some(d) = &self.defaults else { return [false; 5] };
+        let now = self.snapshot();
+        let v = |i: usize| (now.values[i] - d.values[i]).abs() > 1e-4;
+        [
+            v(0) || v(1) || v(2) || (5..9).any(v) || now.tint != d.tint || now.curve != d.curve || now.regions != d.regions,
+            v(3) || v(4) || now.profile != d.profile || now.mono != d.mono || now.hsl != d.hsl || now.mono_mix != d.mono_mix || now.shadow_fade != d.shadow_fade,
+            now.sharpen != d.sharpen || now.denoise != d.denoise,
+            now.presence != d.presence,
+            now.lens != d.lens || now.transform != d.transform,
+        ]
+    }
+
     fn pane_middle(&mut self, ui: &mut egui::Ui) {
         freeze::step("pane middle");
-        let amber = theme::ACCENT;
+        // Teal while a version is edited, so it is clear which edit the sliders change.
+        let amber = if self.editing_version.is_some() { theme::TEAL } else { theme::ACCENT };
         // In the order most photos are worked on: profile, crop, white balance, tone, presence,
         // detail, lens. Retouching comes last, after the darkroom adjustments.
         if std::mem::take(&mut self.sections_reveal) {
             ui::set_section_open("Presets", true);
             ui::set_section_open("Versions", true);
         }
-        ui::section(ui, "Presets", false, "Save the current look as a preset, and apply presets to the open or selected photos", |ui| self.presets_panel(ui));
-        ui::section(ui, "Versions", false, "Save versions of this photo's edit, switch between them, compare one with the current edit", |ui| self.versions_panel(ui));
-        ui::section(ui, "Auto", true, "One-click looks, worked out for each photo", |ui| self.auto_panel(ui));
-        ui::section(ui, "Profile", true, "How the camera's colours and base tone are rendered", |ui| {
-            // Colour or black & white treatment.
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Treatment").color(theme::TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.mono, true, "Black & White").on_hover_text("Black and white, with a B&W mix that sets how bright each colour becomes");
-                    ui.selectable_value(&mut self.mono, false, "Color");
-                });
-            });
-            ui.add_space(2.0);
-            let is_raw = self.input_mode != 2;
-            ui.add_enabled_ui(is_raw, |ui| {
-                ui.horizontal(|ui| {
-                    let selected = match self.profile {
-                        _ if !is_raw => "Picture (sRGB)".to_owned(),
-                        Profile::Linear => "Linear".to_owned(),
-                        Profile::Standard => "Standard (built-in)".to_owned(),
-                        Profile::Develop => "Develop".to_owned(),
-                        Profile::Dcp(i) => self.dcps.get(i).map_or_else(|| "Standard (built-in)".to_owned(), |(l, _, _)| l.clone()),
-                    };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().interact_size.y = 24.0;
-                        egui::ComboBox::from_id_source("profile").selected_text(selected).width(ui.available_width()).show_ui(ui, |ui| {
-                            let hint = match &self.own_profile {
-                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Natural contrast, with highlights that blend into white",
-                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Natural contrast, with highlights that blend into white",
-                            };
-                            ui.selectable_value(&mut self.profile, Profile::Develop, "Develop").on_hover_text(hint);
-                            ui.separator();
-                            for (i, (label, _, _)) in self.dcps.iter().enumerate() {
-                                ui.selectable_value(&mut self.profile, Profile::Dcp(i), label)
-                                    .on_hover_text("Adobe camera profile installed on this computer");
-                            }
-                            if !self.dcps.is_empty() {
-                                ui.separator();
-                            }
-                            ui.selectable_value(&mut self.profile, Profile::Standard, "Standard (built-in)")
-                                .on_hover_text("Built-in base tone curve, no camera colour tables");
-                            ui.selectable_value(&mut self.profile, Profile::Linear, "Linear")
-                                .on_hover_text("No base curve: flat, dark, exactly what the sensor recorded");
+        // Editing a version: say so at the top, with the way back to the photo's main edit.
+        if let Some((_, name)) = self.editing_version.clone() {
+            let mut back = false;
+            egui::Frame::none()
+                .fill(theme::tint(theme::TEAL, 0.10))
+                .stroke(egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.55)))
+                .rounding(6.0)
+                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("Editing {name}")).font(theme::bold(12.0)).color(theme::TEAL));
+                            ui.label(ui::dim("Changes save to this version", 11.0));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            back = ui::button(ui, "Main edit", egui::vec2(78.0, 24.0), ui::Look::bordered(), theme::font(11.5), None)
+                                .on_hover_text("Back to the photo's own edit (or click the photo's card in the filmstrip)")
+                                .clicked();
                         });
                     });
                 });
-            });
-            if is_raw && self.profile == Profile::Develop {
-                ui.add_space(4.0);
-                ui::pro_slider(ui, "Shadow Fade", &mut self.shadow_fade, 0.0..=100.0, settings::SHADOW_FADE_DEFAULT, "", theme::ACCENT);
+            if back {
+                self.edit_main();
             }
-        });
-        ui::section(ui, "Crop", false, "Crop, straighten and aspect ratio  (R)", |ui| self.crop_panel(ui));
-
-        ui::section(ui, "White Balance", true, "", |ui| {
+            ui.add_space(6.0);
+        }
+        ui::section(ui, "Versions", false, "Versions of this photo's edit: click one to edit it, saved as you go", |ui| self.versions_panel(ui));
+        ui::section(ui, "Presets", false, "Save the current look as a preset, and apply presets to the open or selected photos", |ui| self.presets_panel(ui));
+        ui::section(ui, "Auto", true, "One-click looks, worked out for each photo", |ui| self.auto_panel(ui));
+        // The adjustments, in five groups in the order most photos are worked on; one open
+        // at a time, a dot on each group with edits.
+        let edited = self.group_edits();
+        if self.curve_reveal || self.transform_reveal {
+            ui::open_group(if self.curve_reveal { "Light" } else { "Optics" });
+        }
+        ui::group(ui, "Light", edited[0], |ui| {
+            Self::sub_heading(ui, "White balance");
             let as_shot = self.loaded.as_ref().map(|l| l.color.as_shot_kelvin);
             let a = &mut self.adjust;
             ui::pro_slider_with(ui, "Temp", &mut a.kelvin, KELVIN_MIN..=KELVIN_MAX, as_shot.unwrap_or(KELVIN_DEFAULT), " K", amber, 0, 10.0, false);
@@ -7987,9 +8089,7 @@ impl App {
             }
             ui.add_space(8.0);
             ui::pro_slider(ui, "Tint", &mut self.tint, -150.0..=150.0, 0.0, "", amber);
-        });
-
-        ui::section(ui, "Tone", true, "", |ui| {
+            Self::sub_heading(ui, "Tone");
             let a = &mut self.adjust;
             ui::pro_slider(ui, "Exposure", &mut a.exposure, -5.0..=5.0, 0.0, " EV", amber);
             // Shown on a -100..100 scale; stored as a factor (+-100 is 2^(+-0.5)).
@@ -8001,33 +8101,73 @@ impl App {
             ui::pro_slider(ui, "Shadows", &mut a.shadows, -100.0..=100.0, 0.0, "", amber);
             ui::pro_slider(ui, "Whites", &mut a.whites, -100.0..=100.0, 0.0, "", amber);
             ui::pro_slider(ui, "Blacks", &mut a.blacks, -100.0..=100.0, 0.0, "", amber);
+            if std::mem::take(&mut self.curve_reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
+            ui::section(ui, "Tone Curve", true, "Click the curve to add a point, drag points, double-click a point to remove it", |ui| self.curve_panel(ui));
         });
-
-        ui::section(ui, "Presence", true, "", |ui| {
-            let [texture, clarity, dehaze] = &mut self.presence;
-            ui::pro_slider_with(ui, "Texture", texture, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
-            ui::pro_slider_with(ui, "Clarity", clarity, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
-            ui::pro_slider_with(ui, "Dehaze", dehaze, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
-            ui.add_space(8.0);
+        ui::group(ui, "Colour", edited[1], |ui| {
+            // Colour or black & white treatment.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Treatment").color(theme::TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.selectable_value(&mut self.mono, true, "Black & White").on_hover_text("Black and white, with a B&W mix that sets how bright each colour becomes");
+                    ui.selectable_value(&mut self.mono, false, "Color");
+                });
+            });
+            ui.add_space(2.0);
+            let is_raw = self.input_mode != 2;
+            ui.add_enabled_ui(is_raw, |ui| {
+                ui.horizontal(|ui| {
+                    let selected = match self.profile {
+                        _ if !is_raw => "Picture (sRGB)".to_owned(),
+                        Profile::Linear => "Linear".to_owned(),
+                        Profile::Standard => "Standard (built-in)".to_owned(),
+                        Profile::Develop => "Develop".to_owned(),
+                        Profile::Dcp(i) => self.dcps.get(i).map_or_else(|| "Standard (built-in)".to_owned(), |(l, _, _)| l.clone()),
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        egui::ComboBox::from_id_source("profile").selected_text(selected).width(ui.available_width()).show_ui(ui, |ui| {
+                            let hint = match &self.own_profile {
+                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Natural contrast, with highlights that blend into white",
+                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Natural contrast, with highlights that blend into white",
+                            };
+                            ui.selectable_value(&mut self.profile, Profile::Develop, "Develop").on_hover_text(hint);
+                            ui.separator();
+                            for (i, (label, _, _)) in self.dcps.iter().enumerate() {
+                                ui.selectable_value(&mut self.profile, Profile::Dcp(i), label)
+                                    .on_hover_text("Adobe camera profile installed on this computer");
+                            }
+                            if !self.dcps.is_empty() {
+                                ui.separator();
+                            }
+                            ui.selectable_value(&mut self.profile, Profile::Standard, "Standard (built-in)")
+                                .on_hover_text("Built-in base tone curve, no camera colour tables");
+                            ui.selectable_value(&mut self.profile, Profile::Linear, "Linear")
+                                .on_hover_text("No base curve: flat, dark, exactly what the sensor recorded");
+                        });
+                    });
+                });
+            });
+            if is_raw && self.profile == Profile::Develop {
+                ui.add_space(4.0);
+                ui::pro_slider(ui, "Shadow Fade", &mut self.shadow_fade, 0.0..=100.0, settings::SHADOW_FADE_DEFAULT, "", theme::ACCENT);
+            }
+            ui.add_space(6.0);
             let a = &mut self.adjust;
             // No colour to adjust in black & white.
             ui.add_enabled_ui(!self.mono, |ui| {
                 ui::pro_slider(ui, "Vibrance", &mut a.vibrance, -100.0..=100.0, 0.0, "", amber);
                 ui::pro_slider(ui, "Saturation", &mut a.saturation, -100.0..=100.0, 0.0, "", amber);
             });
+            if self.mono {
+                ui::section(ui, "B&W Mix", true, "How bright each colour becomes in black and white", |ui| self.mono_panel(ui));
+            } else {
+                ui::section(ui, "Color Mixer", true, "Hue, saturation and luminance of eight colours", |ui| self.mixer_panel(ui));
+            }
         });
-
-        if std::mem::take(&mut self.curve_reveal) {
-            ui.scroll_to_cursor(Some(egui::Align::Min));
-        }
-        ui::section(ui, "Tone Curve", true, "Click the curve to add a point, drag points, double-click a point to remove it", |ui| self.curve_panel(ui));
-        if self.mono {
-            ui::section(ui, "B&W Mix", true, "How bright each colour becomes in black and white", |ui| self.mono_panel(ui));
-        } else {
-            ui::section(ui, "Color Mixer", true, "Hue, saturation and luminance of eight colours", |ui| self.mixer_panel(ui));
-        }
-
-        ui::section(ui, "Detail", true, "", |ui| {
+        ui::group(ui, "Detail", edited[2], |ui| {
             let has_model = denoise::model_path(denoise::Model::Bayer).is_some() || denoise::model_path(denoise::Model::Linear).is_some();
             let mut on = self.denoise;
             let can_switch = self.loaded.is_some() && self.loading.is_none() && self.batch.is_none() && self.can_denoise;
@@ -8071,16 +8211,24 @@ impl App {
                 ui::pro_slider(ui, "Smoothness", smoothness, 0.0..=100.0, defaults[9], "", amber);
             });
         });
-
-        ui::section(ui, "Lens Correction", false, "Lens profiles (Lensfun XML or the camera's own data) and manual distortion, fringe and vignette", |ui| self.lens_panel(ui));
+        ui::group(ui, "Effects", edited[3], |ui| {
+            let [texture, clarity, dehaze] = &mut self.presence;
+            ui::pro_slider_with(ui, "Texture", texture, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
+            ui::pro_slider_with(ui, "Clarity", clarity, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
+            ui::pro_slider_with(ui, "Dehaze", dehaze, -100.0..=100.0, 0.0, "", amber, 0, 1.0, false);
+        });
         let reveal = std::mem::take(&mut self.transform_reveal);
         if reveal {
             ui::set_section_open("Transform", true);
         }
-        ui::section(ui, "Transform", false, "Perspective correction: Upright, Guided lines, and the Vertical, Horizontal, Aspect, Scale and offset sliders", |ui| self.transform_panel(ui));
-        if reveal {
-            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-        }
+        ui::group(ui, "Optics", edited[4], |ui| {
+            ui::section(ui, "Lens Correction", false, "Lens profiles (Lensfun XML or the camera's own data) and manual distortion, fringe and vignette", |ui| self.lens_panel(ui));
+            ui::section(ui, "Transform", false, "Perspective correction: Upright, Guided lines, and the Vertical, Horizontal, Aspect, Scale and offset sliders", |ui| self.transform_panel(ui));
+            if reveal {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
+        });
+        ui::section(ui, "Crop", false, "Crop, straighten and aspect ratio  (R)", |ui| self.crop_panel(ui));
 
         // Switching the brush on opens this section and scrolls it into view.
         let reveal = std::mem::take(&mut self.mask_reveal);
@@ -8792,9 +8940,7 @@ impl App {
         if let Some((path, n)) = self.pending_version.clone() {
             if self.loading.is_none() && self.loaded.as_ref().map(|l| &l.path) == Some(&path) {
                 self.pending_version = None;
-                if let Some(v) = self.store.versions(&path).get(n).cloned() {
-                    self.restore_snapshot(&v.saved);
-                }
+                self.edit_version(&path, n);
             } else if self.loading.is_none() && self.loading_path.is_none() && self.loaded.as_ref().map(|l| &l.path) != Some(&path) {
                 // Opening it failed or another photo was opened meanwhile.
                 self.pending_version = None;
@@ -9182,18 +9328,32 @@ impl App {
         self.share_windows(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
+        if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {
+            self.ui_size = ctx.zoom_factor();
+            if let Some(file) = ui_size_file() {
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(file, format!("{}\n", self.ui_size));
+            }
+        }
         if self.remember && !ctx.input(|i| i.pointer.any_down()) {
             self.presets.save_if_changed(&self.export);
         }
 
         // Remember this photo's settings; the file is written shortly after the last change.
         if self.remember {
-            if let (Some(loaded), Some(defaults)) = (&self.loaded, &self.defaults) {
+            self.filmstrip.editing = self.editing_version.clone();
+            if self.editing_version.is_some() {
+                self.save_edited_version(ctx);
+            } else if let (Some(loaded), Some(defaults)) = (&self.loaded, &self.defaults) {
                 let current = self.storable(self.snapshot());
                 let defaults = self.storable(defaults.clone());
                 self.store.update(&loaded.path, &current, &defaults);
             }
-            self.update_thumbnail(ctx);
+            if self.editing_version.is_none() {
+                self.update_thumbnail(ctx);
+            }
             self.update_version_thumbs(ctx);
             self.store.flush(false);
             if self.store.pending() {
@@ -9236,6 +9396,11 @@ impl App {
             }
         }
     }
+}
+
+/// Where the chosen UI size is kept.
+fn ui_size_file() -> Option<PathBuf> {
+    settings::settings_dir().map(|d| d.join("ui-size.txt"))
 }
 
 /// Which spot is under `t` (texture coordinates): the spot, and whether it is the source.

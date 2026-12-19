@@ -203,6 +203,9 @@ pub struct Filmstrip {
     /// Thumbnails of saved versions, by version key. A version without a rendered thumbnail
     /// yet shows its photo's thumbnail until the photo is opened.
     version_thumbs: std::collections::HashMap<String, Thumb>,
+    /// The version being edited (photo, version name): its card is framed in teal and the
+    /// photo's own card is no longer the one the sliders change.
+    pub editing: Option<(PathBuf, String)>,
     /// Thumbnails fill the main window instead of a strip under the picture.
     grid: bool,
     /// Capture dates being read in the background, for this folder.
@@ -278,7 +281,7 @@ impl Filmstrip {
                 ctx.request_repaint();
             });
         }
-        Self { dir: None, items: Vec::new(), generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, dates_job: None, dates_wanted: false }
+        Self { dir: None, items: Vec::new(), generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), editing: None, grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, dates_job: None, dates_wanted: false }
     }
 
     /// Start with this search (`--search` on the command line).
@@ -1088,7 +1091,10 @@ impl Filmstrip {
             }
             let painter = ui.painter().with_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
             // The card: a well with a hairline, amber when it is the open photo.
-            let (fill, border) = if is_current {
+            let on_version = self.editing.as_ref().is_some_and(|(p, _)| *p == item.path);
+            let (fill, border) = if is_current && on_version {
+                (egui::Color32::from_rgb(0x1C, 0x1F, 0x26), egui::Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0.7)))
+            } else if is_current {
                 (egui::Color32::from_rgb(0x1C, 0x1F, 0x26), egui::Stroke::new(2.0_f32, theme::ACCENT))
             } else if is_selected {
                 (egui::Color32::from_rgb(0x1C, 0x1F, 0x26), egui::Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0.7)))
@@ -1242,7 +1248,10 @@ impl Filmstrip {
                 };
                 let painter = ui.painter().with_clip_rect(vrect.expand(2.0).intersect(ui.clip_rect()));
                 let vcard = egui::Rect::from_min_size(vrect.min + egui::vec2(0.0, 6.0), egui::vec2(vw, d.card - 12.0));
-                let (fill, border) = if vresponse.hovered() {
+                let editing = self.editing.as_ref().is_some_and(|(p, n)| *p == photo && *n == version.name);
+                let (fill, border) = if editing {
+                    (egui::Color32::from_rgb(0x1C, 0x1F, 0x26), egui::Stroke::new(2.0_f32, theme::TEAL))
+                } else if vresponse.hovered() {
                     (egui::Color32::from_rgb(0x17, 0x1A, 0x20), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.8)))
                 } else {
                     (theme::WELL, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.35)))

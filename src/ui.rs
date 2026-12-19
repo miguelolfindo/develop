@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke, Ui, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 
 use crate::theme::{self, ACCENT, ELEVATED, FADED, TEAL, TEXT, TEXT_BRIGHT, TEXT_HEADER, TEXT_VALUE, TRACK};
 
@@ -46,93 +46,99 @@ pub fn pro_slider_with(
 ) -> bool {
     let before = *value;
     let (min, max) = (*range.start(), *range.end());
-    // One row: the name in a column on the left, the track in the middle, the
-    // value on the right. About half the height of a name-above-track slider, so more of the
-    // panel fits on a small screen.
+    // One thin bar, the name and the value inside it: drag anywhere to change (Shift for fine
+    // steps), scroll over it to nudge, click the number to type one, double-click to reset.
     const ROW: f32 = 22.0;
     let enabled = ui.is_enabled();
     let fade = |c: Color32| if enabled { c } else { c.linear_multiply(0.4) };
-    ui.horizontal(|ui| {
-        ui.set_height(ROW);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let total = ui.available_width();
-        let label_w = (total * 0.30).clamp(62.0, 104.0);
-        let value_w = 46.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
+    let id = response.id;
+    let value_w = 58.0;
+    let value_rect = Rect::from_min_max(egui::pos2(rect.right() - value_w, rect.top()), rect.max);
+    let typing_id = id.with("typing");
+    let mut typing: Option<String> = ui.data(|d| d.get_temp(typing_id));
+    let format = move |v: f32| if min < 0.0 && v > 0.0 { format!("+{v:.decimals$}") } else { format!("{v:.decimals$}") };
+    let snap = |v: f32| ((v / step).round() * step).clamp(min, max);
 
-        // The name: double-click to reset; cut with "…" if long (the whole name on hover).
-        let (name_rect, name) = ui.allocate_exact_size(egui::vec2(label_w, ROW), Sense::click());
-        let mut job = egui::text::LayoutJob::single_section(label.to_owned(), egui::TextFormat { font_id: theme::font(10.5), color: fade(TEXT), ..Default::default() });
-        job.wrap = egui::text::TextWrapping { max_width: label_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let galley = ui.fonts(|f| f.layout_job(job));
-        let cut = galley.size().x + 0.5 >= label_w;
-        ui.painter().galley(egui::pos2(name_rect.left(), name_rect.center().y - galley.size().y * 0.5), galley, fade(TEXT));
-        let name = name.on_hover_text(if cut { format!("{label}. Double-click to reset") } else { "Double-click to reset".to_owned() });
-        if name.double_clicked() {
-            *value = default_val;
+    if response.double_clicked() {
+        *value = default_val;
+        typing = None;
+    } else if response.dragged() {
+        let dx = response.drag_delta().x;
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        // Kept unrounded while dragging (in memory), so slow drags still move.
+        let exact_id = id.with("exact");
+        let exact: f32 = ui.data(|d| d.get_temp(exact_id)).unwrap_or(*value);
+        let exact = (exact + dx / rect.width().max(1.0) * (max - min) * fine).clamp(min, max);
+        ui.data_mut(|d| d.insert_temp(exact_id, exact));
+        *value = snap(exact);
+    } else if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<f32>(id.with("exact")));
+    } else if response.clicked() && response.interact_pointer_pos().is_some_and(|p| value_rect.contains(p)) {
+        typing = Some(format(*value));
+    }
+    if response.hovered() && typing.is_none() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0.0 {
+            let notches = (scroll / 40.0).signum() * (scroll.abs() / 40.0).max(1.0).round();
+            *value = snap(*value + notches * step.max((max - min) / 200.0));
+            ui.input_mut(|i| {
+                i.raw_scroll_delta = Vec2::ZERO;
+                i.smooth_scroll_delta = Vec2::ZERO;
+            });
         }
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
 
-        // The track.
-        let track_w = (ui.available_width() - value_w - 6.0).max(30.0);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(track_w, ROW), Sense::click_and_drag());
-        let (left, right) = (rect.left() + 5.0, rect.right() - 5.0);
-        if response.double_clicked() {
-            *value = default_val;
-        } else if response.dragged() || response.clicked() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let t = ((pointer.x - left) / (right - left)).clamp(0.0, 1.0);
-                let raw = min + t * (max - min);
-                *value = ((raw / step).round() * step).clamp(min, max);
+    // The bar, the fill (from the default when it sits inside the range, else from the left)
+    // and a tick at the default.
+    let painter = ui.painter();
+    let hot = response.hovered() || response.dragged();
+    painter.rect_filled(rect, 4.0, fade(if hot { Color32::from_rgb(0x2A, 0x2E, 0x36) } else { ELEVATED }));
+    let x_of = |v: f32| rect.left() + rect.width() * ((v - min) / (max - min)).clamp(0.0, 1.0);
+    let epsilon = (max - min) * 1.0e-4;
+    let bipolar = !from_left && default_val > min + epsilon && default_val < max - epsilon;
+    let from = if bipolar { x_of(default_val) } else { rect.left() };
+    let to = x_of(*value);
+    if (to - from).abs() > 0.5 {
+        let fill = Rect::from_min_max(egui::pos2(from.min(to), rect.top()), egui::pos2(from.max(to), rect.bottom()));
+        painter.rect_filled(fill, 4.0, fade(accent_color.linear_multiply(0.38)));
+        painter.vline(to, rect.y_range(), Stroke::new(2.0_f32, fade(accent_color)));
+    }
+    if bipolar {
+        painter.vline(from, (rect.top() + 4.0)..=(rect.bottom() - 4.0), Stroke::new(1.0_f32, Color32::from_white_alpha(if enabled { 50 } else { 20 })));
+    }
+    let mut job = egui::text::LayoutJob::single_section(label.to_owned(), egui::TextFormat { font_id: theme::font(11.0), color: fade(TEXT), ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: rect.width() - value_w - 12.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.fonts(|f| f.layout_job(job));
+    painter.galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5), galley, fade(TEXT));
+
+    // The value, or a box to type one in.
+    if let Some(mut text) = typing.take() {
+        let edit = ui.put(value_rect.shrink2(egui::vec2(2.0, 2.0)), egui::TextEdit::singleline(&mut text).font(theme::font(11.0)).horizontal_align(egui::Align::RIGHT));
+        if !edit.has_focus() && !edit.lost_focus() {
+            edit.request_focus();
+        }
+        let done = edit.lost_focus();
+        if done {
+            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                let cleaned: String = text.trim().trim_end_matches(suffix.trim()).trim().replace(',', ".");
+                if let Ok(v) = cleaned.parse::<f32>() {
+                    *value = snap(v);
+                }
             }
+            ui.data_mut(|d| d.remove::<String>(typing_id));
+        } else {
+            ui.data_mut(|d| d.insert_temp(typing_id, text));
         }
-        let x_of = |v: f32| left + (right - left) * ((v - min) / (max - min)).clamp(0.0, 1.0);
-        let y = rect.center().y;
-        let painter = ui.painter();
-        let track = Rect::from_min_max(egui::pos2(left, y - 1.75), egui::pos2(right, y + 1.75));
-        painter.rect_filled(track, 2.0, fade(TRACK));
-        let thumb_x = x_of(*value);
-        let epsilon = (max - min) * 1.0e-4;
-        let bipolar = !from_left && default_val > min + epsilon && default_val < max - epsilon;
-        let from = if bipolar { x_of(default_val) } else { left };
-        if (thumb_x - from).abs() > 0.5 {
-            let fill = Rect::from_min_max(egui::pos2(from.min(thumb_x), y - 1.75), egui::pos2(from.max(thumb_x), y + 1.75));
-            painter.rect_filled(fill, 2.0, fade(accent_color));
-        }
-        if bipolar {
-            painter.line_segment([egui::pos2(from, y - 4.0), egui::pos2(from, y + 4.0)], Stroke::new(1.0_f32, Color32::from_white_alpha(if enabled { 70 } else { 30 })));
-        }
-        let radius = if response.hovered() || response.dragged() { 5.75 } else { 5.0 };
-        let centre = egui::pos2(thumb_x, y);
-        painter.circle_filled(centre + egui::vec2(0.0, 1.0), radius + 1.0, Color32::from_black_alpha(if enabled { 90 } else { 30 }));
-        painter.circle_filled(centre, radius, fade(TEXT_BRIGHT));
-
-        // The value: click to type, drag to nudge.
-        ui.allocate_ui_with_layout(egui::vec2(value_w, ROW), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            widgets.inactive.bg_fill = Color32::TRANSPARENT;
-            for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-                state.weak_bg_fill = ELEVATED;
-                state.bg_fill = ELEVATED;
-                state.rounding = Rounding::same(4.0);
-            }
-            ui.visuals_mut().extreme_bg_color = ELEVATED;
-            ui.visuals_mut().override_text_color = Some(fade(TEXT_VALUE));
-            ui.style_mut().override_font_id = Some(theme::font(11.0));
-            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-            ui.add(
-                egui::DragValue::new(value)
-                    .speed(step as f64)
-                    .clamp_range(range.clone())
-                    .min_decimals(decimals)
-                    .max_decimals(decimals)
-                    // Always the same number of decimals, with a plus sign on the positive side
-                    // of sliders that go both ways.
-                    .custom_formatter(move |v, _| if min < 0.0 && v > 0.0 { format!("+{v:.decimals$}") } else { format!("{v:.decimals$}") })
-                    .suffix(suffix),
-            );
-        });
-    });
-    ui.add_space(2.0);
+    } else {
+        ui.data_mut(|d| d.remove::<String>(typing_id));
+        painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}{suffix}", format(*value)), theme::font(11.0), fade(TEXT_VALUE));
+    }
+    let _ = response.on_hover_text(format!("{label}: drag or scroll to change, click the number to type, double-click to reset"));
+    ui.add_space(3.0);
     *value != before
 }
 
@@ -212,6 +218,62 @@ pub fn section(ui: &mut Ui, title: &str, _default_open: bool, tooltip: &str, add
         ui.add_space(2.0);
         add_contents(ui);
         ui.add_space(6.0);
+    }
+    hairline(ui);
+}
+
+/// The editing panel's groups (Light, Colour, Detail, Effects, Optics), in order.
+pub const GROUPS: [&str; 5] = ["Light", "Colour", "Detail", "Effects", "Optics"];
+
+/// Open `title` and close the other groups (one is open at a time).
+pub fn open_group(title: &str) {
+    for g in GROUPS {
+        set_section_open(&format!("group {g}"), g == title);
+    }
+}
+
+/// One of the editing panel's groups: a taller header than a section, a teal dot when any of
+/// its settings differ from the photo's defaults, and only one group open at a time (opening
+/// one closes the others; Light starts open). Remembered between runs like the sections.
+pub fn group(ui: &mut Ui, title: &str, edited: bool, add_contents: impl FnOnce(&mut Ui)) {
+    let key = format!("group {title}");
+    // Before anything was chosen, Light is the open one.
+    let chosen = GROUPS.iter().any(|g| {
+        let Ok(guard) = SECTIONS.lock() else { return false };
+        guard.as_ref().is_some_and(|m| m.contains_key(&format!("group {g}")))
+    });
+    let mut open = if chosen { section_open(&key) } else { title == GROUPS[0] };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    if response.clicked() {
+        open = !open;
+        if open {
+            open_group(title);
+        } else {
+            set_section_open(&key, false);
+            for g in GROUPS.iter().filter(|g| **g != title) {
+                set_section_open(&format!("group {g}"), false);
+            }
+        }
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if open || response.hovered() { TEXT_BRIGHT } else { TEXT };
+    let chevron = Rect::from_center_size(egui::pos2(rect.left() + 5.0, rect.center().y), Vec2::splat(8.0));
+    draw_icon(ui.painter(), if open { Icon::ChevronDown } else { Icon::ChevronRight }, chevron, TEXT_HEADER);
+    let galley = ui.fonts(|f| f.layout_job(tracked(title, 12.0, color)));
+    let text_x = rect.left() + 16.0;
+    let width = galley.size().x;
+    ui.painter().galley(egui::pos2(text_x, rect.center().y - galley.size().y * 0.5), galley, color);
+    if edited {
+        dot(ui.painter(), egui::pos2(text_x + width + 9.0, rect.center().y), TEAL);
+    }
+    let response = response.on_hover_text(if edited { format!("{title}: has edits") } else { title.to_owned() });
+    let _ = response;
+    if open {
+        ui.add_space(4.0);
+        add_contents(ui);
+        ui.add_space(8.0);
     }
     hairline(ui);
 }
