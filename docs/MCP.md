@@ -311,7 +311,7 @@ which returns an image.
 | `restore_version` | Make a saved version the current edit (itself saved as an AI version) | `path`, `name` |
 | `check_photo` | Render the photo with its edit and measure it: histogram, clipping, contrast, colour cast, colours, sharpness, plus plain-language notes | `path`, `long_edge` (256-2000, default 800) |
 | `check_photos` | Measure many photos at once and return one short row per photo: when it was taken, rating, edited, sharpness (`detail`), mean brightness, clipping and the colour cast in neutral areas; with `focus: true`, also the full-size focus measurement. Up to `count` photos per call; call again with `next_start` until it is null | `folder` or `paths`, `start` (default 0), `count` (1-60, default 30), `long_edge` (256-2000, default 512), `focus` (default false) |
-| `cull_photos` | Quick rating: one more star, on top of the photo's stars (at most 5), for photos that pass every given check (focus, exposure, burst, edge); each check counts once per photo. Reports first; `apply: true` adds the stars; `remove_quick_stars: true` takes off only Quick rating's stars. A large folder takes several calls while it measures (status `measuring`); measurements are kept | `folder` or `paths`, `checks` (default focus and burst), `strictness` (relaxed, normal, strict), `apply` (default false), `remove_quick_stars` |
+| `cull_photos` | Quick rating: one more star, on top of the photo's stars (at most 5), for photos that pass every given check (focus, exposure, eyes, burst, edge); each check counts once per photo. Reports first; `apply: true` adds the stars; `remove_quick_stars: true` takes off only Quick rating's stars. A large folder takes several calls while it measures (status `measuring`); measurements are kept | `folder` or `paths`, `checks` (default focus and burst), `strictness` (relaxed, normal, strict), `apply` (default false), `remove_quick_stars` |
 | `auto_white_balance` | Let Develop set the white balance itself, as the **Auto** button does: from the neutral areas when enough of the picture is grey or white, else from skin when there are faces (firelight, tungsten); temperature (and tint) only, never exposure. Saved in the photo's AI version. With `from: "skin"` it does what the **Skin** button does instead: goes by the faces only, temperature for skin colour strength and tint for skin hue. Returns per photo the temperature, tint, the method, readings before and after, and a `check` note when worth a look. About a second per photo, four at a time | `paths` (or `path`), `from` (`auto` or `skin`, default `auto`) |
 | `check_focus` | Measure focus on the full-size photo and return a 100% crop (512 x 512 px) of its sharpest area | `path`, `include_crop` (default true) |
 | `render_preview` | Render the photo with its edit and return the picture | `path`, `long_edge` (256-3000, default 1024) |
@@ -517,10 +517,10 @@ what stars mean is up to the user.
 | `focus` | Sharp on the eyes when there is a face, otherwise on the sharpest part. Bigger pictures and higher ISO are allowed a little more softness |
 | `exposure` | Not too bright or too dark to bring back; judged on the whole frame, so silhouettes pass |
 | `burst` | The best of near-identical shots taken a few seconds apart (or a photo on its own) |
+| `eyes` | Nobody with eyes shut or mid-blink (the eye facing the camera decides on a turned face) |
 | `edge` | No main face cut by the edge of the frame |
 
-`checks` defaults to focus and burst, and `strictness` (relaxed, normal or strict) to normal. Eyes
-open is not available yet: it needs a download that is not part of Develop.
+`checks` defaults to focus and burst, and `strictness` (relaxed, normal or strict) to normal.
 
 - Each check counts once per photo, ever: calling again with the same checks adds nothing, and a
   check added later can add one more star. The photo's `.dvlp` file remembers which checks counted.

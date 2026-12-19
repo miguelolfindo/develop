@@ -431,7 +431,9 @@ a folder under Folders and choose **Quick rating for its photos…**. Tick the c
 - **Exposure**: not too bright or too dark to bring back. Silhouettes against a bright sky pass.
 - **Best of the burst**: of near-identical shots taken within a few seconds, only the sharpest.
 - **Nobody cut off**: no face cut by the edge of the frame.
-- **Eyes open** needs a download that is not part of Develop yet, so it can't be ticked.
+- **Eyes open**: nobody caught mid-blink or with eyes shut. On a face turned to one side, the
+  eye facing the camera decides. Strict also holds back big laughs that squeeze the eyes almost
+  shut. Faces too small to judge don't count.
 
 Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background (you
 can keep working) and shows how many would get a star before anything changes. Click **Add the

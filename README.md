@@ -316,6 +316,10 @@ full text.
   [opencv_zoo](https://github.com/opencv/opencv_zoo) (see `models/LICENSE-YuNet.txt`).
 - Face recognition: SFace (Yaoyao Zhong and others), Apache-2.0, from
   [opencv_zoo](https://github.com/opencv/opencv_zoo) (see `models/LICENSE-SFace.txt`).
+- Face points for Quick rating's Eyes open: MediaPipe Face Mesh V2 (Google), Apache-2.0, as
+  converted to ONNX by
+  [fernandotonon/QtMeshEditor-facemesh-onnx](https://huggingface.co/fernandotonon/QtMeshEditor-facemesh-onnx)
+  (see `models/LICENSE-FaceMesh.txt`).
 - Image understanding for keywords and search: CLIP ViT-B/32 (OpenAI), MIT, as converted by
   [Xenova/clip-vit-base-patch32](https://huggingface.co/Xenova/clip-vit-base-patch32) (see
   `models/LICENSE-CLIP.txt`).

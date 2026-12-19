@@ -13,6 +13,20 @@ white balance, and for the skin-tone reading in the MCP server's `check_photo` (
 - **License:** MIT (Copyright (c) 2020 Shiqi Yu), which allows use in this GPL program; the full
   text is in `LICENSE-YuNet.txt` and ships with the model.
 
+## Face points (Eyes open)
+
+`face_landmarks_mediapipe.onnx` marks 478 points on a face, for Quick rating's Eyes open check:
+Develop measures the gap between the eyelids against the eye's width (see `src/quick.rs`).
+
+- **Source:** Google's MediaPipe Face Landmarks Detector (Face Mesh V2), as converted to ONNX in
+  [fernandotonon/QtMeshEditor-facemesh-onnx](https://huggingface.co/fernandotonon/QtMeshEditor-facemesh-onnx),
+  file `face_landmarks.onnx`, unchanged, renamed (4,920,979 bytes; SHA-256
+  `d16e5a55e6a480284d468ee32469692464049518c311662ab3956681de31e3e9`). Fetched by the release
+  build; not kept in git.
+- **Model:** Face Mesh V2, by Google (MediaPipe Face Landmarker).
+- **License:** Apache-2.0, which allows use in this GPL program; the notice is in
+  `LICENSE-FaceMesh.txt` and ships with the model.
+
 # AI noise reduction models
 
 Develop's AI noise reduction uses the RawNIND models, as packaged by darktable:

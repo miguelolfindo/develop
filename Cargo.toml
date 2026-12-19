@@ -68,6 +68,9 @@ resources = [
     # Face recognition for People (SFace, Apache-2.0).
     { src = "models/face_recognition_sface_2021dec.onnx", target = "models/face_recognition_sface_2021dec.onnx" },
     { src = "models/LICENSE-SFace.txt", target = "models/LICENSE-SFace.txt" },
+    # Face points for Quick rating's Eyes open (MediaPipe Face Mesh V2, Apache-2.0).
+    { src = "models/face_landmarks_mediapipe.onnx", target = "models/face_landmarks_mediapipe.onnx" },
+    { src = "models/LICENSE-FaceMesh.txt", target = "models/LICENSE-FaceMesh.txt" },
     # Image understanding for keyword suggestions and search by description (CLIP, MIT).
     { src = "models/clip_vision_quantized.onnx", target = "models/clip_vision_quantized.onnx" },
     { src = "models/clip_text_quantized.onnx", target = "models/clip_text_quantized.onnx" },

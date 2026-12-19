@@ -22,14 +22,14 @@ use std::sync::{Arc, Mutex};
 pub const CHECKS: [(&str, &str, &str); 5] = [
     ("focus", "Focus", "Sharp on the eyes when there is a face, else on the sharpest part"),
     ("exposure", "Exposure", "Not too bright or too dark to bring back. Silhouettes pass"),
-    ("eyes", "Eyes open", "Nobody caught mid-blink"),
+    ("eyes", "Eyes open", "Nobody caught mid-blink or with eyes shut"),
     ("burst", "Best of the burst", "Only the best of near-identical shots"),
     ("edge", "Nobody cut off", "No face cut by the edge of the frame"),
 ];
 
-/// Checks this version can run. "eyes" needs a model for open and closed eyes, not yet included.
+/// Checks this copy of Develop can run ("eyes" needs the face points model in `models/`).
 pub fn available(check: &str) -> bool {
-    check != "eyes"
+    check != "eyes" || crate::denoise::find_model(MESH_MODEL).is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,9 @@ impl Strictness {
 pub struct FaceMeasure {
     pub area: [f32; 4],
     pub eyes_px: Option<f32>,
+    /// How open the eye facing the camera is: eyelid gap over eye width (see `eye_openness`).
+    /// None when it could not be judged.
+    pub open: Option<f32>,
 }
 
 /// One photo's measurements.
@@ -87,7 +90,8 @@ impl Measured {
             "iso": self.iso,
             "long_edge": self.long_edge,
             "sharpest": self.sharpest,
-            "faces": self.faces.iter().map(|f| json!({"area": f.area, "eyes_px": f.eyes_px})).collect::<Vec<_>>(),
+            "version": MEASURE_VERSION,
+            "faces": self.faces.iter().map(|f| json!({"area": f.area, "eyes_px": f.eyes_px, "open": f.open})).collect::<Vec<_>>(),
             "clipped": self.clipped,
             "high": self.high,
             "compensation": self.compensation,
@@ -109,7 +113,7 @@ impl Measured {
                 .filter_map(|face| {
                     let a = face["area"].as_array()?;
                     let n = |i: usize| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-                    Some(FaceMeasure { area: [n(0), n(1), n(2), n(3)], eyes_px: face["eyes_px"].as_f64().map(|x| x as f32) })
+                    Some(FaceMeasure { area: [n(0), n(1), n(2), n(3)], eyes_px: face["eyes_px"].as_f64().map(|x| x as f32), open: face["open"].as_f64().map(|x| x as f32) })
                 })
                 .collect(),
             clipped: f("clipped").unwrap_or(0.0),
@@ -210,6 +214,22 @@ fn edge_ok(m: &Measured) -> bool {
     })
 }
 
+/// Eyes open: every main face's eye facing the camera is at least this open (eyelid gap over
+/// eye width). Measured on 135 faces in real photos: open eyes mostly 0.2 and up, closed and
+/// blinking 0.07-0.18; big laughs squeeze open eyes to about 0.12-0.16, which Strict counts as
+/// closed. Faces that could not be judged (too small, turned away) don't decide.
+fn open_limit(s: Strictness) -> f32 {
+    match s {
+        Strictness::Relaxed => 0.13,
+        Strictness::Normal => 0.16,
+        Strictness::Strict => 0.19,
+    }
+}
+
+fn eyes_ok(m: &Measured, s: Strictness) -> bool {
+    !m.main_faces().any(|f| f.open.is_some_and(|o| o < open_limit(s)))
+}
+
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
@@ -299,6 +319,7 @@ pub fn outcome(photos: &[(Option<&Measured>, Vec<String>, u8)], ticked: &[&str],
             "exposure" => exposure_ok(m, s),
             "burst" => best_of_burst.get(&i).copied().unwrap_or(true),
             "edge" => edge_ok(m),
+"eyes" => eyes_ok(m, s),
             _ => false,
         };
         for &c in ticked {
@@ -341,6 +362,95 @@ pub fn measure_cli(list: &Path, out: &Path) {
         let _ = writeln!(file, "{line}");
         let _ = file.flush();
     }
+}
+
+/// Measurements from older versions (without eye openness) are measured again.
+const MEASURE_VERSION: u64 = 2;
+
+/// Google's face points model (MediaPipe Face Mesh V2, Apache 2.0): 478 points on a face from a
+/// 256 x 256 picture of it, turned so the eyes are level.
+const MESH_MODEL: &str = "face_landmarks_mediapipe.onnx";
+/// The face points model's input size.
+const MESH_SIDE: usize = 256;
+/// Faces narrower than this (full-size pixels) are too small to judge the eyelids.
+const MESH_MIN_FACE: f32 = 60.0;
+
+static MESH: std::sync::OnceLock<Result<Mutex<ort::session::Session>, String>> = std::sync::OnceLock::new();
+
+fn mesh() -> Result<&'static Mutex<ort::session::Session>, String> {
+    MESH.get_or_init(|| {
+        let path = crate::denoise::find_model(MESH_MODEL).ok_or_else(|| format!("The face points model ({MESH_MODEL}) was not found."))?;
+        let (session, _) = crate::denoise::open_fastest(&path, &[1, MESH_SIDE, MESH_SIDE, 3], None)?;
+        Ok(Mutex::new(session))
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
+
+/// The eye points of the face points model: each eye's two corners and three upper/lower pairs.
+const EYE_POINTS: [((usize, usize), [(usize, usize); 3]); 2] =
+    [((33, 133), [(160, 144), (159, 145), (158, 153)]), ((362, 263), [(385, 380), (386, 374), (387, 373)])];
+
+/// How open the eyes of a face are: the face is cut from the full-size picture (`rgb`), turned
+/// so its eyes are level, and given to the face points model; for each eye, the gap between
+/// the eyelids over the eye's width. The eye that looks wider is the one facing the camera,
+/// and it decides: on a turned face the far eye is foreshortened and reads badly.
+fn eye_openness(rgb: &[u16], width: u32, height: u32, f: &crate::skin::Face, scale: f32) -> Option<f32> {
+    if f.w * scale < MESH_MIN_FACE {
+        return None;
+    }
+    let input = face_square(rgb, width, height, f, scale);
+    let session = mesh().ok()?;
+    let tensor = ort::value::Tensor::from_array(([1usize, MESH_SIDE, MESH_SIDE, 3], input.into_boxed_slice())).ok()?;
+    let mut session = session.lock().ok()?;
+    let outputs = session.run(ort::inputs![tensor]).ok()?;
+    let points = outputs[0].try_extract_tensor::<f32>().ok()?.1.to_vec();
+    openness_from_points(&points)
+}
+
+/// The face's square for the face points model: centred on the face, 1.5 times its size,
+/// turned so the eyes are level, as RGB from 0 to 1.
+fn face_square(rgb: &[u16], width: u32, height: u32, f: &crate::skin::Face, scale: f32) -> Vec<f32> {
+    let [r, l] = [f.landmarks[0], f.landmarks[1]];
+    let angle = (l[1] - r[1]).atan2(l[0] - r[0]);
+    let (cx, cy) = ((f.x + f.w / 2.0) * scale, (f.y + f.h / 2.0) * scale);
+    let size = f.w.max(f.h) * scale * 1.5;
+    let (cs, sn) = (angle.cos(), angle.sin());
+    let mut out = vec![0f32; MESH_SIDE * MESH_SIDE * 3];
+    for v in 0..MESH_SIDE {
+        for u in 0..MESH_SIDE {
+            let (a, b) = ((u as f32 + 0.5) / MESH_SIDE as f32 - 0.5, (v as f32 + 0.5) / MESH_SIDE as f32 - 0.5);
+            let (dx, dy) = (a * size, b * size);
+            let (x, y) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            if x >= 0.0 && y >= 0.0 && (x as u32) < width && (y as u32) < height {
+                let i = (((y as u32) * width + x as u32) * 3) as usize;
+                let o = (v * MESH_SIDE + u) * 3;
+                for c in 0..3 {
+                    out[o + c] = rgb[i + c] as f32 / 65535.0;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Eye openness from the model's points (x, y, z for each of 478): see `eye_openness`.
+fn openness_from_points(points: &[f32]) -> Option<f32> {
+    if points.len() < 478 * 3 {
+        return None;
+    }
+    let p = |i: usize| (points[i * 3], points[i * 3 + 1]);
+    let dist = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+    let eyes: Vec<(f32, f32)> = EYE_POINTS
+        .iter()
+        .map(|((c0, c1), pairs)| {
+            let w = dist(p(*c0), p(*c1));
+            let h = pairs.iter().map(|(u, d)| dist(p(*u), p(*d))).sum::<f32>() / 3.0;
+            (h / w.max(1e-6), w)
+        })
+        .collect();
+    let facing = if eyes[0].1 >= eyes[1].1 { eyes[0] } else { eyes[1] };
+    (facing.1 > 2.0).then_some(facing.0)
 }
 
 /// Eyes are judged at one scale for every face: the square over the eyes is scaled to
@@ -419,7 +529,8 @@ pub fn measure_photo(photo: &Path) -> Result<Measured, String> {
             let side = (apart * 2.2).max(48.0) as u32;
             let (x, y) = ((cx - side as f32 * 0.5).max(0.0) as u32, (cy - side as f32 * 0.5).max(0.0) as u32);
             let eyes_px = eyes_width(&rgb, width, height, x.min(width - 1), y.min(height - 1), side);
-            FaceMeasure { area: [f.x / sw as f32, f.y / sh as f32, f.w / sw as f32, f.h / sh as f32], eyes_px }
+            let open = eye_openness(&rgb, width, height, f, scale);
+            FaceMeasure { area: [f.x / sw as f32, f.y / sh as f32, f.w / sw as f32, f.h / sh as f32], eyes_px, open }
         })
         .collect();
     let likeness = if crate::clip::available() { crate::clip::image_embedding(&small).unwrap_or_default() } else { Vec::new() };
@@ -448,7 +559,7 @@ pub fn load_cache() -> HashMap<PathBuf, (String, Measured)> {
     let Some(file) = cache_file() else { return out };
     for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
         if let Ok(v) = serde_json::from_str::<Value>(line) {
-            if v.get("error").is_none() {
+            if v.get("error").is_none() && v["version"].as_u64() == Some(MEASURE_VERSION) {
                 if let (Some(photo), Some(key)) = (v["photo"].as_str(), v["key"].as_str()) {
                     out.insert(PathBuf::from(photo), (key.to_owned(), Measured::from_json(&v)));
                 }
@@ -601,7 +712,7 @@ mod tests {
     #[test]
     fn eyes_decide_focus_when_there_is_a_face() {
         let mut m = shot("2026:01:01 10:00:00", 2.9);
-        m.faces = vec![FaceMeasure { area: [0.4, 0.3, 0.1, 0.12], eyes_px: Some(9.0) }];
+        m.faces = vec![FaceMeasure { area: [0.4, 0.3, 0.1, 0.12], eyes_px: Some(9.0), open: None }];
         assert_eq!(outcome(&[(Some(&m), vec![], 0)], &["focus"], Strictness::Normal).stars, 0, "sharp background, soft eyes");
     }
 
@@ -630,10 +741,49 @@ mod tests {
     #[test]
     fn a_face_cut_by_the_frame_fails_edge() {
         let mut m = shot("x", 3.0);
-        m.faces = vec![FaceMeasure { area: [0.0, 0.3, 0.1, 0.12], eyes_px: None }];
+        m.faces = vec![FaceMeasure { area: [0.0, 0.3, 0.1, 0.12], eyes_px: None, open: None }];
         assert!(!edge_ok(&m));
         m.faces[0].area[0] = 0.2;
         assert!(edge_ok(&m));
+    }
+
+    #[test]
+    fn closed_eyes_fail_and_strictness_moves_the_line() {
+        let mut m = shot("x", 3.0);
+        m.faces = vec![FaceMeasure { area: [0.4, 0.3, 0.1, 0.12], eyes_px: None, open: Some(0.15) }];
+        let photos = [(Some(&m), vec![], 0u8)];
+        assert_eq!(outcome(&photos, &["eyes"], Strictness::Relaxed).stars, 1);
+        assert_eq!(outcome(&photos, &["eyes"], Strictness::Normal).stars, 0);
+        m.faces[0].open = Some(0.3);
+        assert_eq!(outcome(&[(Some(&m), vec![], 0)], &["eyes"], Strictness::Strict).stars, 1);
+        // Nobody in the photo, or eyes that could not be judged: nobody is blinking.
+        m.faces[0].open = None;
+        assert_eq!(outcome(&[(Some(&m), vec![], 0)], &["eyes"], Strictness::Strict).stars, 1);
+    }
+
+    #[test]
+    fn the_eye_facing_the_camera_decides() {
+        // Two eyes from the model's points: the left one wide and closed, the right one narrow
+        // (far side of a turned face) and reading open.
+        let mut points = vec![0f32; 478 * 3];
+        let mut set = |i: usize, x: f32, y: f32| {
+            points[i * 3] = x;
+            points[i * 3 + 1] = y;
+        };
+        set(33, 100.0, 100.0);
+        set(133, 140.0, 100.0);
+        for (u, d) in [(160, 144), (159, 145), (158, 153)] {
+            set(u, 120.0, 98.0);
+            set(d, 120.0, 102.0);
+        }
+        set(362, 160.0, 100.0);
+        set(263, 175.0, 100.0);
+        for (u, d) in [(385, 380), (386, 374), (387, 373)] {
+            set(u, 167.0, 96.0);
+            set(d, 167.0, 104.0);
+        }
+        let open = openness_from_points(&points).unwrap();
+        assert!((open - 0.1).abs() < 1e-4, "{open}");
     }
 
     #[test]
@@ -893,4 +1043,48 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
     report(&job.joined, &job.id, counts, true);
     drop(p);
     *slot = None;
+}
+
+#[cfg(test)]
+mod eyes_check {
+    /// `QUICK_EYES_LABELS=<labels.tsv>` (photo, face number, open or closed, from looking at
+    /// each face): how well Eyes open does on real photos at Normal. Skipped without it.
+    #[test]
+    fn eyes_open_on_labelled_photos() {
+        let Some(file) = std::env::var_os("QUICK_EYES_LABELS") else { return };
+        let labels: Vec<(String, usize, bool)> = std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((f.first()?.to_string(), f.get(1)?.parse().ok()?, *f.get(2)? == "open"))
+            })
+            .collect();
+        let mut photos: Vec<&str> = labels.iter().map(|l| l.0.as_str()).collect();
+        photos.dedup();
+        let mut found: std::collections::HashMap<(String, usize), Option<f32>> = Default::default();
+        for photo in photos {
+            let path = std::path::Path::new(photo);
+            let m = super::measure_photo(path).unwrap();
+            // Faces in the order the face finder gives them, as labelled.
+            for (n, f) in m.faces.iter().enumerate() {
+                found.insert((photo.to_owned(), n), f.open);
+            }
+        }
+        let limit = super::open_limit(super::Strictness::Normal);
+        let (mut closed, mut caught, mut open, mut flagged) = (0, 0, 0, 0);
+        for (photo, n, is_open) in &labels {
+            let Some(Some(o)) = found.get(&(photo.clone(), *n)) else { continue };
+            if *is_open {
+                open += 1;
+                flagged += (*o < limit) as usize;
+            } else {
+                closed += 1;
+                caught += (*o < limit) as usize;
+            }
+        }
+        println!("closed caught {caught}/{closed}, open flagged {flagged}/{open}");
+        assert!(caught * 10 >= closed * 7, "too few closed eyes caught");
+        assert!(flagged * 10 <= open * 2, "too many open eyes flagged");
+    }
 }

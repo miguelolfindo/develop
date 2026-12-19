@@ -2,7 +2,7 @@
 
 ### New
 - **Quick rating.** Right-click photos or a folder and choose **Quick rating…**. Tick the checks you
-  want (focus, exposure, best of the burst, nobody cut off) and how strict, and photos that pass all
+  want (focus, exposure, eyes open, best of the burst, nobody cut off) and how strict, and photos that pass all
   of them get one more star on top of the stars they have. Each check counts once per photo, stars
   from Quick rating show in teal, and Undo or **Remove Quick rating stars** takes off only those. It
   works without Develop server.

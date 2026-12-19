@@ -55,7 +55,7 @@ non-destructive and the original raw file is never touched.
   When culling, group bursts by `taken`: frames seconds apart are one burst; a minute or more
   apart are usually different shots, even when they look alike.
 - `cull_photos(folder, checks)`: Quick rating. Photos that pass every check (focus, exposure,
-  burst, edge) get one more star on top of their stars, at most 5; each check counts once per
+  eyes, burst, edge) get one more star on top of their stars, at most 5; each check counts once per
   photo. Call it until `status` is `done` (each call measures for about 35 seconds; measurements
   are kept), tell the user what it would do, then call it again with `apply: true`.
   `remove_quick_stars: true` takes those stars off again.
