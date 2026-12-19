@@ -18,6 +18,14 @@ Each such value is worked out on the user's machine, chosen by the user, or a se
 they can change, and the setup notes say what can be changed. Check new code and setup files
 for this before every commit.
 
+## Hard rule: never change what star ratings mean
+
+The owner's words: "Don't mess with star ratings meanings. People have different ways of using
+them. If we need a rejected one, we need a new one for that. Not from the stars." Develop never
+gives a star count a fixed meaning (such as 1 star for a reject or 4 for a keeper). Anything that
+sets stars by itself uses the number of stars the user chose for it, is off until they turn it on,
+and never changes stars someone already gave. A reject is its own mark, separate from the stars.
+
 ## Other rules
 
 - Commit and push only when the owner asks. Ask before publishing a release, and ask which version
