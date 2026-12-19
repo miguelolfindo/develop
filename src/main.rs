@@ -5941,18 +5941,48 @@ impl App {
             let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
             let shared = self.library.is_shared(&f);
             let stopped_here = self.library.stopped_here(&f);
-            let row = ui
-                .horizontal(|ui| {
-                    let row = ui.add(egui::Label::new(egui::RichText::new(name).font(theme::font(12.0)).color(theme::TEXT)).sense(egui::Sense::click()).truncate(true));
-                    if shared {
-                        ui.label(egui::RichText::new("shared").font(theme::font(10.5)).color(theme::TEAL)).on_hover_text("Its people, names and search are shared with the other computers that have this folder in their library");
+            let mut share_clicked = false;
+            let row = egui::Frame::none()
+                .fill(theme::WELL)
+                .stroke(theme::hairline())
+                .rounding(6.0)
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .show(ui, |ui| {
+                    let row = ui
+                        .horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if shared {
+                                    ui::button(ui, "Shared \u{2713}", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), None)
+                                        .on_hover_text("Shared with the other computers that have this folder in their library. Right-click the name to stop sharing.");
+                                } else if !stopped_here {
+                                    share_clicked = ui::button(ui, "Share", egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(11.0), None)
+                                        .on_hover_text("Use the same people, names, keywords and search on your other computers")
+                                        .clicked();
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(egui::RichText::new(name).font(theme::bold(12.0)).color(theme::TEXT_BRIGHT)).sense(egui::Sense::click()).truncate(true))
+                                })
+                                .inner
+                            })
+                            .inner
+                        })
+                        .inner;
+                    let status = if shared {
+                        egui::RichText::new("Shared with your other computers").color(theme::TEAL)
                     } else if stopped_here {
-                        ui.label(ui::dim("not shared here", 10.5)).on_hover_text("Other computers share this library; this one keeps its own copy (right-click to use the shared one again)");
-                    }
+                        egui::RichText::new("Not shared on this computer").color(theme::TEXT_HEADER)
+                    } else {
+                        egui::RichText::new("Not shared").color(theme::TEXT_HEADER)
+                    };
+                    ui.label(status.font(theme::font(10.5)));
                     row
                 })
                 .inner
                 .on_hover_text(f.display().to_string());
+            ui.add_space(4.0);
+            if share_clicked {
+                self.share_ask = Some(f.clone());
+            }
             if row.clicked() {
                 open = Some(f.clone());
             }
@@ -5989,7 +6019,7 @@ impl App {
             ui.label(ui::dim(&text, 11.0));
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         } else if !self.library.folders().is_empty() {
-            ui.label(ui::dim(&format!("{count} photos indexed"), 11.0));
+            ui.label(ui::dim(&format!("{count} photo{} indexed", if count == 1 { "" } else { "s" }), 11.0));
         }
         ui.add_space(4.0);
         open
@@ -5999,7 +6029,7 @@ impl App {
     /// found across the library; the library's folders. Returns a library folder clicked.
     fn faces_metadata_panel(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
         freeze::step("faces metadata panel");
-        let mut open = None;
+        let open = None;
         egui::ScrollArea::vertical().id_source("faces_metadata").auto_shrink([false, false]).show(ui, |ui| {
             // Which photo the EXIF and Keywords below are for.
             let targets = self.keyword_targets();
@@ -6069,7 +6099,6 @@ impl App {
                     self.people_list(ui);
                 }
             });
-            ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognises", |ui| open = self.library_panel(ui));
         });
         open
     }
@@ -6288,11 +6317,9 @@ impl App {
                     ui.label(format!("Other computers that add {} to their library (another PC, or a Mac, where it appears under /Volumes) will see the same people, names, keywords and search as this one.", folder.display()));
                 }
                 ui.add_space(6.0);
-                ui.label("Changes made on one computer show on the others within seconds.");
+                ui.label("Changes made on one computer show on the others within seconds. Your photos and their edits don't change.");
                 ui.add_space(6.0);
-                ui.label(ui::dim("Develop keeps each shared folder's face and search data in a hidden folder inside it, .develop. Your photos and their .dvlp files don't change. A backup of the library data is made first, and this computer keeps a copy of the names for when the folder can't be reached.", 11.5));
-                ui.add_space(6.0);
-                ui.label(ui::dim("With a big library this can take several minutes; Develop can't be used meanwhile. If two computers rename the same person at about the same time, the later name is kept.", 11.5));
+                ui.label(ui::dim("With a big library, getting it ready can take several minutes.", 11.5));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if top.is_some() {
@@ -9162,6 +9189,10 @@ impl App {
                 .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8.0, 6.0)))
                 .show_animated(ctx, self.show_left, |ui| match self.left_tab {
                     LeftTab::Folders => {
+                        // The library first, where photos are browsed: its folders, each with
+                        // its sharing.
+                        ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognises", |ui| library_open = self.library_panel(ui));
+                        ui.add_space(4.0);
                         self.explorer.library = self.library.folders().to_vec();
                         folder = self.explorer.show(ui, self.filmstrip.dir());
                         if let Some(folder) = self.explorer.move_request.take() {
