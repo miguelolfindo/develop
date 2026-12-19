@@ -143,6 +143,15 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Filmstrip** with ratings, sorting and filtering, a photo's saved versions grouped with it,
   **histogram and scopes**, **before/after split** (against the original or any saved version),
   and clipping warnings.
+- **Quick rating:** right-click photos or a folder, tick the checks that matter (in focus, well
+  exposed, eyes open, best of the burst, nobody cut off) and how strict, and each check a photo
+  passes adds one star on top of your own (5 at most), shown in teal. Each check counts once per
+  photo, and Undo or **Remove Quick rating stars** takes off only those stars. It runs in the
+  background and moves to the top bar while you keep working; with Develop server, the phone can
+  ask for it too. Stars never get a fixed meaning: what they mean is up to you.
+- **Settings** (the gear, or Ctrl+, / Cmd+,): how the photo is drawn while you drag a slider
+  (Automatic stays full size unless your computer can't keep up), the size of buttons and text,
+  **Show photo info** (key I), the space thumbnails use, and where the AI tools run.
 - **Copy and paste settings:** Ctrl+C / Ctrl+V (Cmd on a Mac), or right-click a photo.
   Paste onto the open photo or onto every selected photo in the filmstrip.
 - **Network browsing:** the folder tree has a **Network** entry listing the computers and
@@ -176,7 +185,7 @@ speaks MCP (Claude, Gemini, ChatGPT-based tools, local models in LM Studio, Curs
 Copilot, Codex, Continue and others) can help with your photos: list a folder, read and change
 edits, apply presets, rate, save and restore versions, look at a rendered preview or measure it with numbers (for AIs that cannot see images), export,
 convert to DNG, search your library (by keyword, person or description) and add keywords. Develop also does the arithmetic-heavy jobs itself, so even small local
-models handle a whole shoot quickly: **rate a folder by focus** (the sharpest frame of each
+models handle a whole shoot quickly: **Quick rating** (one star on top for each check a photo passes, such as focus and best of the
 burst), **measure focus** at full size, and **set white balance automatically** (from skin or
 neutral areas). Renders for the assistant happen without opening a window. It works with the photos' `.dvlp` files exactly as the app does and never
 changes the original raw files. Each request to an AI is saved as one clearly labelled version

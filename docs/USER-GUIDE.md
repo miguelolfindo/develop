@@ -463,6 +463,9 @@ says when it is done; click it to bring the window back. Click **Add the stars**
 
 - A photo gets one star for each ticked check it passes: sharp and well exposed is +2. It never
   goes above 5 stars. The window shows how many photos get +1, +2 and so on before anything changes.
+- A check with nothing to judge counts as passed: a photo with nobody in it passes **Eyes open**
+  and **Nobody cut off**, and a photo with no near-identical shots taken seconds before or after
+  counts as the best of its burst. Tick only the checks that matter for those photos.
 - Each check counts once per photo: running Focus again on the same photos adds nothing. Ticking a
   new check later can add one more star.
 - Stars from Quick rating show in teal on the cards. Right after adding them, **Undo** takes them

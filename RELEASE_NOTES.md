@@ -1,4 +1,9 @@
-## Next release (not released yet)
+## Develop 0.6.0
+
+Quick rating, a Settings window, and a calmer screen: Develop can now give stars to the photos that
+pass checks you choose (sharp, well exposed, eyes open, best of the burst, nobody cut off), on the
+computer or from the phone.
+
 
 ### New
 - **Quick rating.** Right-click photos or a folder and choose **Quick rating…**. Tick the checks you
@@ -24,7 +29,67 @@
 - The mouse wheel over a slider scrolls the panel instead of moving the slider.
 - A version edited on the phone replaces its copy on the computer instead of appearing twice.
 
-## Develop 0.5.5
+### Good to know
+- **Quick rating checks that have nothing to judge count as passed.** A photo with nobody in it
+  passes Eyes open and Nobody cut off, and a photo with no near-identical shots taken seconds
+  before or after counts as the best of its burst. Tick only the checks that matter for the photos
+  you choose.
+- **Eyes open** needs faces big enough to see the eyelids; smaller faces are left out of it.
+- Quick rating looks at each photo once and remembers it, so the first run on a big folder takes
+  a while (about two seconds a photo) and later runs are quick.
+- **Quick rating from the phone** needs Develop server updated to its latest version, and a
+  computer running this Develop that has joined the server.
+- **Update every computer that edits the same photos to 0.6.0.** An older Develop keeps the stars
+  but forgets which Quick rating checks have counted, so those checks could add stars again.
+
+### Installing
+- **Windows:** run `develop_0.6.0_x64-setup.exe`, or update from inside Develop. It installs
+  over an earlier version and keeps your settings, library and sidecar files.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.6.0_aarch64.dmg`, see below.
+- Coming from 0.4.1 or earlier: the first time it opens, it moves the library into its new form.
+  The old files are left as they were, so an older Develop still works.
+- Coming from 0.5.1 or earlier: see what came in 0.5.2 below (masks, perspective correction,
+  naming people on the photo), including its note about older versions.
+
+#### macOS
+
+**1. Install**
+
+1. Double-click the `.dmg`. A window opens showing Develop.
+2. Drag Develop into the Applications folder.
+3. Eject the disk image (the eject icon next to it in Finder's sidebar).
+
+**2. First launch (the app is unsigned)**
+
+Develop isn't signed with an Apple developer certificate, so macOS blocks it the first time.
+
+1. Open Applications and double-click Develop. macOS will say it can't be opened, or that
+   it can't verify the developer.
+2. Click **Done** or **Cancel**.
+3. Open **System Settings → Privacy & Security** and scroll down to **Security**. You'll see
+   a line saying "Develop" was blocked. Click **Open Anyway**, then enter your password.
+4. Double-click Develop again and click **Open** in the dialog.
+
+From then on it opens normally.
+
+**If macOS says "Develop is damaged and can't be opened":** that's the download quarantine
+flag, not real damage. Open Terminal and run:
+
+```
+xattr -cr /Applications/Develop.app
+```
+
+Then open the app again.
+
+**If it bounces in the Dock and quits immediately,** re-sign it locally and try again:
+
+```
+codesign --force --deep --sign - /Applications/Develop.app
+```
+
+---
+
+## What came in Develop 0.5.5
 
 New colour for raw photos, one-click Auto looks, a whole photo collection shared between computers in
 one go, better and safer face recognition, and a fix that keeps faces safe in shared libraries.
@@ -106,51 +171,6 @@ they had. To go back on a photo, choose your Adobe profile or **Standard** under
 - The other computer reads the shared library data each time Develop opens, so a big library opens
   slowly over Wi-Fi. Use a cable when you can.
 - On a Mac, connect to the file server in Finder before opening Develop.
-
-### Installing
-- **Windows:** run `develop_0.5.5_x64-setup.exe`, or update from inside Develop. It installs
-  over an earlier version and keeps your settings, library and sidecar files.
-- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.5.5_aarch64.dmg`, see below.
-- Coming from 0.4.1 or earlier: the first time it opens, it moves the library into its new form.
-  The old files are left as they were, so an older Develop still works.
-- Coming from 0.5.1 or earlier: see what came in 0.5.2 below (masks, perspective correction,
-  naming people on the photo), including its note about older versions.
-
-#### macOS
-
-**1. Install**
-
-1. Double-click the `.dmg`. A window opens showing Develop.
-2. Drag Develop into the Applications folder.
-3. Eject the disk image (the eject icon next to it in Finder's sidebar).
-
-**2. First launch (the app is unsigned)**
-
-Develop isn't signed with an Apple developer certificate, so macOS blocks it the first time.
-
-1. Open Applications and double-click Develop. macOS will say it can't be opened, or that
-   it can't verify the developer.
-2. Click **Done** or **Cancel**.
-3. Open **System Settings → Privacy & Security** and scroll down to **Security**. You'll see
-   a line saying "Develop" was blocked. Click **Open Anyway**, then enter your password.
-4. Double-click Develop again and click **Open** in the dialog.
-
-From then on it opens normally.
-
-**If macOS says "Develop is damaged and can't be opened":** that's the download quarantine
-flag, not real damage. Open Terminal and run:
-
-```
-xattr -cr /Applications/Develop.app
-```
-
-Then open the app again.
-
-**If it bounces in the Dock and quits immediately,** re-sign it locally and try again:
-
-```
-codesign --force --deep --sign - /Applications/Develop.app
-```
 
 ---
 
