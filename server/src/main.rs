@@ -89,6 +89,13 @@ struct Server {
     /// from the library folders of computers that join, or ticked on the setup page; empty means
     /// the whole library. Kept in the data folder.
     photo_folders: Mutex<Vec<String>>,
+    /// Folders unticked on the setup page inside a ticked one: never shown to the phone, even
+    /// when a computer adds the folder around them again. Kept in the data folder.
+    hidden_folders: Mutex<Vec<String>>,
+    /// Folders given to the server twice: (the separate mount, the same folder inside another
+    /// mount), for example an upload folder mounted on its own and also inside the photos.
+    /// It is listed once, at the second place.
+    same_as: Vec<(String, String)>,
     queue: Mutex<Queue>,
     /// Woken when a copy is made, for phones waiting to hear about it.
     made_signal: std::sync::Condvar,
@@ -130,6 +137,10 @@ fn main() {
     let cache_limit = (chosen.or_else(|| value("--cache-limit-gb").and_then(|g| g.parse::<f64>().ok())).unwrap_or_else(|| auto_cache_gb(&data)) * 1e9) as u64;
     lock_down();
     let roots = library_roots(&library, has("--find-mounts").then_some(data.as_path()));
+    let same_as = same_folders(&roots);
+    for (root, inner) in &same_as {
+        println!("{root} is the same folder as {inner}: it is listed once, as {inner}");
+    }
     if roots.is_empty() {
         println!("note: the server was given no photo folders; see the setup notes");
     }
@@ -147,6 +158,8 @@ fn main() {
         helper_keys: Mutex::new(helper_keys),
         checks: Mutex::new(HashMap::new()),
         photo_folders: Mutex::new(std::fs::read(data.join("photo-folders.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+        hidden_folders: Mutex::new(std::fs::read(data.join("hidden-folders.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+        same_as,
         queue: Mutex::new(Queue { next_id: 1, ..Default::default() }),
         made_signal: std::sync::Condvar::new(),
         discoverable: AtomicBool::new(true),
@@ -507,9 +520,73 @@ fn save_photo_folders(s: &Server, list: Vec<String>) {
 
 /// Whether the phone may see `rel`: inside a photo folder (or anywhere, before any is chosen).
 fn shown(s: &Server, rel: &str) -> bool {
-    let rel = rel.trim_matches(['/', '\\']).replace('\\', "/");
+    let rel = canonical(s, &rel.trim_matches(['/', '\\']).replace('\\', "/"));
+    if s.hidden_folders.lock().unwrap().iter().any(|h| inside(&rel, h)) {
+        return false;
+    }
     let list = s.photo_folders.lock().unwrap();
     list.is_empty() || list.iter().any(|p| inside(&rel, p))
+}
+
+/// A path inside a folder given twice, through its own mount, where the server may be allowed
+/// to write (the copy inside the photos is usually read-only).
+fn write_place(s: &Server, rel: &str) -> String {
+    for (root, inner) in &s.same_as {
+        if inside(rel, inner) {
+            return format!("{root}{}", &rel[inner.len()..]);
+        }
+    }
+    rel.to_owned()
+}
+
+/// A path through a folder given twice, as the place it is listed (see `same_as`).
+fn canonical(s: &Server, rel: &str) -> String {
+    for (root, inner) in &s.same_as {
+        if inside(rel, root) {
+            return format!("{inner}{}", &rel[root.len()..]);
+        }
+    }
+    rel.to_owned()
+}
+
+/// Folders given to the server twice (the same folder on the disk, mounted at two places):
+/// a mount that is also a folder, one or two levels down, inside another mount.
+fn same_folders(roots: &[(String, PathBuf)]) -> Vec<(String, String)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let mut out = Vec::new();
+        for (name, dir) in roots {
+            let Some(want) = id(dir) else { continue };
+            'others: for (other, odir) in roots.iter().filter(|r| r.0 != *name) {
+                let mut level: Vec<(String, PathBuf)> = vec![(other.clone(), odir.clone())];
+                for _ in 0..2 {
+                    let mut next = Vec::new();
+                    for (rel, d) in &level {
+                        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                                continue;
+                            }
+                            let child = (format!("{rel}/{}", e.file_name().to_string_lossy()), e.path());
+                            if id(&child.1) == Some(want) {
+                                out.push((name.clone(), child.0));
+                                break 'others;
+                            }
+                            next.push(child);
+                        }
+                    }
+                    level = next;
+                }
+            }
+        }
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = roots;
+        Vec::new()
+    }
 }
 
 /// Answer computers and phones looking for the server. If the port is taken, the server still
@@ -809,21 +886,33 @@ fn admin(s: &Server, method: &Method, parts: &[&str], body: &[u8]) -> Response<s
         (Method::Get, ["admin", "folders"]) => {
             // The library's first two levels, to tick the folders that hold photos.
             let photo = s.photo_folders.lock().unwrap().clone();
-            let tree: Vec<_> = subfolders(s, "").into_iter().map(|top| {
+            let hidden = s.hidden_folders.lock().unwrap().clone();
+            // A folder given twice is listed once, inside the other folder.
+            let tree: Vec<_> = subfolders(s, "").into_iter().filter(|top| !s.same_as.iter().any(|(r, _)| r == top)).map(|top| {
                 let inner = subfolders(s, &top);
                 serde_json::json!({ "path": top, "folders": inner })
             }).collect();
-            json(200, serde_json::json!({ "photo_folders": photo, "tree": tree }))
+            let same: serde_json::Map<String, serde_json::Value> = s.same_as.iter().map(|(r, i)| (i.clone(), serde_json::json!(r))).collect();
+            json(200, serde_json::json!({ "photo_folders": photo, "hidden_folders": hidden, "tree": tree, "same": same }))
         }
         (Method::Post, ["admin", "folders"]) => {
-            let Ok(asked) = serde_json::from_slice::<Vec<String>>(body) else { return json(400, serde_json::json!({ "error": "expected a list of folders" })) };
-            let mut list = Vec::new();
-            for dir in asked {
-                let dir = dir.trim_matches('/').to_string();
-                if resolve(s, &dir).is_ok_and(|p| p.is_dir()) {
-                    add_photo_folder(&mut list, &dir);
-                }
+            // {"show": [...], "hide": [...]}, or a plain list (shown) from older pages.
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let names = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|d| d.as_str()).map(|d| canonical(s, d.trim_matches('/'))).filter(|d| resolve(s, d).is_ok_and(|p| p.is_dir())).collect() };
+            let (show, hide) = if v.is_array() { (names(&v), Vec::new()) } else { (names(&v["show"]), names(&v["hide"])) };
+            if !v.is_array() && !v.is_object() {
+                return json(400, serde_json::json!({ "error": "expected the folders to show and hide" }));
             }
+            let mut list = Vec::new();
+            for dir in &show {
+                add_photo_folder(&mut list, dir);
+            }
+            // Only folders inside a shown one need hiding.
+            let mut hidden: Vec<String> = hide.into_iter().filter(|h| list.iter().any(|p| inside(h, p) && p != h)).collect();
+            hidden.sort();
+            hidden.dedup();
+            let _ = std::fs::write(s.data.join("hidden-folders.json"), serde_json::to_vec_pretty(&hidden).unwrap_or_default());
+            *s.hidden_folders.lock().unwrap() = hidden;
             save_photo_folders(s, list);
             ok()
         }
@@ -947,7 +1036,11 @@ fn list(s: &Server, dir: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         }
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
-            dirs.push(serde_json::json!(name));
+            // Not a folder unticked on the setup page.
+            let child = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
+            if shown(s, &child) {
+                dirs.push(serde_json::json!(name));
+            }
         } else if is_raw(&e.path()) || is_picture(&e.path()) {
             let raw = is_raw(&e.path());
             let rel = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
@@ -1341,7 +1434,7 @@ fn status_value(s: &Server) -> serde_json::Value {
 /// The upload settings as the apps and the setup page see them.
 fn uploads_value(s: &Server) -> serde_json::Value {
     let u = s.uploads.lock().unwrap().clone();
-    let writable = u.folder.as_deref().and_then(|f| resolve(s, f).ok()).is_some_and(|p| uploads::writable(&p));
+    let writable = u.folder.as_deref().and_then(|f| resolve(s, &write_place(s, f)).ok()).is_some_and(|p| uploads::writable(&p));
     serde_json::json!({ "folder": u.folder, "writable": writable, "pattern": u.pattern, "no_date": u.no_date, "tokens": uploads::TOKENS })
 }
 
@@ -1383,7 +1476,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             let Some(folder) = u.folder.clone() else { return err(409, "no upload folder chosen") };
             let Some(file) = uploads::file_name(v["file"].as_str().unwrap_or("photo.jpg")) else { return err(400, "bad file name") };
             match uploads::target(&u, v["taken"].as_str().and_then(uploads::ymd), v["name"].as_str().unwrap_or(""), &file) {
-                Ok(rel) => json(200, serde_json::json!({ "path": format!("{folder}/{rel}") })),
+                Ok(rel) => json(200, serde_json::json!({ "path": canonical(s, &format!("{folder}/{rel}")) })),
                 Err(()) => json(200, serde_json::json!({ "skipped": "no capture date" })),
             }
         }
@@ -1394,7 +1487,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                 return err(400, "at most 500 files per check");
             }
             let u = s.uploads.lock().unwrap().clone();
-            let Some(root) = u.folder.as_deref().and_then(|f| resolve(s, f).ok()) else { return err(409, "no upload folder chosen") };
+            let Some(root) = u.folder.as_deref().and_then(|f| resolve(s, &write_place(s, f)).ok()) else { return err(409, "no upload folder chosen") };
             let files: Vec<(String, u64, Option<String>, String)> = list
                 .iter()
                 .map(|f| (f["file"].as_str().unwrap_or("").to_owned(), f["bytes"].as_u64().unwrap_or(0), f["taken"].as_str().map(str::to_owned), f["name"].as_str().unwrap_or("").to_owned()))
@@ -1403,7 +1496,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
         }
         (Method::Put, ["file"]) => {
             let u = s.uploads.lock().unwrap().clone();
-            let Some(folder) = u.folder.clone() else { return err(409, "no upload folder chosen") };
+            let Some(folder) = u.folder.clone().map(|f| write_place(s, &f)) else { return err(409, "no upload folder chosen") };
             let Ok(root) = resolve(s, &folder) else { return err(409, "no upload folder chosen") };
             let Some(file) = query(url, "file").as_deref().and_then(uploads::file_name) else { return err(400, "bad file name") };
             if !uploads::is_photo(&file) {
@@ -1422,6 +1515,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             let taken = query(url, "taken");
             match uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body) {
                 Ok(uploads::Saved::New(path)) => {
+                    let path = canonical(s, &path);
                     // Phones waiting on /v1/changes hear about it at once.
                     let mut q = s.queue.lock().unwrap();
                     q.ready_seq += 1;
@@ -1437,7 +1531,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                     s.made_signal.notify_all();
                     json(200, serde_json::json!({ "saved": path }))
                 }
-                Ok(uploads::Saved::Already(path)) => json(200, serde_json::json!({ "already": path })),
+                Ok(uploads::Saved::Already(path)) => json(200, serde_json::json!({ "already": canonical(s, &path) })),
                 Ok(uploads::Saved::Skipped) => json(422, serde_json::json!({ "skipped": "no capture date" })),
                 Err(e) => err(500, &e),
             }

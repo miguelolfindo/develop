@@ -79,13 +79,14 @@ async function refresh(){
  else if(r.login_url)el.innerHTML='<p>Sign in to finish:</p><p><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p><p class="dim">Choose Google, Microsoft or Apple. Use the same account on your phone\'s Tailscale app.</p>';
  else el.innerHTML='<p class="dim">See your photos on your phone away from home. You sign in with Google, Microsoft or Apple; no new password.</p><button onclick="post(\'/admin/remote/connect\')">Connect for remote access</button>'+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':'');
 }
-let tree=[];
+let tree=[],sameOf={};
 function showUploads(u){
- const el=document.getElementById('uploads'),all=tree.flatMap(t=>[t.path,...t.folders]);
- const pick='<select id="upfolder"><option value="">Choose a folder…</option>'+all.map(p=>'<option'+(p===u.folder?' selected':'')+'>'+esc(p)+'</option>').join('')+'</select> <button class="quiet small" onclick="setUploadFolder()">Save</button>';
- let h='<div class="row"><span>Folder</span><span>'+(u.folder?esc(u.folder):'not chosen')+'</span></div>';
+ const el=document.getElementById('uploads'),all=tree.flatMap(t=>[t.path,...t.folders]).filter(p=>!sameOf[p]).concat(Object.values(sameOf));
+ const label=p=>{const inner=Object.keys(sameOf).find(k=>sameOf[k]===p);return inner?inner:p;};
+ const pick='<select id="upfolder"><option value="">Choose a folder…</option>'+all.map(p=>'<option value="'+esc(p)+'"'+(p===u.folder||label(p)===u.folder?' selected':'')+'>'+esc(label(p))+'</option>').join('')+'</select> <button class="quiet small" onclick="setUploadFolder()">Save</button>';
+ let h='<div class="row"><span>Folder</span><span>'+(u.folder?esc(label(u.folder)):'not chosen')+'</span></div>';
  if(u.folder&&!u.writable)h+='<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give the server one folder it may write to.</p>';
- h+='<div class="row"><span>Filed by</span><span>'+(u.pattern?esc(u.folder+'/'+u.pattern):'straight into the folder')+'</span></div>';
+ h+='<div class="row"><span>Filed by</span><span>'+(u.pattern?esc(label(u.folder)+'/'+u.pattern):'straight into the folder')+'</span></div>';
  h+='<div class="row"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'into '+esc(u.no_date.folder||'the folder'):'not uploaded')+'</span></div>';
  h+='<p class="dim">You set the filing in Develop on your phone or computer.</p>'+pick;
  if(document.activeElement&&document.activeElement.id==='upfolder')return;
@@ -103,18 +104,23 @@ async function setSpace(){
 }
 async function loadFolders(){
  const f=await (await fetch('/admin/folders')).json();
- tree=f.tree;
- const on=p=>f.photo_folders.some(x=>p===x||p.startsWith(x+'/'));
+ tree=f.tree;sameOf=f.same||{};
+ const under=(p,x)=>p===x||p.startsWith(x+'/');
+ const on=p=>f.photo_folders.some(x=>under(p,x))&&!(f.hidden_folders||[]).some(x=>under(p,x));
+ const same=f.same||{};
  document.getElementById('folderhint').textContent=f.photo_folders.length
   ?'Your phone shows these folders. Develop on your computers adds its library folders here by itself; you can also tick folders yourself.'
   :'Your phone shows everything the server was given. When Develop on a computer at home finds the server, its library folders are ticked here by themselves. No computer? Tick the folders that hold photos.';
- const box=(p,label,cls)=>'<label class="'+cls+'"><input type="checkbox" data-p="'+esc(p)+'"'+(on(p)?' checked':'')+'> '+esc(label)+'</label>';
+ const box=(p,label,cls)=>'<label class="'+cls+'"><input type="checkbox" data-p="'+esc(p)+'"'+(on(p)?' checked':'')+'> '+esc(label)+(same[p]?' <span class="dim">(also given as '+esc(same[p])+')</span>':'')+'</label>';
  document.getElementById('folders').innerHTML=f.tree.length?f.tree.map(t=>'<div class="ftop">'+box(t.path,t.path,'')+(t.folders.length?'<div class="fsub">'+t.folders.map(p=>box(p,p.slice(t.path.length+1),'')).join('')+'</div>':'')+'</div>').join(''):'<p class="warn">The server was given no folders. See the setup notes.</p>';
  document.getElementById('savefolders').hidden=!f.tree.length;
 }
 async function saveFolders(){
- const ticked=[...document.querySelectorAll('#folders input:checked')].map(i=>i.dataset.p);
- await fetch('/admin/folders',{method:'POST',body:JSON.stringify(ticked)});loadFolders();
+ // A ticked folder shows everything in it, except the folders unticked inside it.
+ const all=[...document.querySelectorAll('#folders input')].map(i=>({p:i.dataset.p,on:i.checked}));
+ const show=all.filter(x=>x.on).map(x=>x.p);
+ const hide=all.filter(x=>!x.on&&show.some(t=>x.p.startsWith(t+'/'))).map(x=>x.p);
+ await fetch('/admin/folders',{method:'POST',body:JSON.stringify({show,hide})});loadFolders();
 }
 refresh();setInterval(refresh,3000);loadFolders();
 </script></body></html>"##;
