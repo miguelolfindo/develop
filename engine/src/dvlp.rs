@@ -325,9 +325,16 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     if !mine.people.is_empty() {
         lines.push(format!("people\t{}", mine.people.join("\t")));
     }
+    // The phone's versions by name: one edited on the phone comes back with a later time and
+    // replaces the copy here, rather than standing beside it as a second one of the same name.
     let mut versions = mine.versions.clone();
-    let new: Vec<Version> = theirs.versions.iter().filter(|v| !versions.iter().any(|m| m.name == v.name && m.time == v.time)).cloned().collect();
-    versions.extend(new);
+    for v in &theirs.versions {
+        let newest_here = versions.iter().filter(|m| m.name == v.name).map(|m| m.time).max();
+        if newest_here.is_none_or(|t| v.time >= t) {
+            versions.retain(|m| m.name != v.name);
+            versions.push(v.clone());
+        }
+    }
     // One version per device, named after it: a later edit on the same device replaces it.
     let mut keep = |name: &str, saved: &Saved, time: u64| {
         let name = clean_name(name);
@@ -396,6 +403,19 @@ fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn a_version_edited_on_the_phone_replaces_its_copy_here() {
+        let base = parse_line("p\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tDefault").unwrap().1;
+        let fields = |ev: f32| { let mut s = base.clone(); s.values[1] = ev; saved_fields(&s) };
+        let ours = format!("{SIDECAR_HEADER}\nsettings\t{}\nversion\tVersion 1\t100\t{}\nversion\tVersion 1\t150\t{}\n", fields(0.5), fields(0.0), fields(0.2));
+        let phone = format!("{SIDECAR_HEADER}\nsettings\t{}\nversion\tVersion 1\t200\t{}\n", fields(-1.0), fields(-1.8));
+        let out = parse_sidecar(&with_phone_edit(&ours, &phone, "Phone", 200, "PC").unwrap());
+        let ones: Vec<&Version> = out.versions.iter().filter(|v| v.name == "Version 1").collect();
+        assert_eq!(ones.len(), 1, "one Version 1, not three");
+        assert_eq!(ones[0].time, 200);
+        assert_eq!(ones[0].saved.values[1], -1.8);
+    }
 
     #[test]
     fn version_changes_alone_make_no_phone_version() {
