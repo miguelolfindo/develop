@@ -30,8 +30,10 @@ fn open(cell: &'static OnceLock<Result<Mutex<Session>, String>>, file: &str) -> 
     cell.get_or_init(|| {
         let path = crate::denoise::find_model(file).ok_or_else(|| format!("The CLIP model ({file}) was not found."))?;
         // The picture model on the graphics chip when it is clearly faster here; the small text
-        // model (one phrase per search) on the processor.
-        if file == VISION {
+        // model (one phrase per search) on the processor. On Windows the picture model stays on
+        // the processor too: it is a quantized (8-bit) model, and DirectML crashes the whole app
+        // while setting it up, before any fallback can step in.
+        if file == VISION && cfg!(not(windows)) {
             let (session, device) = crate::denoise::open_fastest(&path, &[1, 3, SIDE, SIDE], Some("pixel_values"))?;
             eprintln!("photo search runs on the {device}");
             return Ok(Mutex::new(session));
