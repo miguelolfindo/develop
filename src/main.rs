@@ -8605,7 +8605,9 @@ impl eframe::App for App {
             self.starting_frame(ctx);
         } else {
             self.frame(ctx);
+            freeze::step("library work");
             self.library_work(ctx);
+            freeze::step("phone helper");
             self.phone_helper_work(ctx);
         }
         freeze::frame_end();

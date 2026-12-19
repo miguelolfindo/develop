@@ -74,7 +74,8 @@ impl PhoneHelper {
 
     /// The library's folders now (called every frame; cheap when nothing changed).
     pub fn set_folders(&self, now: &[PathBuf]) {
-        let mut f = self.folders.lock().unwrap();
+        // Never waits: if the helper has the list just now, the next frame updates it.
+        let Ok(mut f) = self.folders.try_lock() else { return };
         if f.as_slice() != now {
             *f = now.to_vec();
         }
@@ -115,7 +116,10 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
     // away and comes back, and every quarter of an hour (which also tells it about any change in
     // the library's folders).
     while !controls.stop.load(Ordering::Relaxed) {
-        let wait = match helper::find_and_join(&folders.lock().unwrap().clone(), &computer_name()) {
+        // Copied out first: a lock taken in the `match` line would be held until the match ends,
+        // which is the whole time the server is joined, and the window waits on it every frame.
+        let list = folders.lock().unwrap().clone();
+        let wait = match helper::find_and_join(&list, &computer_name()) {
             Ok(joined) => {
                 {
                     let mut st = status.lock().unwrap();
