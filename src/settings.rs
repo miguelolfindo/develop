@@ -54,6 +54,8 @@ pub struct Store {
     /// Sidecars of a folder still being read in the background (see `take_early`), for the
     /// filmstrip's stars and marks only. Gone once the whole folder is taken in.
     early: HashMap<PathBuf, develop_engine::dvlp::Sidecar>,
+    /// See `take_kept_aside`.
+    kept_aside: Vec<PathBuf>,
 }
 
 /// A sidecar to write (or, with no text, to remove) on the writer's thread.
@@ -66,12 +68,55 @@ struct WriteJob {
     before: Option<String>,
 }
 
+/// What came of a `WriteJob`.
+struct Wrote {
+    ok: bool,
+    /// There was an edit file Develop can't read: what it is called now.
+    kept: Option<PathBuf>,
+}
+
+impl WriteJob {
+    /// Write or remove the sidecar. One that can't be read (damaged, or from a newer Develop) is
+    /// never lost: it is given another name first, or left alone when there is nothing to write.
+    fn write(&self) -> Wrote {
+        let unreadable = |file: &Path| develop_engine::dvlp::read_file(file).is_err();
+        let mut kept = None;
+        let ok = match &self.text {
+            Some(text) => {
+                if unreadable(&self.sidecar) {
+                    let Some(name) = keep_aside(&self.sidecar) else { return Wrote { ok: false, kept: None } };
+                    kept = Some(name);
+                }
+                write_whole(&self.sidecar, text)
+            }
+            None => {
+                if !unreadable(&self.sidecar) {
+                    let _ = std::fs::remove_file(&self.sidecar);
+                }
+                true
+            }
+        };
+        if ok && !unreadable(&self.legacy) {
+            let _ = std::fs::remove_file(&self.legacy);
+        }
+        Wrote { ok, kept }
+    }
+}
+
+/// Give a file the first free name of `<name>.unreadable`, `<name>.unreadable-2`...
+fn keep_aside(file: &Path) -> Option<PathBuf> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let free = (1..1000).map(|n| file.with_file_name(if n == 1 { format!("{name}.unreadable") } else { format!("{name}.unreadable-{n}") })).find(|f| !f.exists())?;
+    std::fs::rename(file, &free).ok()?;
+    Some(free)
+}
+
 /// One thread writing sidecars in the order they were handed over (a later change to the
 /// same photo always lands last), and the results coming back.
 #[derive(Default)]
 struct Writer {
     jobs: Option<std::sync::mpsc::Sender<WriteJob>>,
-    done: Option<std::sync::mpsc::Receiver<(WriteJob, bool)>>,
+    done: Option<std::sync::mpsc::Receiver<(WriteJob, Wrote)>>,
     in_flight: usize,
     /// Photos with a write handed over and not yet done (how many).
     busy: HashMap<PathBuf, usize>,
@@ -84,21 +129,8 @@ impl Writer {
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 for job in rx {
-                    let ok = match &job.text {
-                        Some(text) => {
-                            let ok = write_whole(&job.sidecar, text);
-                            if ok {
-                                let _ = std::fs::remove_file(&job.legacy);
-                            }
-                            ok
-                        }
-                        None => {
-                            let _ = std::fs::remove_file(&job.sidecar);
-                            let _ = std::fs::remove_file(&job.legacy);
-                            true
-                        }
-                    };
-                    if done_tx.send((job, ok)).is_err() {
+                    let wrote = job.write();
+                    if done_tx.send((job, wrote)).is_err() {
                         break;
                     }
                 }
@@ -119,9 +151,7 @@ impl Writer {
             None => job,
         };
         // The thread is gone (it never stops on its own): write here instead.
-        if let Some(text) = &job.text {
-            write_whole(&job.sidecar, text);
-        }
+        job.write();
     }
 }
 
@@ -389,7 +419,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new() }
+        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -859,6 +889,12 @@ impl Store {
         }
     }
 
+    /// Edit files Develop couldn't read that were given another name since last asked, to tell
+    /// the user about.
+    pub fn take_kept_aside(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.kept_aside)
+    }
+
     /// Wait until the writer has written everything handed to it.
     fn wait(&mut self) {
         while self.writer.in_flight > 0 {
@@ -880,7 +916,8 @@ impl Store {
         }
     }
 
-    fn written(&mut self, (job, ok): (WriteJob, bool)) {
+    fn written(&mut self, (job, Wrote { ok, kept }): (WriteJob, Wrote)) {
+        self.kept_aside.extend(kept);
         if let Some(n) = self.writer.busy.get_mut(&job.photo) {
             *n -= 1;
             if *n == 0 {
@@ -1342,6 +1379,7 @@ people	Talia	Miguel
             known: HashMap::new(),
             writer: Writer::default(),
             early: HashMap::new(),
+            kept_aside: Vec::new(),
         };
         // Develop's own save is not a change.
         let mut mine = sample();
@@ -1400,6 +1438,7 @@ rating	4
             known: HashMap::new(),
             writer: Writer::default(),
             early: HashMap::new(),
+            kept_aside: Vec::new(),
         };
         // Naming someone in 800 photos: the window only hands the files over.
         let photos: Vec<PathBuf> = (0..800).map(|i| dir.join(format!("DSC{i:05}.ARW"))).collect();
@@ -1460,6 +1499,7 @@ rating	4
             known: HashMap::new(),
             writer: Writer::default(),
             early: HashMap::new(),
+            kept_aside: Vec::new(),
         };
         // Rated while its folder is still being read in the background.
         store.set_rating(&photo, 4);
@@ -1496,6 +1536,59 @@ rating	4
     }
 
     #[test]
+    fn an_edit_made_here_never_loses_a_file_that_cant_be_read() {
+        let dir = std::env::temp_dir().join(format!("develop-test-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        std::fs::write(&photo, b"").unwrap();
+        let newer = b"Develop settings\t9\nsettings\tin a way made later\n";
+        let everything = || std::fs::read_dir(&dir).unwrap().flatten().filter(|e| std::fs::read(e.path()).is_ok_and(|b| b == newer)).count();
+        let mut store = Store {
+            file: None,
+            phone: HashMap::new(),
+            star: HashMap::new(),
+            checks: HashMap::new(),
+            other: HashMap::new(),
+            photos: HashMap::new(),
+            ratings: HashMap::new(),
+            versions: HashMap::new(),
+            keywords: HashMap::new(),
+            people: HashMap::new(),
+            central: HashSet::new(),
+            central_changed: false,
+            folders: HashSet::new(),
+            dirty: HashSet::new(),
+            changed: None,
+            known: HashMap::new(),
+            writer: Writer::default(),
+            early: HashMap::new(),
+            kept_aside: Vec::new(),
+        };
+        std::fs::write(sidecar_path(&photo), newer).unwrap();
+        // Nothing to save: the file is not removed.
+        store.load_folder(&dir);
+        store.set_rating(&photo, 3);
+        store.set_rating(&photo, 0);
+        store.flush(true);
+        assert_eq!(everything(), 1, "after a save with nothing in it");
+        // Something to save: it is saved, and the file kept under another name.
+        for (stars, kept) in [(3, 1), (4, 1)] {
+            store.set_rating(&photo, stars);
+            store.flush(true);
+            assert_eq!(everything(), kept, "after a save");
+            assert_eq!(read_tags(&photo).0, stars);
+        }
+        // Again, with one already kept.
+        std::fs::write(sidecar_path(&photo), newer).unwrap();
+        store.reload_sidecar(&photo);
+        store.set_rating(&photo, 5);
+        store.flush(true);
+        assert_eq!((everything(), read_tags(&photo).0), (2, 5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_phones_star_line_survives_a_save_here() {
         let dir = std::env::temp_dir().join(format!("develop-test-star-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1524,6 +1617,7 @@ rating	4
             known: HashMap::new(),
             writer: Writer::default(),
             early: HashMap::new(),
+            kept_aside: Vec::new(),
         };
         store.take_folder(read_folder(&dir));
         store.set_rating(&photo, 2);
@@ -1566,6 +1660,7 @@ rating	4
             known: HashMap::new(),
             writer: Writer::default(),
             early: HashMap::new(),
+            kept_aside: Vec::new(),
         };
         for part in parts {
             store.take_early(&dir, part);

@@ -10408,6 +10408,9 @@ impl App {
             }
             self.update_version_thumbs(ctx);
             self.store.flush(false);
+            if let Some(kept) = self.store.take_kept_aside().last() {
+                self.error = Some(format!("This photo had an edit file Develop can't read (damaged, or from a newer version). It is kept as {}, and your edit is saved in a new one.", kept.file_name().unwrap_or_default().to_string_lossy()));
+            }
             if self.store.pending() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
