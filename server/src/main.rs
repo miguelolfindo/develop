@@ -1184,23 +1184,20 @@ fn is_heic(p: &Path) -> bool {
     matches!(files::extension_of(p).as_str(), "heic" | "heif")
 }
 
-/// The copy of a finished picture for the phone: HEIC as it is; anything else upright, at most
-/// the working copy's size, as a JPEG (kept with the working copies). Fast, so made when asked.
+/// The copy of a finished picture for the phone: HEIC as it is; anything else as a JPEG of at most
+/// the working copy's size, turned as the file stores it, with the turn in its EXIF (kept with the
+/// working copies). Fast, so made when asked.
 fn picture_copy(s: &Server, rel: &str, path: &Path, meta: &std::fs::Metadata) -> Result<(PathBuf, &'static str), (u16, String)> {
     if is_heic(path) {
         return Ok((path.to_path_buf(), "image/heic"));
     }
-    let key = cache_key(&format!("picture|{rel}"), meta);
+    let key = cache_key(&format!("picture as stored|{rel}"), meta);
     let file = s.cache.join(&key[..2]).join(format!("{key}.jpg"));
     if file.exists() {
         let _ = std::fs::File::options().write(true).open(&file).and_then(|w| w.set_modified(std::time::SystemTime::now()));
         return Ok((file, "image/jpeg"));
     }
-    // Never enlarged: a smaller picture keeps its own size.
-    let long = image::image_dimensions(path).map_or(workcopy::LONG, |(w, h)| w.max(h).min(workcopy::LONG));
-    let picture = files::preview(path, long).ok_or((500, "could not open the picture".to_string()))?;
-    let mut bytes = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&picture).map_err(|e| (500, e.to_string()))?;
+    let bytes = files::picture_copy(path, workcopy::LONG).map_err(|e| (500, e))?;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| (500, e.to_string()))?;
     let temp = file.with_extension("part");
     std::fs::write(&temp, &bytes).and_then(|_| std::fs::rename(&temp, &file)).map_err(|e| (500, e.to_string()))?;

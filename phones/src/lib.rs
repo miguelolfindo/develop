@@ -141,6 +141,9 @@ pub struct PhotoInfo {
     pub quarter_turns: u8,
     /// The lens profile that fits it, if there is one.
     pub lens: Option<String>,
+    /// The size of the original photo as its file stores it (not turned), which may be bigger than
+    /// what is opened here: what 100% zoom means.
+    pub full_size: Size,
 }
 
 /// How often each brightness (0 to 255) occurs in the finished picture, for each colour.
@@ -227,7 +230,14 @@ impl Drawing {
         with_room(|| {
             let gpu = Gpu::new(false).map_err(|reason| DrawError::NoGraphics { reason })?;
             let first = ImageRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
-            Ok(Arc::new(Self { gpu: Arc::new(gpu), first }))
+            let drawing = Self { gpu: Arc::new(gpu), first };
+            // Some drivers prepare the code only when something is drawn, which would hold up the
+            // first photo instead: draw a small grey one now.
+            let grey = raw::Picture { name: "grey.png".into(), rgba: vec![128; 16 * 16 * 4], width: 16, height: 16, full_width: 16, full_height: 16, quarter_turns: 0, exif: lens::Exif::default() };
+            let grey = raw::from_picture(grey, drawing.gpu.max_texture()).and_then(|image| drawing.open("grey.png", image, None).map_err(|e| e.to_string())).map_err(failed)?;
+            grey.finished(None)?;
+            grey.finished(Some(8))?;
+            Ok(Arc::new(drawing))
         })
     }
 
@@ -270,9 +280,10 @@ impl Drawing {
     fn open(&self, name: &str, image: raw::DecodedImage, settings: Option<Settings>) -> Result<Arc<DrawnPhoto>, DrawError> {
         let saved = settings.as_ref().map(read).transpose()?;
         let quarter_turns = image.quarter_turns;
+        let full_size = Size { width: image.full_width, height: image.full_height };
         let renderer = self.first.another(&self.gpu.device, &self.gpu.queue);
         let photo = Photo::from_image(&self.gpu, renderer, lenses(), std::path::Path::new(name), image, saved.as_ref(), 0.0).map_err(failed)?;
-        Ok(Arc::new(DrawnPhoto { gpu: self.gpu.clone(), quarter_turns, photo: Mutex::new(photo) }))
+        Ok(Arc::new(DrawnPhoto { gpu: self.gpu.clone(), quarter_turns, full_size, photo: Mutex::new(photo) }))
     }
 }
 
@@ -290,6 +301,7 @@ fn failed(reason: String) -> DrawError {
 pub struct DrawnPhoto {
     gpu: Arc<Gpu>,
     quarter_turns: u8,
+    full_size: Size,
     photo: Mutex<Photo<'static>>,
 }
 
@@ -320,7 +332,7 @@ impl DrawnPhoto {
 impl DrawnPhoto {
     pub fn info(&self) -> PhotoInfo {
         let photo = self.photo();
-        PhotoInfo { as_shot_kelvin: photo.color.as_shot_kelvin, quarter_turns: self.quarter_turns, lens: photo.lens_name().map(str::to_owned) }
+        PhotoInfo { as_shot_kelvin: photo.color.as_shot_kelvin, quarter_turns: self.quarter_turns, lens: photo.lens_name().map(str::to_owned), full_size: self.full_size }
     }
 
     /// Give the photo these settings; the next `draw` shows them. Quick enough to follow a slider.

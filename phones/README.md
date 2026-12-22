@@ -35,6 +35,10 @@ That is for Kotlin, on Windows. The library is `libdevelop_phones.dylib` on a Ma
 `libdevelop_phones.so` on Linux; `--language swift` makes the Swift files, which can all go in one
 module of the app.
 
+Rust writes the folders of the computer it runs on into a library's error messages. Leave them out of
+an app you give to others: set `CARGO_ENCODED_RUSTFLAGS` to `--remap-path-prefix=<folder>=<name>` for
+your `.cargo` folder and for this project's, with the character 0x1F between the two.
+
 ## Checking that devices draw alike
 
 `examples/draw.rs` draws photos with edits through these calls and saves them, on a computer, a phone or

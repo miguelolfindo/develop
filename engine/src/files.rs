@@ -610,6 +610,61 @@ fn preview_as(path: &Path, max_side: u32, resize: bool) -> Option<image::RgbImag
     decoder_preview(path).map(finish)
 }
 
+/// A finished picture for a phone to edit: a JPEG at most `max_side` on its long side (never
+/// enlarged), turned as the file stores it, with the turn that stands it upright, the camera and
+/// lens, and the file's own size in its EXIF. A crop is kept on the picture as stored, so a copy
+/// that was upright without saying so would put it in the wrong place.
+pub fn picture_copy(path: &Path, max_side: u32) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let picture = crate::heic::open_picture_in_turn(path)?;
+    let (width, height) = (picture.width(), picture.height());
+    let small = if width.max(height) > max_side { picture.thumbnail(max_side, max_side) } else { picture }.to_rgb8();
+    let mut bytes = Vec::new();
+    let mut jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92);
+    jpeg.set_exif_metadata(copy_exif(&tiff_info(path).unwrap_or_default(), width, height)).map_err(|e| e.to_string())?;
+    jpeg.encode_image(&small).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// The EXIF block (a TIFF structure) of `picture_copy`.
+fn copy_exif(info: &TiffInfo, width: u32, height: u32) -> Vec<u8> {
+    let text = |tag: u16, s: &Option<String>| s.as_ref().map(|s| [s.as_bytes(), &[0]].concat()).map(|b| (tag, 2u16, b.len() as u32, b));
+    let number = |tag: u16, v: Option<f32>| v.filter(|v| (0.01..1e5).contains(v)).map(|v| (tag, 5u16, 1, [((v * 1000.0).round() as u32).to_le_bytes(), 1000u32.to_le_bytes()].concat()));
+    let long = |tag: u16, v: u32| Some((tag, 4u16, 1, v.to_le_bytes().to_vec()));
+    let turned = if matches!(info.orientation, 3 | 6 | 8) { info.orientation } else { 1 };
+    // Each directory's entries go in the order of their tags.
+    let camera = [text(0x010F, &info.make), text(0x0110, &info.model), Some((0x0112, 3, 1, turned.to_le_bytes().to_vec())), long(0x8769, 0)];
+    let shot = [number(0x829D, info.fnumber), number(0x920A, info.focal), long(0xA002, width), long(0xA003, height), text(0xA433, &info.lens_make), text(0xA434, &info.lens_model)];
+    let mut out = b"II\x2A\0\x08\0\0\0".to_vec();
+    for entries in [&camera[..], &shot[..]] {
+        let entries: Vec<_> = entries.iter().flatten().collect();
+        let mut after = out.len() + 2 + entries.len() * 12 + 4;
+        let mut values = Vec::new();
+        out.extend((entries.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            out.extend([tag.to_le_bytes(), kind.to_le_bytes()].concat());
+            out.extend(count.to_le_bytes());
+            let mut value = value.clone();
+            if *tag == 0x8769 {
+                // The second directory follows the first one's values; this is its last entry.
+                value = (after as u32).to_le_bytes().to_vec();
+            }
+            if value.len() <= 4 {
+                value.resize(4, 0);
+                out.extend(value);
+            } else {
+                value.resize(value.len().next_multiple_of(2), 0);
+                out.extend((after as u32).to_le_bytes());
+                after += value.len();
+                values.extend(value);
+            }
+        }
+        out.extend([0; 4]);
+        out.extend(values);
+    }
+    out
+}
+
 /// The embedded preview of a raw file, as the decoder finds it.
 pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
     let source = rawler::rawsource::RawSource::new(path).ok()?;
@@ -625,6 +680,31 @@ pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
 #[cfg(test)]
 mod name_tests {
     use super::*;
+
+    #[test]
+    fn a_phones_copy_is_turned_as_the_file_and_says_so() {
+        let folder = std::env::temp_dir().join(format!("develop-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.jpg");
+        // Lying down in the file, red on the left; orientation 6 stands it up with red on top.
+        let lying = image::RgbImage::from_fn(300, 200, |x, _| image::Rgb(if x < 150 { [250, 0, 0] } else { [0, 0, 250] }));
+        let info = TiffInfo { orientation: 6, make: Some("Maker".into()), model: Some("M".into()), lens_model: Some("50mm F1.8".into()), focal: Some(50.0), fnumber: Some(1.8), ..Default::default() };
+        let mut bytes = Vec::new();
+        let mut jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+        image::ImageEncoder::set_exif_metadata(&mut jpeg, copy_exif(&info, 300, 200)).unwrap();
+        jpeg.encode_image(&lying).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        for (side, size) in [(120, (120, 80)), (2048, (300, 200))] {
+            let copy = picture_copy(&path, side).unwrap();
+            let says = exif_of_jpeg(&copy).unwrap();
+            assert_eq!((says.orientation, says.make.as_deref(), says.model.as_deref(), says.lens_model.as_deref()), (6, Some("Maker"), Some("M"), Some("50mm F1.8")));
+            assert_eq!((says.lens_make, says.focal, says.fnumber), (None, Some(50.0), Some(1.8)));
+            let picture = image::load_from_memory(&copy).unwrap().to_rgb8();
+            assert_eq!(picture.dimensions(), size);
+            assert!(picture.get_pixel(5, 40)[0] > 200 && picture.get_pixel(size.0 - 5, 40)[2] > 200);
+        }
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn natural_order_ignores_case_and_reads_numbers() {
