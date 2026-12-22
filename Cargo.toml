@@ -1,0 +1,121 @@
+[package]
+name = "develop"
+version = "0.6.3"
+edition = "2021"
+description = "Develop: a GPU raw photo processor"
+license = "GPL-3.0-or-later"
+authors = ["Miguel Olfindo"]
+
+[workspace]
+members = ["core", "engine", "server"]
+
+[dependencies]
+develop-engine = { path = "engine", features = ["helper"] }
+# wgpu is used through eframe's re-export (eframe::wgpu) so the versions can never drift apart.
+eframe = { version = "0.27", features = ["wgpu"] }
+bytemuck = { version = "1.14", features = ["derive"] }
+rfd = "0.14"      # native file dialog
+rawler = "0.7"    # raw decoding (ARW, DNG and other camera formats)
+rayon = "1.8"     # multi-threaded CPU demosaic
+half = "2"        # f32 -> f16 for the RGBA16F texture
+# Export: resizing and JPEG / PNG / TIFF encoding.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+tiff = "0.11"     # TIFF written directly, for resolution and text tags
+crc32fast = "1"   # checksum for the PNG resolution chunk
+roxmltree = "0.20" # Lensfun lens-profile XML files
+# Update check: the latest release from GitHub, and downloading its installer.
+ureq = "3"
+serde_json = "1"
+# Told by the system when sidecars in the open folder change (edits from an AI assistant
+# through the MCP server, or another copy of Develop), so they show without checking.
+notify = "6"
+# AI denoise: ONNX Runtime (prebuilt, fetched at build time). The GPU backend is chosen per
+# platform below.
+ort = "=2.0.0-rc.15"
+
+# Puts the app icon into develop.exe on Windows (Explorer, taskbar, shortcuts).
+[build-dependencies]
+embed-resource = "3"
+
+# DirectML runs on any DirectX 12 GPU (NVIDIA, AMD, Intel); CoreML is the Apple Silicon path.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
+# HEIC pictures are decoded by Windows' own codec (Windows Imaging Component); WNet lists
+# the computers and shares on the network.
+windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_NetworkManagement_WNet", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+
+# Lowering background threads' priority (see src/workers.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Installers (cargo-packager): `cargo install cargo-packager --locked`, then
+# `cargo packager --release`. Windows gives an NSIS .exe installer, macOS a .dmg.
+[package.metadata.packager]
+product-name = "Develop"
+identifier = "com.develop.rawprocessor"
+description = "GPU raw photo processor"
+category = "Photography"
+out-dir = "dist"
+before-packaging-command = "cargo build --release"
+# macOS builds its .icns from the PNGs (512 px, and 1024 px as 512 @2x); Windows uses the .ico.
+icons = ["assets/icon-512.png", "assets/icon@2x.png", "assets/icon.ico"]
+resources = [
+    # The AI denoise model (GPL-3.0, from darktable-ai), looked for in `models/` beside the app.
+    { src = "models/rawnind_bayer.onnx", target = "models/rawnind_bayer.onnx" },
+    { src = "models/rawnind_linear.onnx", target = "models/rawnind_linear.onnx" },
+    # Face detector for the skin-tone reading in check_photo (YuNet, MIT).
+    { src = "models/face_detection_yunet_2023mar.onnx", target = "models/face_detection_yunet_2023mar.onnx" },
+    { src = "models/LICENSE-YuNet.txt", target = "models/LICENSE-YuNet.txt" },
+    # Face recognition for People (SFace, Apache-2.0).
+    { src = "models/face_recognition_sface_2021dec.onnx", target = "models/face_recognition_sface_2021dec.onnx" },
+    { src = "models/LICENSE-SFace.txt", target = "models/LICENSE-SFace.txt" },
+    # Face points for Quick rating's Eyes open (MediaPipe Face Mesh V2, Apache-2.0).
+    { src = "models/face_landmarks_mediapipe.onnx", target = "models/face_landmarks_mediapipe.onnx" },
+    { src = "models/LICENSE-FaceMesh.txt", target = "models/LICENSE-FaceMesh.txt" },
+    # Image understanding for keyword suggestions and search by description (CLIP, MIT).
+    { src = "models/clip_vision_quantized.onnx", target = "models/clip_vision_quantized.onnx" },
+    { src = "models/clip_text_quantized.onnx", target = "models/clip_text_quantized.onnx" },
+    { src = "models/clip_tokenizer.json", target = "models/clip_tokenizer.json" },
+    { src = "models/clip_config.json", target = "models/clip_config.json" },
+    { src = "models/clip_preprocessor_config.json", target = "models/clip_preprocessor_config.json" },
+    { src = "models/LICENSE-CLIP.txt", target = "models/LICENSE-CLIP.txt" },
+    # License of the camera measurements behind Develop's own colour profiles (Apache-2.0).
+    { src = "profiles/LICENSE-Physlight.txt", target = "profiles/LICENSE-Physlight.txt" },
+    # Lensfun lens profiles (.xml), if a `lensfun` folder is added to the project.
+    { src = "lensfun", target = "lensfun" },
+    # ONNX Runtime's DirectML helper on Windows (no such file on macOS).
+    { src = "target/release/*.dll", target = "." },
+]
+
+[package.metadata.packager.nsis]
+installer-icon = "assets/icon.ico"
+installer-mode = "currentUser"
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.4"
+
+# Demosaicing 61 MP in an unoptimised build is painfully slow; keep debug builds usable.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# develop-core for the phone apps: small. Panics must unwind, so that one reaches the app as an
+# error instead of closing it.
+[profile.phones]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[patch.crates-io]
+# macOS: two copies of objc2 (0.4.1 through winit, 0.3.0-beta.3.patch-leaks.3 through accesskit)
+# have Iterator overrides that current Rust rejects; the patched copies drop them.
+objc2 = { path = "patches/objc2" }
+objc2-03 = { package = "objc2", path = "patches/objc2-0.3" }

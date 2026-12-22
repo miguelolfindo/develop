@@ -1,0 +1,470 @@
+//! What Develop's phone apps call: a photo's edit file read into settings by name and written
+//! back, the file a photo starts with, an edit made on a phone taken in, and the temperature
+//! scale for pictures. With the `phones` feature, UniFFI makes the same calls for Kotlin and
+//! Swift from this one definition; without it, this is plain Rust.
+//!
+//! Settings go by the names of the `named` line (see `dvlp::NAMED` and docs/dvlp-v2.md), and a
+//! value is text exactly as the file holds it, so nothing is lost or rounded on the way through.
+//! Anything wrong comes back as an `EditsError`.
+
+use std::collections::HashMap;
+
+use crate::color;
+use crate::dvlp::{self, Saved, FIELDS, NAMED};
+
+/// What went wrong reading or writing an edit file.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Error))]
+pub enum EditsError {
+    /// The text is not a Develop edit file of a kind this version reads.
+    NotAnEditFile,
+    /// A setting name this version doesn't have.
+    UnknownSetting { name: String },
+    /// A value that setting can't hold.
+    BadValue { name: String, value: String },
+}
+
+impl std::fmt::Display for EditsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditsError::NotAnEditFile => write!(f, "This is not a Develop edit file this version can read"),
+            EditsError::UnknownSetting { name } => write!(f, "There is no setting called \"{name}\""),
+            EditsError::BadValue { name, value } => write!(f, "The setting \"{name}\" can't be \"{value}\""),
+        }
+    }
+}
+
+impl std::error::Error for EditsError {}
+
+/// A photo's settings by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct Settings {
+    /// Every setting, as text (`"exposure"` -> `"0.7"`; several numbers are joined with commas,
+    /// as in `"crop"` -> `"0,0,1,1"`). When writing, a name left out gets its starting value.
+    pub values: HashMap<String, String>,
+    /// Settings a newer Develop added that this version has no names for. Hand them back as
+    /// they are, so they are kept.
+    pub newer: Vec<String>,
+}
+
+/// A saved version of the edit.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct EditVersion {
+    pub name: String,
+    /// When it was saved, in seconds since 1970.
+    pub time: i64,
+    pub settings: Settings,
+}
+
+/// The phone an edit came from (written by the computer when it takes the edit in).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct FromPhone {
+    pub name: String,
+    /// When it was saved there, in seconds since 1970.
+    pub time: i64,
+}
+
+/// Everything in a photo's edit file.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct EditFile {
+    /// None for a photo that only has stars, keywords and the like.
+    pub settings: Option<Settings>,
+    /// Stars, 0 to 5.
+    pub rating: i32,
+    /// How many of the stars Quick rating gave. Set it to 0 when someone sets the stars
+    /// themselves; `counted` stays.
+    pub quick_stars: i32,
+    /// The Quick rating checks that have counted for this photo.
+    pub counted: Vec<String>,
+    pub keywords: Vec<String>,
+    pub people: Vec<String>,
+    /// In the file's order.
+    pub versions: Vec<EditVersion>,
+    /// The name of the version shown for the photo.
+    pub star: Option<String>,
+    pub phone: Option<FromPhone>,
+    /// Lines this version has no place for above. Hand them back as they are, so they are kept.
+    pub other: Vec<String>,
+}
+
+fn seconds(time: u64) -> i64 {
+    i64::try_from(time).unwrap_or(i64::MAX)
+}
+
+/// The fields of a settings line past the ones this version knows.
+fn newer_fields(fields: &str) -> Vec<String> {
+    fields.trim_end_matches('\r').split('\t').skip(FIELDS).map(str::to_owned).collect()
+}
+
+fn by_name(saved: &Saved, newer: Vec<String>) -> Settings {
+    let fields = dvlp::saved_fields(saved);
+    let parts: Vec<&str> = fields.split('\t').collect();
+    let values = NAMED.iter().filter_map(|&(key, start, count)| Some((key.to_owned(), parts.get(start..start + count)?.join(",")))).collect();
+    Settings { values, newer }
+}
+
+/// Whether `value` is something the setting `name` (made of `count` numbers) can hold. The file
+/// reader itself is lenient (it puts a starting value in place of what it can't read), which
+/// would hide a mistake in an app.
+fn holds(name: &str, count: usize, value: &str) -> bool {
+    let numbers = |n: usize| {
+        let parts: Vec<&str> = value.split(',').collect();
+        parts.len() == n && parts.iter().all(|p| p.parse::<f32>().is_ok_and(f32::is_finite))
+    };
+    let items = |separator: char| value.split(separator).filter(|i| !i.trim().is_empty()).count();
+    // A tab or a line break would end the field; anything else can come out of a file, so it can
+    // go back in.
+    if value.contains(['\t', '\n']) {
+        return false;
+    }
+    match name {
+        "profile" | "lens_profile" => true,
+        "denoise" | "mono" => matches!(value, "0" | "1"),
+        "turns" => value.parse::<u8>().is_ok(),
+        "spots" => crate::spots::from_field(value).len() == items(';').min(crate::spots::MAX_SPOTS),
+        "masks" => crate::masks::from_field(value).len() == items(';').min(crate::masks::MAX_MASKS),
+        "curve" => items(';') >= 2 && crate::tone::curve_from_field(value).len() == items(';'),
+        "regions" => numbers(4),
+        "hsl" => numbers(24),
+        "mono_mix" => numbers(8),
+        "transform" => numbers(6),
+        "crop" => numbers(4) && crate::tone::numbers_from_field::<4>(value, f32::MIN, f32::MAX).chunks(2).collect::<Vec<_>>().windows(2).all(|c| c[1][0] > c[0][0] && c[1][1] > c[0][1]),
+        _ => numbers(count),
+    }
+}
+
+/// The settings line's fields for `settings`, checked.
+fn to_fields(settings: &Settings) -> Result<String, EditsError> {
+    let mut named = Vec::new();
+    for (name, value) in &settings.values {
+        let Some(&(_, _, count)) = NAMED.iter().find(|(k, _, _)| k == name) else {
+            return Err(EditsError::UnknownSetting { name: name.clone() });
+        };
+        if !holds(name, count, value) {
+            return Err(EditsError::BadValue { name: name.clone(), value: value.clone() });
+        }
+        named.push(format!("{name}={value}"));
+    }
+    let saved = dvlp::parse_named(&named.join("\t")).0.unwrap_or_else(|| dvlp::starting(color::KELVIN_DEFAULT, false));
+    let mut fields = dvlp::saved_fields(&saved);
+    for field in &settings.newer {
+        fields.push('\t');
+        fields.push_str(&one_line(field));
+    }
+    Ok(fields)
+}
+
+/// Text that stays within its place in the file.
+fn one_line(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
+}
+
+fn check_header(text: &str) -> Result<(), EditsError> {
+    match text.lines().next().map(str::trim_end) {
+        Some(dvlp::SIDECAR_HEADER | dvlp::SIDECAR_HEADER_V2) => Ok(()),
+        _ => Err(EditsError::NotAnEditFile),
+    }
+}
+
+/// Read a photo's edit file (version 1 or 2).
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn read_edits(text: String) -> Result<EditFile, EditsError> {
+    check_header(&text)?;
+    let side = dvlp::parse_sidecar(&text);
+    // The fields a newer Develop added, which `parse_sidecar` leaves out. It keeps the versions
+    // whose fields it can read, in order, and so does this.
+    let newer = text.lines().filter_map(|l| l.strip_prefix("settings\t")).last().map(newer_fields).unwrap_or_default();
+    let version_fields = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("version\t")?.splitn(3, '\t').nth(2))
+        .filter(|fields| dvlp::parse_line(&format!("photo\t{fields}")).is_some());
+    Ok(EditFile {
+        settings: side.saved.as_ref().map(|s| by_name(s, newer)),
+        rating: side.rating.into(),
+        quick_stars: side.checks.stars.into(),
+        counted: side.checks.counted,
+        keywords: side.keywords,
+        people: side.people,
+        versions: side.versions.iter().zip(version_fields).map(|(v, fields)| EditVersion { name: v.name.clone(), time: seconds(v.time), settings: by_name(&v.saved, newer_fields(fields)) }).collect(),
+        star: side.star,
+        phone: side.phone.map(|(name, time)| FromPhone { name, time: seconds(time) }),
+        other: side.other,
+    })
+}
+
+/// Write an edit file, as Develop on the computer writes it (version 1).
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn write_edits(file: EditFile) -> Result<String, EditsError> {
+    let mut lines = vec![dvlp::SIDECAR_HEADER.to_owned()];
+    if let Some(s) = &file.settings {
+        lines.push(format!("settings\t{}", to_fields(s)?));
+    }
+    let rating = file.rating.clamp(0, 5);
+    if rating > 0 {
+        lines.push(format!("rating\t{rating}"));
+    }
+    let checks = dvlp::Checks::parse(&format!("{}\t{}", file.quick_stars.clamp(0, 5), one_line(&file.counted.join(","))));
+    lines.extend(checks.line());
+    for (kind, words) in [("keywords", file.keywords), ("people", file.people)] {
+        let words = dvlp::clean_words(words);
+        if !words.is_empty() {
+            lines.push(format!("{kind}\t{}", words.join("\t")));
+        }
+    }
+    for v in &file.versions {
+        lines.push(format!("version\t{}\t{}\t{}", dvlp::clean_name(&v.name), v.time.max(0), to_fields(&v.settings)?));
+    }
+    if let Some(star) = file.star.map(|s| dvlp::clean_name(&s)).filter(|s| !s.is_empty()) {
+        lines.push(format!("star\t{star}"));
+    }
+    if let Some(p) = &file.phone {
+        lines.push(format!("phone\t{}\t{}", dvlp::clean_name(&p.name), p.time.max(0)));
+    }
+    lines.extend(file.other.iter().map(|l| l.replace(['\n', '\r'], " ")).filter(|l| !l.trim().is_empty()));
+    Ok(lines.join("\n") + "\n")
+}
+
+/// The edit file of a photo nobody has edited. `kelvin` is its as-shot temperature (0 = worked
+/// out when the photo opens); `picture`: a JPEG, HEIC, PNG or TIFF rather than a raw.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn starting_edits(kelvin: f32, picture: bool) -> String {
+    dvlp::starting_file(if kelvin.is_finite() { kelvin } else { 0.0 }, picture)
+}
+
+/// The photo's edit saved on this phone: `settings` become the photo's, and are kept as the
+/// version named after the phone, in place of its earlier one. `now` is in seconds since 1970.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn save_on_phone(mut file: EditFile, settings: Settings, phone: String, now: i64) -> EditFile {
+    let name = Some(dvlp::clean_name(&phone)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Phone".to_owned());
+    file.versions.retain(|v| dvlp::clean_name(&v.name) != name);
+    file.versions.push(EditVersion { name, time: now, settings: settings.clone() });
+    file.settings = Some(settings);
+    file
+}
+
+/// An edit made on a phone taken into the photo's edit file, as the computer does it (see
+/// `dvlp::with_phone_edit`): `ours` is the file beside the photo (empty when it has none),
+/// `theirs` the phone's, saved by `phone` at `saved_at`; `here` names this device. None when
+/// `ours` already has this phone edit or a newer one.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn merge_phone_edit(ours: String, theirs: String, phone: String, saved_at: i64, here: String) -> Result<Option<String>, EditsError> {
+    if !ours.trim().is_empty() {
+        check_header(&ours)?;
+    }
+    check_header(&theirs)?;
+    Ok(dvlp::with_phone_edit(&ours, &theirs, &phone, saved_at.max(0) as u64, &here))
+}
+
+/// The as-shot temperature of a JPEG, HEIC, PNG or TIFF. Such a picture states no white balance,
+/// so this is only where its Temperature starts; show it as warmer or cooler than the picture
+/// (`kelvin_to_relative`). A raw's own as-shot temperature is in its working copy.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn picture_as_shot_kelvin() -> f32 {
+    color::CameraColor::new(color::SRGB_FROM_XYZ, [1.0; 3]).as_shot_kelvin
+}
+
+/// The Temp slider of a picture (-100 cooler to +100 warmer, 0 = as it is) for a stored
+/// Temperature. A stored 0 means as shot.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn kelvin_to_relative(kelvin: f32, as_shot: f32) -> f32 {
+    if kelvin == 0.0 {
+        return 0.0;
+    }
+    color::relative_from_kelvin(kelvin, as_shot)
+}
+
+/// The Temperature to store for a picture's Temp slider.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn relative_to_kelvin(relative: f32, as_shot: f32) -> f32 {
+    color::kelvin_from_relative(relative, as_shot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edit with something in every kind of setting.
+    fn edited() -> Saved {
+        let mut s = dvlp::starting(5200.0, false);
+        s.values[1] = 0.7;
+        s.crop = [0.1, 0.05, 0.9, 0.95];
+        s.lens.profile = "Some, lens = 24-70".to_owned();
+        s.curve = vec![[0.0, 0.0], [0.25, 0.2], [1.0, 1.0]];
+        s.spots = crate::spots::from_field("0.3,0.4,0.36,0.42,0.02,0.5,1,0;0.7,0.6,0.65,0.55,0.015,0.3,0.8,1,0.71,0.62");
+        s.masks = crate::masks::from_field("Sky|1|10,-5,-0.7,12,-30,20,0,0,15,25,10,20|0.12,0.6,0.8,0,1,0.2,0.2,0.5,0.25");
+        s
+    }
+
+    fn v1() -> String {
+        let f = dvlp::saved_fields(&edited());
+        format!("{}\nsettings\t{f}\nrating\t3\nchecks\t2\tfocus,eyes\nkeywords\tbeach\tsunset\npeople\tAna\nversion\tV one\t50\t{f}\nstar\tV one\nphone\tMy phone\t40\nfuture\tsomething new\n", dvlp::SIDECAR_HEADER)
+    }
+
+    fn set(s: &mut Settings, name: &str, value: &str) {
+        s.values.insert(name.to_owned(), value.to_owned());
+    }
+
+    #[test]
+    fn a_version_1_file_comes_back_the_same() {
+        let file = read_edits(v1()).unwrap();
+        let s = file.settings.as_ref().unwrap();
+        assert_eq!(s.values.len(), NAMED.len());
+        assert_eq!((s.values["exposure"].as_str(), s.values["crop"].as_str()), ("0.7", "0.1,0.05,0.9,0.95"));
+        assert_eq!((file.rating, file.quick_stars, file.versions.len()), (3, 2, 1));
+        assert_eq!(write_edits(file).unwrap(), v1());
+    }
+
+    #[test]
+    fn a_version_2_file_reads_the_same_settings_and_is_written_as_version_1() {
+        let v2 = format!("{}\n{}\nrating\t4\n", dvlp::SIDECAR_HEADER_V2, dvlp::named_line(&edited(), &[]));
+        let mut file = read_edits(v2).unwrap();
+        assert_eq!(file.settings, read_edits(v1()).unwrap().settings);
+        set(file.settings.as_mut().unwrap(), "exposure", "-1.5");
+        let text = write_edits(file).unwrap();
+        assert!(text.starts_with("Develop settings\t1\nsettings\t"));
+        // The old `named` line is still there, and gives way to the changed settings.
+        assert!(text.contains("\nnamed\t"));
+        assert_eq!(dvlp::parse_sidecar(&text).saved.unwrap().values[1], -1.5);
+    }
+
+    #[test]
+    fn a_file_from_long_ago_gets_starting_values() {
+        // The first files ended after the crop; everything later has its starting value.
+        let file = read_edits("Develop settings\t1\nsettings\t5600\t0.4\t1.09\t0\t0\t-100\t-27\t-41\t-10\t0\tStandard\t0\n".into()).unwrap();
+        let v = file.settings.unwrap().values;
+        assert_eq!((v["temp"].as_str(), v["profile"].as_str(), v["sharpen"].as_str(), v["denoise_amount"].as_str()), ("5600", "Standard", "40,1,25,0", "100"));
+    }
+
+    #[test]
+    fn settings_from_a_newer_develop_are_kept() {
+        let f = dvlp::saved_fields(&edited());
+        let text = format!("Develop settings\t1\nsettings\t{f}\t12\tnew\nversion\tbroken\t1\tx\nversion\tA\t5\t{f}\t7\n");
+        let file = read_edits(text).unwrap();
+        assert_eq!(file.settings.as_ref().unwrap().newer, ["12", "new"]);
+        assert_eq!((file.versions.len(), &file.versions[0].settings.newer[..]), (1, &["7".to_owned()][..]));
+        let mut settings = file.settings.clone().unwrap();
+        set(&mut settings, "exposure", "1");
+        let out = write_edits(save_on_phone(file, settings, "Phone".into(), 9)).unwrap();
+        assert!(out.lines().filter(|l| l.ends_with("\t12\tnew")).count() == 2, "{out}");
+    }
+
+    #[test]
+    fn mistakes_come_back_as_errors() {
+        assert_eq!(read_edits(String::new()), Err(EditsError::NotAnEditFile));
+        assert_eq!(read_edits("{\"exposure\": 1}".into()), Err(EditsError::NotAnEditFile));
+        assert_eq!(read_edits("Develop settings\t3\n".into()), Err(EditsError::NotAnEditFile));
+        let with = |name: &str, value: &str| {
+            let mut file = read_edits(v1()).unwrap();
+            set(file.settings.as_mut().unwrap(), name, value);
+            write_edits(file)
+        };
+        assert_eq!(with("exposuer", "1"), Err(EditsError::UnknownSetting { name: "exposuer".into() }));
+        for (name, value) in [
+            ("exposure", "NaN"), ("exposure", "0,7"), ("exposure", ""), ("exposure", "1\t2"), ("denoise", "true"), ("turns", "-1"), ("crop", "0,0,1"), ("crop", "0.5,0,0.5,1"),
+            ("crop", "0,0.9,1,0.1"), ("hsl", "1,2"), ("curve", "0,0"), ("spots", "1,2,x"), ("masks", "Sky"), ("profile", "a\nrating\t5"),
+        ] {
+            assert_eq!(with(name, value), Err(EditsError::BadValue { name: name.into(), value: value.into() }), "{name}");
+        }
+        for (name, value) in [("exposure", "-0.35"), ("turns", "255"), ("spots", ""), ("masks", ""), ("transform", "10,0,0,100,0,0"), ("profile", "")] {
+            assert!(with(name, value).is_ok(), "{name} {value}");
+        }
+        assert_eq!(merge_phone_edit(v1(), "nothing".into(), "P".into(), 1, "PC".into()), Err(EditsError::NotAnEditFile));
+    }
+
+    #[test]
+    fn text_cannot_add_lines_to_the_file() {
+        let mut file = read_edits(v1()).unwrap();
+        file.keywords = vec!["a\nrating\t5".into()];
+        file.counted = vec!["focus\nrating\t5".into()];
+        file.versions[0].name = "b\nrating\t5".into();
+        file.star = Some("c\nrating\t5".into());
+        file.other = vec!["future\tx\nrating\t5".into()];
+        file.settings.as_mut().unwrap().newer = vec!["d\nrating\t5".into()];
+        assert_eq!(dvlp::parse_sidecar(&write_edits(file).unwrap()).rating, 3);
+    }
+
+    #[test]
+    fn an_edit_on_the_phone_replaces_its_own_version_and_goes_into_the_computers_file() {
+        let start = read_edits(v1()).unwrap();
+        let mut settings = start.settings.clone().unwrap();
+        set(&mut settings, "exposure", "1");
+        let once = save_on_phone(start, settings.clone(), "My\tphone".into(), 100);
+        set(&mut settings, "exposure", "2");
+        let twice = save_on_phone(once, settings, "My phone".into(), 200);
+        assert_eq!(twice.versions.iter().map(|v| (v.name.as_str(), v.time)).collect::<Vec<_>>(), [("V one", 50), ("My phone", 200)]);
+        let theirs = write_edits(twice).unwrap();
+
+        let merged = merge_phone_edit(v1(), theirs.clone(), "My phone".into(), 200, "PC".into()).unwrap().unwrap();
+        let side = dvlp::parse_sidecar(&merged);
+        assert_eq!(side.saved.unwrap().values[1], 2.0);
+        assert_eq!(side.versions.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["V one", "My phone"], "the computer's edit was kept already, as V one");
+        assert_eq!((side.rating, side.phone, side.other.len()), (3, Some(("My phone".to_owned(), 200)), 1));
+        assert_eq!(merge_phone_edit(merged, theirs.clone(), "My phone".into(), 200, "PC".into()), Ok(None), "taken in once");
+        assert!(merge_phone_edit(String::new(), theirs, "My phone".into(), 200, "PC".into()).unwrap().is_some(), "a photo without a file");
+    }
+
+    #[test]
+    fn a_new_photo_starts_with_a_file_that_reads() {
+        for picture in [false, true] {
+            let shot = picture_as_shot_kelvin();
+            let file = read_edits(starting_edits(shot, picture)).unwrap();
+            let v = &file.settings.as_ref().unwrap().values;
+            assert_eq!(v["temp"].parse::<f32>().unwrap(), shot);
+            assert_eq!(v["sharpen"].split(',').next(), Some(if picture { "0" } else { "40" }));
+            assert_eq!(write_edits(file).unwrap(), starting_edits(shot, picture));
+        }
+        assert_eq!(starting_edits(f32::NAN, true), starting_edits(0.0, true));
+    }
+
+    #[test]
+    fn a_pictures_temperature_is_relative() {
+        let shot = picture_as_shot_kelvin();
+        assert_eq!((relative_to_kelvin(0.0, shot), kelvin_to_relative(shot, shot), kelvin_to_relative(0.0, shot)), (shot, 0.0, 0.0));
+        for r in [-100.0, -40.0, 25.0, 100.0] {
+            assert!((kelvin_to_relative(relative_to_kelvin(r, shot), shot) - r).abs() < 0.5);
+        }
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+            assert!(relative_to_kelvin(bad, bad).is_finite() && !relative_to_kelvin(10.0, bad).is_nan());
+        }
+    }
+
+    /// Damaged files (cut short, or with bytes changed) give an error or an edit, never a crash.
+    #[test]
+    fn damaged_files_never_crash() {
+        let whole = format!("{}{}\n", v1(), dvlp::named_line(&edited(), &[]));
+        let mut seed = 1u32;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let junk = ["\t", "\n", ",", ";", "|", "/", "=", "-", "9999999999", "NaN", "inf", "é", "\u{0}", ""];
+        for round in 0..3000 {
+            let mut chars: Vec<String> = whole.chars().map(String::from).collect();
+            for _ in 0..1 + round % 8 {
+                // Leave the header whole, or nothing after it is read.
+                let at = 19 + next(chars.len() - 19);
+                chars[at] = junk[next(junk.len())].to_owned();
+            }
+            if round % 3 == 0 {
+                chars.truncate(19 + next(chars.len() - 19));
+            }
+            let text = chars.concat();
+            let _ = merge_phone_edit(whole.clone(), text.clone(), "P".into(), round as i64, "PC".into());
+            let _ = merge_phone_edit(text.clone(), whole.clone(), "P".into(), i64::MIN, "PC".into());
+            if let Ok(file) = read_edits(text) {
+                // What was read can always be written, and the settings read the same again (by
+                // themselves: here the `named` line may be damaged too).
+                let written = write_edits(file.clone());
+                assert!(written.is_ok(), "round {round}: {written:?}");
+                let alone = write_edits(EditFile { other: Vec::new(), ..file.clone() }).unwrap();
+                assert_eq!(read_edits(alone).unwrap().settings, file.settings, "round {round}");
+            }
+        }
+    }
+}

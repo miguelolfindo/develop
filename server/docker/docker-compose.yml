@@ -1,0 +1,25 @@
+# Develop server, for Docker Compose (or a Container Manager "Project"). Under `volumes`, list
+# the folders that hold your photos (see SETUP.md). Your photos are only ever read.
+services:
+  develop-server:
+    image: ghcr.io/miguelolfindo/develop-server:latest
+    container_name: develop-server
+    restart: unless-stopped
+    network_mode: host     # lets computers at home find the server
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]   # read your photo folders and write the data, whatever their permissions
+    security_opt: ["no-new-privileges:true"]
+    # Optional limits; the server already sizes itself to the machine and runs at low priority.
+    # cpuset: "0-1"        # which cores it may use (`cpus:` isn't supported by older kernels)
+    # mem_limit: 2g
+    volumes:
+      # One line per folder with photos: <folder on your file server>:<anywhere inside>:ro
+      - /volume1/photo:/photos:ro
+      # A folder for photos sent from your phone or computer, without :ro: create it, change the
+      # path to yours and remove the # before the first start (SETUP.md, Uploads)
+      # - /volume1/photo/Uploads:/uploads
+      - develop-data:/data
+volumes:
+  develop-data:            # the server's own data, kept by Docker; no folder to create

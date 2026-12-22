@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Develop server</title>
+<!-- The server's page, at its address in a browser on the home network. It loads nothing from
+     the internet. What it shows comes from /admin/status, /admin/folders and /admin/folder-counts. -->
+<style>
+:root{--bg:#111214;--card:#1a1b1e;--line:#26272b;--btn:#26272b;--text:#edebe7;--soft:#cfcbc4;--dim:#a3a09a;--teal:#3fb59b;--link:#6fd3bc;--warn:#e0a96a}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{scroll-behavior:smooth}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--link)}a:hover{color:#9be3d2}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:clamp(28px,5vw,40px);line-height:1.15;font-weight:600;letter-spacing:-.02em}
+h2{font-size:22px;font-weight:600}h3{font-size:16px;font-weight:600}
+.wrap{max-width:1200px;margin:0 auto;padding:0 clamp(16px,3vw,32px)}
+header{border-bottom:1px solid var(--line);background:#141518}
+header .wrap{padding-top:16px;padding-bottom:16px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 32px}
+.name{font-size:22px;font-weight:600}.name span{color:var(--dim);font-size:14px;font-weight:400;margin-left:8px}
+nav{display:flex;gap:20px;font-size:14px;flex:1 1 auto}nav a{text-decoration:none;padding:6px 0}
+.state{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--soft)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--teal);flex:none}.dot.warn{background:var(--warn)}
+main{padding-top:40px!important;padding-bottom:64px!important;display:flex;flex-direction:column;gap:56px}
+section{display:flex;flex-direction:column;gap:14px;min-width:0}
+.dim{color:var(--dim);font-size:14px}.small{font-size:13px}.warn{color:var(--warn);font-size:14px}
+.head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px}
+.hero{display:flex;flex-direction:row;flex-wrap:wrap;gap:24px}.hero>div{flex:999 1 min(520px,100%);min-width:0;display:flex;flex-direction:column;gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.big{font-size:24px;font-weight:600;margin-top:4px}.big small{font-size:15px;font-weight:400;color:var(--dim)}
+.bar{height:6px;background:#2c2d31;border-radius:3px;margin-top:8px;overflow:hidden}.bar div{height:100%;background:var(--teal)}
+aside{flex:1 1 300px;min-width:0;background:linear-gradient(180deg,#1c2421 0%,var(--card) 70%);border:1px solid #2b3a35;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px}
+aside ul{padding:0;list-style:none;font-size:14px;color:var(--soft);display:flex;flex-direction:column;gap:6px}
+aside li{padding-left:22px;position:relative}aside li:before{content:"";position:absolute;left:2px;top:5px;width:10px;height:5px;border:solid var(--teal);border-width:0 0 2px 2px;transform:rotate(-45deg)}
+aside li.no:before{border-width:0 0 2px 0;border-color:var(--dim);transform:none}
+button,select,input{font:inherit}button{cursor:pointer}
+button{background:var(--btn);color:var(--text);border:0;border-radius:10px;padding:8px 14px;min-height:44px}
+button.main{background:var(--teal);color:#0d1f1a;font-weight:600;padding:10px 18px}
+button.line{background:transparent;color:var(--soft);border:1px solid #34353a}button.bare{background:transparent;color:var(--dim);padding:8px 6px}
+button:disabled{opacity:.5;cursor:default}
+select,input[type=number]{background:#141518;color:var(--text);border:1px solid #34353a;border-radius:10px;padding:8px 10px;min-height:44px;max-width:100%}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.pair{display:flex;justify-content:space-between;gap:12px;font-size:14px}.pair span:last-child{text-align:right;color:var(--soft);overflow-wrap:anywhere}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.pic{background:linear-gradient(160deg,#25272b,#1b1c1f);border-radius:12px;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.photos .pic{aspect-ratio:1;border-radius:10px}
+.group{display:flex;flex-direction:column;gap:12px}.group+.group{margin-top:16px}
+.top{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:44px;width:fit-content;max-width:100%}
+.folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,44%),1fr));gap:16px}
+.folder{display:block;cursor:pointer;min-width:0}.folder .pic{aspect-ratio:4/3}.folder.off .pic{opacity:.45}.folder.off .t{color:var(--dim)}
+input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--teal);flex:none;cursor:pointer}
+.folder input{position:absolute;top:10px;right:10px;z-index:1}.folder:focus-within .pic{outline:2px solid var(--link);outline-offset:2px}
+.folder .t{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px;padding:8px 2px 0}.folder b{font-weight:500;overflow-wrap:anywhere}
+.savebar{position:sticky;bottom:12px;background:#15211e;border:1px solid #2f5a4f;border-radius:14px;padding:12px 16px;z-index:2}
+.devices{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:12px}
+.devices .card,.setup .card{display:flex;flex-direction:column;gap:10px}.devices .row:last-child{margin-top:auto}
+.who{display:flex;align-items:center;gap:12px;min-width:0}.who>div{min-width:0;overflow-wrap:anywhere}.who b{font-weight:600}
+.icon{width:40px;height:40px;border-radius:10px;background:var(--btn);display:flex;align-items:center;justify-content:center;flex:none}
+.icon svg,aside svg{fill:none;stroke:var(--soft);stroke-width:1.8;stroke-linecap:round}aside svg{stroke:var(--link)}
+.card.add{background:#15211e;border:1px dashed #2f5a4f}.code{font-size:32px;font-weight:600;letter-spacing:.12em;white-space:nowrap}
+.setup{border-top:1px solid var(--line);padding-top:40px}.setup .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}
+.setup .card{padding:20px;gap:12px}.setup .card>button{align-self:flex-start}
+.choices{display:flex;flex-direction:column;gap:6px}
+.choices button{text-align:left;background:#141518;border:1px solid #2c2d31;padding:10px 12px;font-weight:500}
+.choices button span{display:block;color:var(--dim);font-size:13px;font-weight:400}.choices button[aria-pressed=true]{background:#1e2b27;border-color:var(--teal)}
+ol{padding-left:20px;font-size:14px;color:var(--soft)}
+footer{color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-top:20px}
+</style></head><body>
+<header><div class="wrap">
+<div class="name">Develop<span id="version">Server</span></div>
+<nav aria-label="Sections"><a href="#library">Library</a><a href="#devices">Devices</a><a href="#setup">Setup</a></nav>
+<div class="state" role="status"><span class="dot" id="dot"></span><span id="state">Checking…</span></div>
+</div></header>
+<main class="wrap">
+
+<section class="hero" aria-labelledby="title">
+<div>
+<div><h1 id="title">Develop server</h1><p class="dim" id="subtitle" style="font-size:16px;margin-top:8px"></p><p class="warn" id="trouble" hidden></p></div>
+<div class="tiles">
+<div class="card"><div class="dim small">Phone copies</div><div class="big" id="copies">…</div><div class="dim small" id="made"></div></div>
+<div class="card"><div class="dim small">Space for copies</div><div id="space"></div></div>
+<div class="card"><div class="dim small">Making copies</div><div class="big" id="worker">…</div><div class="dim small" id="workerline"></div></div>
+</div>
+<div class="row"><button id="pause" class="line">Pause making copies</button></div>
+</div>
+<aside aria-labelledby="machine">
+<div class="row" style="gap:10px"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></svg><h2 id="machine" style="font-size:16px">This machine</h2></div>
+<p id="machineline" style="font-size:18px;line-height:1.4"></p>
+<ul id="machinelist"></ul>
+<a href="#setup" style="font-size:14px">Change what it does</a>
+</aside>
+</section>
+
+<section aria-labelledby="arrived" id="arrivedbox" hidden>
+<div class="head"><h2 id="arrived">Just arrived</h2><span class="dim" id="arrivedline"></span></div>
+<div class="photos" id="arrivedphotos"></div>
+</section>
+
+<section id="library" aria-labelledby="lib">
+<div class="head"><div><h2 id="lib">Library on your phones</h2><p class="dim" id="libhint" style="margin-top:4px"></p></div><span class="dim" id="shownline"></span></div>
+<div id="folders"></div>
+<div class="row savebar" id="savebar" hidden><button class="main" id="savefolders">Save changes</button><button class="bare" id="undofolders">Cancel</button><span class="dim" id="savenote"></span></div>
+</section>
+
+<section id="devices" aria-labelledby="dev">
+<div><h2 id="dev">Phones and computers</h2><p class="dim" style="margin-top:4px">Computers with Develop that share this library find the server by themselves, and help while nobody is using them.</p></div>
+<div class="devices" id="devicelist"></div>
+</section>
+
+<section class="setup" id="setup" aria-labelledby="set">
+<div><h2 id="set">Setup</h2><p class="dim" style="margin-top:4px">Set once, then left alone.</p></div>
+<div class="grid">
+<div class="card"><h3>Phone copies to keep</h3><div class="choices" id="keep" role="group" aria-label="Phone copies to keep"></div><div id="limit"></div></div>
+<div class="card"><h3>Work this machine does</h3><div class="choices" id="own" role="group" aria-label="Phone copies this machine makes"></div>
+<div class="pair"><span>Small thumbnails</span><span>This machine</span></div><div class="pair"><span>Quick rating</span><span>Your computers</span></div></div>
+<div class="card"><h3>Uploads</h3><p class="dim">Photos sent from your phones and computers go into one folder. It is the only one of your folders the server writes to.</p><div id="uploads" class="choices"></div></div>
+<div class="card"><h3>Away from home</h3><div id="remote" class="choices"></div></div>
+</div>
+</section>
+
+<footer>Develop server makes light copies of your raw photos so Develop on your phone can open them fast. Your originals are never changed.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=n=>Number(n).toLocaleString();
+const many=(n,one,more)=>num(n)+' '+(n===1?one:more||one+'s');
+const size=b=>b<1e9?Math.round(b/1e6)+' MB':(b/1e9).toFixed(b<1e10?1:0)+' GB';
+function ago(s){if(s==null)return'';if(s<90)return'just now';if(s<5400)return many(Math.round(s/60),'minute')+' ago';if(s<129600)return many(Math.round(s/3600),'hour')+' ago';return many(Math.round(s/86400),'day')+' ago';}
+// Written only when it changed, so a list being used isn't replaced under the pointer.
+const written={};
+function put(id,html){if(written[id]===html)return;written[id]=html;const el=$(id),at=el.contains(document.activeElement)&&document.activeElement.dataset.do;el.innerHTML=html;if(at){const again=[...el.querySelectorAll('[data-do]')].find(b=>b.dataset.do===at);if(again)again.focus();}}
+const say=(id,t)=>{if($(id).textContent!==t)$(id).textContent=t;};
+async function post(url,body){
+ try{const r=await fetch(url,{method:'POST',body:body||''});if(!r.ok)alert((await r.json()).error);}catch(e){alert('The server isn\'t answering.');}
+ return refresh();
+}
+const picture=(p,note)=>'<div class="pic">'+esc(note||'')+(p?'<img loading="lazy" alt="" src="/admin/picture?path='+encodeURIComponent(p)+'">':'')+'</div>';
+// A photo with no picture to show (some phone formats) keeps its plain tile.
+document.addEventListener('error',e=>{if(e.target.tagName==='IMG')e.target.remove();},true);
+
+let s=null,editingLimit=false;
+async function refresh(){
+ try{const r=await fetch('/admin/status');if(!r.ok)throw 0;s=await r.json();}
+ catch(e){$('dot').className='dot warn';say('state','Not answering');say('title','The server isn\'t answering');say('subtitle','This page keeps trying.');return;}
+ const making=s.working.length,left=s.waiting+making,seen=n=>(s.helpers.find(h=>h.name===n)||{}).last_seen_seconds_ago;
+ const awake=s.computers.filter(c=>!c.paused&&seen(c.name)!=null&&seen(c.name)<90),nobody=s.own_work==='never'&&!awake.length;
+ say('version','Server '+s.version);
+ const stuck=!s.paused&&left>0&&!making&&nobody;
+ $('dot').className='dot'+(s.paused||stuck||s.failed?' warn':'');
+ say('state',s.paused?'Paused':stuck?'Waiting for a computer':making?'Making copies':left?'Waiting to make copies':'Everything is running');
+ say('title',s.paused?'Making copies is paused':left?many(left,'phone copy','phone copies')+' to make':s.phones.length?'Your phones are up to date':'Ready for your phone');
+ say('subtitle',s.paused?(left?many(left,'photo is','photos are')+' waiting. ':'')+'Phones can open the photos that already have a copy.'
+  :stuck?'This machine leaves copies to your computers, and none can help right now.'
+  :left?(s.waiting_for_phone?many(s.waiting_for_phone,'photo')+' open on a phone '+(s.waiting_for_phone===1?'comes':'come')+' first.':'Photos open on a phone come first.')
+  :s.phones.length?'Nothing is waiting. A raw photo gets its copy when a phone asks for it.':'Make a code under Phones and computers, then type it in Develop on your phone.');
+ $('trouble').hidden=!s.failed;if(s.failed)say('trouble',many(s.failed,'photo')+' couldn\'t be copied for phones. The server\'s log says why.');
+ say('copies',s.paused?'Paused':left?num(left)+' to make':'Ready');
+ say('made',num(s.made)+' made since the server started');
+ const limited=s.keep==='recent',share=limited&&s.cache_limit?Math.min(100,Math.round(100*s.cache_bytes/s.cache_limit)):0;
+ put('space','<div class="big">'+size(s.cache_bytes)+(limited?' <small>of '+size(s.cache_limit)+'</small>':'')+'</div>'+(limited?'<div class="bar" role="img" aria-label="'+share+' percent used"><div style="width:'+share+'%"></div></div>':'<div class="dim small">'+(s.keep==='all'?'Every copy is kept':'Kept only while in use')+'</div>'));
+ const by=[...new Set(s.working.map(w=>w.by==='server'?'This machine':w.by))];
+ say('worker',by.length===1?by[0]:by.length?many(by.length,'machine'):s.own_work==='never'?'Your computers':'This machine');
+ say('workerline',by.length>1?by.join(', '):by.length?'Working now':awake.length?(s.own_work==='never'?'':'With ')+many(awake.length,'computer')+' ready to help':s.own_work==='never'?'None is on right now':s.computers.length?'No computer is helping right now':'Nothing to do right now');
+ say('pause',s.paused?'Resume making copies':'Pause making copies');
+
+ // This machine: only what it does and what was measured.
+ const own=s.helpers.find(h=>h.name==='server'),took=own&&own.made?own.average_wait_seconds:0;
+ say('machineline',s.own_work==='never'?'Leaves phone copies to your computers.':took?'Makes a phone copy in about '+(took<1.5?'a second':took<10?took.toFixed(0)+' seconds':many(Math.round(took),'second'))+'.':'Makes phone copies for you.');
+ put('machinelist',(s.own_work==='never'?'<li class="no">Makes no phone copies</li>':s.own_work==='always'?'<li>Makes copies whenever one is needed</li>':'<li>Makes copies while it isn\'t busy'+(s.busy?' (busy with other programs now)':'')+'</li>')
+  +'<li>Makes the small thumbnails</li><li>Uses up to '+num(s.threads)+' of its '+many(s.cores,'processor thread')+'</li><li class="no">Quick rating runs on your computers</li>');
+
+ const a=s.arrived;$('arrivedbox').hidden=!a;
+ if(a){say('arrivedline',(a.by?'From '+a.by+', ':'')+ago(a.seconds_ago)+', '+(a.at_least?'over ':'')+many(a.count,'photo'));put('arrivedphotos',a.paths.map(p=>picture(p,p.split('.').pop().toUpperCase())).join(''));}
+
+ devices(seen);
+ const choice=(what,now,list)=>list.map(([id,label,hint])=>'<button data-do="'+what+':'+id+'" aria-pressed="'+(now===id)+'">'+label+'<span>'+hint+'</span></button>').join('');
+ put('keep',choice('keep',s.keep,[['recent','Recently used, up to a limit','The least recently used make room for new ones.'],['all','All of them','Phones open everything they have opened before fast. A copy takes under 1 MB, so 10,000 raws need about 7 GB.'],['none','Only while in use','Removed an hour after they were last used, and made again when a phone asks.']]));
+ if(!limited){put('limit','');editingLimit=false;}
+ else if(editingLimit)put('limit','<form class="row" id="limitform"><label class="dim" for="gb">Limit in GB</label><input type="number" id="gb" min="1" max="10000" step="any" style="width:110px" value="'+Math.round(s.cache_limit/1e8)/10+'"><button data-do="limit-save">Save</button><button type="button" class="bare" data-do="limit-cancel">Cancel</button></form>');
+ else put('limit','<div class="row" style="font-size:14px">Limit: '+size(s.cache_limit)+' <button class="bare" data-do="limit" style="color:var(--link)">Change</button></div>');
+ put('own',choice('own',s.own_work,[['idle','Copies, while it isn\'t busy','Other programs on it come first. Your computers help.'],['always','Copies, whenever one is needed','Fastest for phones, but it may slow other programs here.'],['never','No copies: leave them to my computers','Phones wait until a computer with Develop is on.']]));
+ uploads(s.uploads);remote(s.remote);
+}
+const PHONE='<span class="icon"><svg width="18" height="24" viewBox="0 0 18 24" aria-hidden="true"><rect x="2" y="1" width="14" height="22" rx="3"/><path d="M7 19h4"/></svg></span>',COMPUTER='<span class="icon"><svg width="22" height="20" viewBox="0 0 24 20" aria-hidden="true"><rect x="2" y="1" width="20" height="13" rx="2"/><path d="M8 19h8M12 14v5"/></svg></span>';
+function devices(seen){
+ const card=(icon,name,when,note,button)=>'<div class="card"><div class="who">'+icon+'<div><b>'+esc(name)+'</b><div class="dim small">'+when+'</div></div></div><div style="font-size:14px;color:var(--soft)">'+note+'</div><div class="row">'+button+'</div></div>';
+ const sent=n=>s.last_sent[n]!=null?'Last sent photos '+ago(s.last_sent[n]):'';
+ put('devicelist',s.phones.map((p,i)=>card(PHONE,p.name,p.seen_seconds_ago<360?'Active now':'Active '+ago(p.seen_seconds_ago),sent(p.name)||'Paired with this server','<button class="bare" data-do="remove:'+i+'">Remove</button>')).join('')
+ +s.computers.map((c,i)=>{const t=seen(c.name),on=t!=null&&t<90,h=s.helpers.find(x=>x.name===c.name),busy=s.working.some(w=>w.by===c.name);
+  return card(COMPUTER,c.name,t==null?'Not seen since the server started':on?'Active now':'Active '+ago(t),c.paused?'Paused. It makes no phone copies until you resume.':(busy?'Making a phone copy now':on?'Ready to help':'Helps when Develop is open on it')+(h&&h.made?', '+num(h.made)+' made':''),'<button data-do="'+(c.paused?'computer-resume:':'computer-pause:')+i+'">'+(c.paused?'Resume':'Pause')+'</button>');}).join('')
+ +'<div class="card add"><b style="font-weight:600">Add a phone</b>'+(s.code?'<div class="code">'+esc(s.code.slice(0,3)+' '+s.code.slice(3))+'</div><div style="font-size:14px;color:var(--soft)">Type this in Develop on the phone. It works once, for '+many(Math.ceil(s.code_seconds/60),'more minute')+'.</div><div class="row"><button class="line" data-do="code">Make a new code</button></div>'
+  :'<div style="font-size:14px;color:var(--soft)">Make a code here, then type it in Develop on the phone. Computers need no code.</div><div class="row"><button class="main" data-do="code">Make a code</button></div>')+'</div>');
+}
+function remote(r){
+ const steps='<ol><li>Connect this server below</li><li>Install Tailscale on your phone and sign in with the same account</li><li>Develop on your phone then reaches the server from anywhere</li></ol>',state=(ok,t)=>'<div class="state"><span class="dot'+(ok?'':' warn')+'"></span>'+t+'</div>';
+ put('remote','<p class="dim">Reach your library from anywhere with Tailscale, a free private network for your own devices.</p>'
+ +(!r.available?state(false,'Tailscale isn\'t installed with this server'):r.running?state(true,'On'+(r.name?' as '+esc(r.name):''))+'<p class="dim">On your phone, install Tailscale and sign in with the same account.</p><div class="row"><button data-do="remote-off">Turn off</button></div>'
+ :r.login_url?state(false,'Sign in to finish')+'<p style="overflow-wrap:anywhere"><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p><p class="dim">Use the same account in Tailscale on your phone.</p>'
+ :steps+state(false,'Not set up yet')+'<div class="row"><button data-do="remote-on">Connect for remote access</button></div>')+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':''));
+}
+
+// ---- folders: ticks are kept here until saved
+let f=null,ticks={},counts={},counting=false,open={};
+const under=(p,x)=>p===x||p.startsWith(x+'/');
+const nice=p=>(f&&f.same&&f.same[p])||p;
+function uploads(u){
+ if(!f)return;
+ const all=[...new Set(f.tree.flatMap(t=>[t.path,...t.folders]))],at=all.find(p=>p===u.folder||nice(p)===u.folder);
+ if(u.folder&&!at)all.push(u.folder);
+ const filed=u.pattern?esc(nice(u.folder||'')+'/'+u.pattern):'Straight into the folder';
+ put('uploads','<div class="pair"><span>Folder</span><span>'+(u.folder?esc(nice(at||u.folder)):'Not chosen: uploads are off')+'</span></div>'+(u.folder?'<div class="pair"><span>Filed as</span><span>'+filed+'</span></div><div class="pair"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'Into '+esc(u.no_date.folder||'the folder'):'Not uploaded')+'</span></div>':'')
+ +(u.folder&&!u.writable?'<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give it one folder it may write to.</p>':'')
+ +'<div class="row"><select id="upfolder" aria-label="Upload folder" style="flex:1 1 160px"><option value="">No uploads</option>'+all.map(p=>'<option value="'+esc(p)+'"'+(p===(at||u.folder)?' selected':'')+'>'+esc(nice(p))+'</option>').join('')+'</select><button data-do="upload-folder">Save</button></div><p class="dim small">You set the filing in Develop on your phone or computer.</p>');
+}
+async function loadFolders(){
+ try{f=await (await fetch('/admin/folders')).json();}catch(e){return setTimeout(loadFolders,5000);}
+ // Folders ticked deeper than the two levels listed get a tile of their own.
+ for(const p of [...f.photo_folders,...f.hidden_folders]){const t=f.tree.find(t=>under(p,t.path));if(t&&p!==t.path&&!t.folders.includes(p))t.folders.push(p);}
+ ticks={};
+ for(const p of f.tree.flatMap(t=>[t.path,...t.folders]))ticks[p]=(!f.photo_folders.length||f.photo_folders.some(x=>under(p,x)))&&!f.hidden_folders.some(x=>under(p,x));
+ saved=JSON.stringify(ticks);
+ drawFolders();if(s)uploads(s.uploads);loadCounts();
+}
+let saved='';
+async function loadCounts(){
+ try{const c=await (await fetch('/admin/folder-counts')).json();counts=c.folders;counting=c.counting;drawFolders();}catch(e){}
+ if(counting)setTimeout(loadCounts,3000);
+}
+const FIRST=12;
+function drawFolders(){
+ const tile=(p,name)=>{const c=counts[p],on=ticks[p];return'<label class="folder'+(on?'':' off')+'"><div class="pic"><input type="checkbox" data-do="tick:'+esc(p)+'" data-p="'+esc(p)+'"'+(on?' checked':'')+' aria-label="Show '+esc(name)+' on phones">'+(on&&c&&c.picture?'<img loading="lazy" alt="" src="/admin/picture?path='+encodeURIComponent(c.picture)+'">':'')+'</div><div class="t"><b>'+esc(name)+'</b><span class="dim small">'+(!on?'Not on phones':c?(c.photos?many(c.photos,'photo'):'No photos'):counting?'Counting…':'')+'</span></div></label>';};
+ const label=p=>esc(p)+(f.same&&f.same[p]?' <span class="dim">(also given as '+esc(f.same[p])+')</span>':'');
+ const alone=f.tree.filter(t=>!t.folders.length),groups=f.tree.filter(t=>t.folders.length);
+ put('folders',(f.tree.length?'':'<p class="warn">The server was given no folders. See the setup notes.</p>')
+ +groups.map((t,i)=>{const shown=open[t.path]?t.folders:t.folders.slice(0,FIRST),c=counts[t.path];
+  return'<div class="group"><label class="top"><input type="checkbox" data-do="tick:'+esc(t.path)+'" data-p="'+esc(t.path)+'"'+(ticks[t.path]?' checked':'')+'><span><b style="font-weight:600">'+label(t.path)+'</b> <span class="dim">'+(ticks[t.path]?'everything in it, except folders you untick'+(c&&c.photos?' · '+many(c.photos,'photo')+' outside these folders':''):'only the folders ticked below')+'</span></span></label><div class="folders">'+shown.map(p=>tile(p,p.slice(t.path.length+1))).join('')+'</div>'+(t.folders.length>FIRST?'<div class="row"><button class="line" data-do="open:'+esc(t.path)+'">'+(open[t.path]?'Show fewer':'Show all '+num(t.folders.length)+' folders')+'</button></div>':'')+'</div>';}).join('')
+ +(alone.length?'<div class="group"><div class="folders">'+alone.map(t=>tile(t.path,nice(t.path))).join('')+'</div></div>':''));
+ const cards=[...alone.map(t=>t.path),...groups.flatMap(t=>t.folders)],on=cards.filter(p=>ticks[p]).length,any=Object.values(ticks).some(x=>x),dirty=JSON.stringify(ticks)!==saved;
+ say('shownline',cards.length?num(on)+' of '+many(cards.length,'folder')+' on your phones':'');
+ say('libhint',f.photo_folders.length||!f.tree.length?'Ticked folders show up on your phones. Develop on your computers adds its library folders here by itself.':'Your phones show everything the server was given, until you choose. Develop on your computers ticks its library folders here by itself.');
+ $('savebar').hidden=!dirty;$('savefolders').disabled=!any;
+ say('savenote',any?'Phones see the change the next time they open a folder.':'Tick at least one folder.');
+}
+async function saveFolders(){
+ // A ticked folder shows everything in it, except the folders unticked inside it.
+ const all=Object.keys(ticks),show=all.filter(p=>ticks[p]),hide=all.filter(p=>!ticks[p]&&show.some(t=>p!==t&&under(p,t)));
+ await post('/admin/folders',JSON.stringify({show,hide}));loadFolders();
+}
+document.addEventListener('change',e=>{
+ const p=e.target.dataset&&e.target.dataset.p;if(!p)return;
+ // A folder takes the folders in it along.
+ for(const q in ticks)if(under(q,p))ticks[q]=e.target.checked;
+ drawFolders();
+});
+document.addEventListener('submit',e=>{e.preventDefault();saveLimit();});
+async function saveLimit(){const g=$('gb').value.trim();if(!g)return;editingLimit=false;await post('/admin/cache-limit',g);}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.id==='pause')return post(s&&s.paused?'/admin/resume':'/admin/pause');
+ if(b.id==='savefolders')return saveFolders();
+ if(b.id==='undofolders'){ticks=JSON.parse(saved);return drawFolders();}
+ const what=b.dataset.do||'',i=what.indexOf(':'),name=i<0?what:what.slice(0,i),v=i<0?'':what.slice(i+1);
+ if(name==='keep')post('/admin/keep',v);
+ else if(name==='own')post('/admin/own-work',v);
+ else if(name==='limit'){editingLimit=true;refresh().then(()=>$('gb')&&$('gb').focus());}
+ else if(name==='limit-cancel'){editingLimit=false;refresh();}
+ else if(name==='code')post('/admin/pair-code');
+ else if(name==='remove'){if(confirm('Remove '+s.phones[v].name+'? It will need a new code to connect again.'))post('/admin/phones/remove',v);}
+ else if(name==='computer-pause'||name==='computer-resume')post('/admin/computers/'+name.slice(9),s.computers[v].name);
+ else if(name==='remote-on')post('/admin/remote/connect');
+ else if(name==='remote-off'){if(confirm('Turn off remote access?'))post('/admin/remote/off');}
+ else if(name==='upload-folder')post('/admin/uploads/folder',JSON.stringify({folder:$('upfolder').value||null}));
+ else if(name==='open'){open[v]=!open[v];drawFolders();}
+});
+refresh();loadFolders();
+setInterval(()=>{if(!document.hidden)refresh();},3000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+</script></body></html>

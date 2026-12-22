@@ -1,0 +1,26 @@
+[package]
+name = "develop-core"
+version = "0.1.0"
+edition = "2021"
+description = "The part of Develop shared with the phone apps: the .dvlp edit file and white balance"
+license = "GPL-3.0-or-later"
+authors = ["Miguel Olfindo"]
+
+[lib]
+name = "develop_core"
+# A plain Rust library for the desktop app. The phones' library is asked for when it is built
+# (see README.md), so a desktop build never makes one.
+
+[dependencies]
+uniffi = { version = "0.33", optional = true }
+
+[features]
+# The calls for Kotlin and Swift.
+phones = ["dep:uniffi"]
+# The program that writes the Kotlin and Swift files (develop-bindgen).
+bindgen = ["phones", "uniffi/cli"]
+
+[[bin]]
+name = "develop-bindgen"
+path = "src/bin/develop-bindgen.rs"
+required-features = ["bindgen"]

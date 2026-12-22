@@ -1,0 +1,18 @@
+//! The part of Develop every app shares, the phone apps included: the `.dvlp` edit file, the
+//! settings it holds, and white balance. Plain Rust with nothing to draw or decode with, so it
+//! builds for any phone; the engine builds on it.
+
+pub mod color;
+pub mod crop;
+pub mod dvlp;
+pub mod edit;
+pub mod lens;
+pub mod masks;
+pub mod phone;
+pub mod spots;
+pub mod thumbs;
+pub mod tone;
+pub mod transform;
+
+#[cfg(feature = "phones")]
+uniffi::setup_scaffolding!("develop_core");

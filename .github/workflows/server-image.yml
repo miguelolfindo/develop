@@ -1,0 +1,83 @@
+# Builds Develop server and publishes it as a container image on GitHub's container registry
+# (ghcr.io) and, when the repository has Docker Hub secrets, on Docker Hub (which file servers'
+# container apps search), so a file server can pull it ready-made.
+#
+# The program is built for plain x86-64 (no AVX2 or newer), so it also runs on small file
+# servers' processors. The image is Debian-based, which works on file servers with old kernels.
+name: Server image
+
+on:
+  push:
+    branches: [main]
+    paths: ["core/**", "engine/**", "server/**", "Cargo.lock", "Cargo.toml", ".github/workflows/server-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    # Ubuntu 22.04's C library is older than Debian 12's, so the program runs in the image.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          rustflags: ""
+      - name: Build develop-server
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake
+          cargo build --release --locked -p develop-server
+          cargo test --release --locked -p develop-core
+          cargo test --release --locked -p develop-engine --no-default-features --features encode,helper
+          cp target/release/develop-server server/docker/
+      - name: Image tags
+        id: tags
+        env:
+          # The Docker Hub account comes from the repository's secrets; without them the image
+          # goes to GitHub's registry only.
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          version=$(grep -m1 '^version' server/Cargo.toml | cut -d'"' -f2)
+          tags="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/develop-server:latest,ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/develop-server:$version"
+          if [ -n "$DOCKERHUB_USERNAME" ]; then
+            hub="docker.io/${DOCKERHUB_USERNAME,,}/develop-server"
+            tags="$tags,$hub:latest,$hub:$version"
+            echo "hub=${DOCKERHUB_USERNAME,,}/develop-server" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign in to Docker Hub
+        if: steps.tags.outputs.hub != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: server/docker
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Develop server: phone copies and edits for a photo library on a file server
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+      # The page people see when they find the image on Docker Hub. Needs a token allowed to
+      # change the repository's description; the image is published either way.
+      - name: Docker Hub description
+        if: steps.tags.outputs.hub != ''
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ steps.tags.outputs.hub }}
+          short-description: Develop server, for Develop on your phone - copies of your raws, made on your file server
+          readme-filepath: server/docker/DOCKERHUB.md
