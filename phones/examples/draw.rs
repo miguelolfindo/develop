@@ -42,9 +42,10 @@ fn main() {
                 photo.draw(photo.crop(), small.width, small.height, true).unwrap();
             }
             let again = t.elapsed() / 5;
-            // The crop screen, and a part enlarged.
+            // The crop screen, and a part enlarged. The photo's edge must not fall on the middle of a
+            // pixel, where devices may round either way.
             let name = format!("{out}/{}-{}", stem(file), stem(edit));
-            for (what, d) in [("", small), ("-uncropped", photo.draw(Area { left: -0.1, top: -0.1, right: 1.1, bottom: 1.1 }, long / 2, long / 2, false).unwrap()), ("-close", photo.draw(Area { left: 0.4, top: 0.4, right: 0.5, bottom: 0.5 }, long / 2, long / 2, true).unwrap())] {
+            for (what, d) in [("", small), ("-uncropped", photo.draw(Area { left: -0.11, top: -0.11, right: 1.11, bottom: 1.11 }, long / 2, long / 2, false).unwrap()), ("-close", photo.draw(Area { left: 0.4, top: 0.4, right: 0.5, bottom: 0.5 }, long / 2, long / 2, true).unwrap())] {
                 image::RgbaImage::from_raw(d.width, d.height, d.rgba).unwrap().save(format!("{name}{what}.png")).unwrap();
             }
             println!("  {}: settings {set:.0?}, first drawing {first:.0?}, then {again:.1?} each", stem(edit));

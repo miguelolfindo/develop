@@ -31,11 +31,16 @@ cargo rustc -p develop-phones --lib --crate-type cdylib
 cargo run -p develop-core --features bindgen --bin develop-bindgen -- generate --library target/debug/develop_phones.dll --language kotlin --no-format --out-dir <folder>
 ```
 
+That is for Kotlin, on Windows. The library is `libdevelop_phones.dylib` on a Mac and
+`libdevelop_phones.so` on Linux; `--language swift` makes the Swift files, which can all go in one
+module of the app.
+
 ## Checking that devices draw alike
 
 `examples/draw.rs` draws photos with edits through these calls and saves them, on a computer, a phone or
-a simulator; compare the pictures it makes. `examples/compare.rs` compares a raw drawn as the desktop
-does with its working copy drawn as a phone does.
+a simulator; compare the pictures it makes. Graphics chips round differently, so a few pixels at sharp
+edges differ by several levels; the overall colour must not. `examples/compare.rs` compares a raw drawn
+as the desktop does with its working copy drawn as a phone does.
 
 ## Lens profiles
 
