@@ -59,11 +59,34 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      # BuildKit sends the image itself. Sent by the build machine's own Docker, GitHub's registry
+      # often lost a part at the end ("unknown blob").
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and publish the image
+        id: publish
+        continue-on-error: true
+        uses: docker/build-push-action@v6
         with:
           context: server/docker
           platforms: linux/amd64
           push: true
+          # One plain image, as before, which older Docker versions show properly.
+          provenance: false
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Develop server: phone copies and edits for a photo library on a file server
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+      # Once more when a registry refused it; what already arrived isn't sent again.
+      - name: Build and publish the image, second try
+        if: steps.publish.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with:
+          context: server/docker
+          platforms: linux/amd64
+          push: true
+          # One plain image, as before, which older Docker versions show properly.
+          provenance: false
           tags: ${{ steps.tags.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
