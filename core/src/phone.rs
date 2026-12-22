@@ -248,11 +248,16 @@ pub fn starting_edits(kelvin: f32, picture: bool) -> String {
     dvlp::starting_file(if kelvin.is_finite() { kelvin } else { 0.0 }, picture)
 }
 
+/// The name a phone's own version goes by.
+fn phone_name(phone: &str) -> String {
+    Some(dvlp::clean_name(phone)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Phone".to_owned())
+}
+
 /// The photo's edit saved on this phone: `settings` become the photo's, and are kept as the
 /// version named after the phone, in place of its earlier one. `now` is in seconds since 1970.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn save_on_phone(mut file: EditFile, settings: Settings, phone: String, now: i64) -> EditFile {
-    let name = Some(dvlp::clean_name(&phone)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Phone".to_owned());
+    let name = phone_name(&phone);
     file.versions.retain(|v| dvlp::clean_name(&v.name) != name);
     file.versions.push(EditVersion { name, time: now, settings: settings.clone() });
     file.settings = Some(settings);
@@ -280,6 +285,105 @@ pub fn merge_phone_edit(ours: String, theirs: String, phone: String, saved_at: i
     }
     check_readable(&theirs)?;
     Ok(dvlp::with_phone_edit(&ours, &theirs, &phone, saved_at.max(0) as u64, &here))
+}
+
+/// An edit made on a phone without a connection, put together with the photo's file.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct OfflineMerge {
+    /// The edit file to save.
+    pub text: String,
+    /// The edit had been changed in both places: the name of the version the phone's went to, for
+    /// telling the person. None when nothing had to be put aside.
+    pub aside: Option<String>,
+}
+
+/// Put an edit made on `phone` without a connection (`mine`, made on `base`) together with the
+/// photo's file as it is now (`there`), which may have changed meanwhile. `base` is None and
+/// `there` empty when there was or is no file. `now` is in seconds since 1970.
+///
+/// What only one side changed is taken from that side. Settings changed on both are never
+/// replaced: the ones in `there` stay, and the phone's become a version beside them. Stars and the
+/// version shown can't be kept twice: those in `there` stay. Doing it again with the result, when
+/// an answer got lost on the way, changes nothing.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn merge_offline_edit(base: Option<String>, mine: String, there: String, phone: String, now: i64) -> Result<OfflineMerge, EditsError> {
+    let read = |text: String| if text.trim().is_empty() { Ok(EditFile::default()) } else { read_edits(text) };
+    let base = read(base.unwrap_or_default())?;
+    let mine = read_edits(mine)?;
+    let mut file = read(there)?;
+    let phone = phone_name(&phone);
+    // Settings compare as they are written, so one that is left out counts as its starting value.
+    let line = |s: &Settings| to_fields(s);
+    let main = |f: &EditFile| f.settings.as_ref().map(line).transpose();
+    let (was, here, theirs) = (main(&base)?, main(&mine)?, main(&file)?);
+
+    // Beside the others under a name not taken, unless an earlier try put it there already.
+    let beside = |file: &mut EditFile, name: &str, settings: &Settings, time: i64| -> Result<String, EditsError> {
+        let wanted = line(settings)?;
+        // Short enough that the file's limit on a name (`clean_name`) doesn't cut the ending off.
+        let name = format!("{}, offline", name.chars().take(45).collect::<String>().trim_end());
+        for number in 1.. {
+            let name = if number == 1 { name.clone() } else { format!("{name} {number}") };
+            match file.versions.iter().find(|v| v.name == name) {
+                Some(v) if line(&v.settings)? != wanted => {}
+                Some(_) => return Ok(name),
+                None => {
+                    file.versions.push(EditVersion { name: name.clone(), time, settings: settings.clone() });
+                    return Ok(name);
+                }
+            }
+        }
+        unreachable!("a free name is found long before the numbers run out")
+    };
+
+    let mut aside = None;
+    if let Some(settings) = mine.settings.as_ref().filter(|_| here != was && here != theirs) {
+        if theirs == was {
+            file = save_on_phone(file, settings.clone(), phone.clone(), now);
+        } else {
+            aside = Some(beside(&mut file, &phone, settings, now)?);
+        }
+    }
+    if mine.rating != base.rating && file.rating == base.rating {
+        file = set_stars(file, mine.rating);
+    }
+    for v in &mine.versions {
+        let new = line(&v.settings)?;
+        let before = base.versions.iter().find(|b| b.name == v.name).map(|b| line(&b.settings)).transpose()?;
+        // Not touched on the phone, or the phone's own version, which went with its edit above.
+        if before.as_ref() == Some(&new) || (v.name == phone && here.as_ref() == Some(&new)) {
+            continue;
+        }
+        match file.versions.iter().position(|t| t.name == v.name) {
+            None => file.versions.push(v.clone()),
+            Some(i) => {
+                let current = line(&file.versions[i].settings)?;
+                if before.as_ref() == Some(&current) {
+                    file.versions[i] = v.clone();
+                } else if current != new {
+                    beside(&mut file, &v.name, &v.settings, v.time)?;
+                }
+            }
+        }
+    }
+    // Versions removed on the phone go, unless they were changed meanwhile.
+    for b in base.versions.iter().filter(|b| !mine.versions.iter().any(|v| v.name == b.name)) {
+        let before = line(&b.settings)?;
+        file.versions.retain(|v| v.name != b.name || line(&v.settings).is_ok_and(|now| now != before));
+    }
+    for (file, base, mine) in [(&mut file.keywords, &base.keywords, &mine.keywords), (&mut file.people, &base.people, &mine.people)] {
+        file.retain(|w| mine.contains(w) || !base.contains(w));
+        for w in mine {
+            if !base.contains(w) && !file.contains(w) {
+                file.push(w.clone());
+            }
+        }
+    }
+    if mine.star != base.star && file.star == base.star {
+        file.star = mine.star;
+    }
+    Ok(OfflineMerge { text: write_edits(file)?, aside })
 }
 
 /// The as-shot temperature of a JPEG, HEIC, PNG or TIFF. Such a picture states no white balance,
@@ -458,6 +562,103 @@ mod tests {
         assert!(merge_phone_edit(String::new(), theirs, "My phone".into(), 200, "PC".into()).unwrap().is_some(), "a photo without a file");
     }
 
+    fn with_exposure(value: &str) -> Settings {
+        let mut s = read_edits(starting_edits(5200.0, false)).unwrap().settings.unwrap();
+        set(&mut s, "exposure", value);
+        s
+    }
+
+    /// `text` with its edit changed on `device`.
+    fn edit_on(text: &str, value: &str, device: &str) -> String {
+        write_edits(save_on_phone(read_edits(text.into()).unwrap(), with_exposure(value), device.into(), 100)).unwrap()
+    }
+
+    /// The exposure of the photo's edit ("") or of a version.
+    fn exposure(file: &EditFile, version: &str) -> Option<String> {
+        let settings = if version.is_empty() { file.settings.as_ref() } else { file.versions.iter().find(|v| v.name == version).map(|v| &v.settings) };
+        settings.map(|s| s.values["exposure"].clone())
+    }
+
+    fn offline_base() -> String {
+        write_edits(set_stars(read_edits(edit_on(&starting_edits(5200.0, false), "0.4", "Desk")).unwrap(), 3)).unwrap()
+    }
+
+    fn offline(base: &str, mine: &str, there: &str) -> (EditFile, OfflineMerge) {
+        let m = merge_offline_edit(Some(base.into()), mine.into(), there.into(), "Phone".into(), 200).unwrap();
+        let again = merge_offline_edit(Some(base.into()), mine.into(), m.text.clone(), "Phone".into(), 300).unwrap();
+        assert_eq!(again.text, m.text, "sent again after a lost answer");
+        (read_edits(m.text.clone()).unwrap(), m)
+    }
+
+    #[test]
+    fn offline_what_one_side_changed_is_taken_from_it() {
+        let base = offline_base();
+        let there = write_edits(set_stars(read_edits(base.clone()).unwrap(), 5)).unwrap();
+        let (f, m) = offline(&base, &edit_on(&base, "1", "Phone"), &there);
+        assert_eq!((m.aside, f.rating), (None, 5));
+        assert_eq!(["", "Phone", "Desk"].map(|v| exposure(&f, v).unwrap()), ["1", "1", "0.4"]);
+        // Only the computer changed it: its edit stays, and the phone's stars go in.
+        let mine = write_edits(set_stars(read_edits(base.clone()).unwrap(), 0)).unwrap();
+        let (f, m) = offline(&base, &mine, &edit_on(&base, "-2", "Desk"));
+        assert_eq!((m.aside, f.rating, f.stars_cleared, exposure(&f, "").unwrap().as_str()), (None, 0, true, "-2"));
+        // A photo that had no file on either side.
+        let m = merge_offline_edit(None, edit_on(&starting_edits(5200.0, false), "1", "Phone"), String::new(), "Phone".into(), 5).unwrap();
+        assert_eq!((m.aside, exposure(&read_edits(m.text).unwrap(), "").unwrap().as_str()), (None, "1"));
+    }
+
+    #[test]
+    fn offline_an_edit_changed_on_both_sides_is_kept_twice() {
+        let base = offline_base();
+        let (f, m) = offline(&base, &edit_on(&base, "1", "Phone"), &edit_on(&base, "-0.5", "Desk"));
+        assert_eq!(m.aside.as_deref(), Some("Phone, offline"));
+        assert_eq!(["", "Phone, offline"].map(|v| exposure(&f, v).unwrap()), ["-0.5", "1"]);
+        // A later, different one goes beside the first.
+        let (f, m) = offline(&base, &edit_on(&base, "2", "Phone"), &m.text);
+        assert_eq!(m.aside.as_deref(), Some("Phone, offline 2"));
+        assert_eq!(["", "Phone, offline", "Phone, offline 2"].map(|v| exposure(&f, v).unwrap()), ["-0.5", "1", "2"]);
+        // A name as long as a name can be still gives every version its own.
+        let long = "n".repeat(90);
+        let mut there = edit_on(&base, "-0.5", "Desk");
+        for value in ["1", "2", "3"] {
+            there = merge_offline_edit(Some(base.clone()), edit_on(&base, value, &long), there, long.clone(), 200).unwrap().text;
+        }
+        let names: std::collections::HashSet<_> = read_edits(there).unwrap().versions.into_iter().map(|v| v.name).collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+    }
+
+    #[test]
+    fn offline_versions_keywords_and_unknown_lines() {
+        let version = |name: &str, value: &str| EditVersion { name: name.into(), time: 5, settings: with_exposure(value) };
+        let mut b = read_edits(offline_base()).unwrap();
+        b.versions.extend([version("One", "0.1"), version("Two", "0.2")]);
+        b.keywords = vec!["beach".into(), "old".into()];
+        let base = write_edits(b.clone()).unwrap();
+        // The phone changes One, removes Two, adds Night and swaps a keyword.
+        let mut m = b.clone();
+        m.versions.retain(|v| v.name != "Two");
+        m.versions.iter_mut().find(|v| v.name == "One").unwrap().settings = with_exposure("0.7");
+        m.versions.push(version("Night", "-2"));
+        m.keywords = vec!["beach".into(), "sunset".into()];
+        m.star = Some("Night".into());
+        let mine = write_edits(m).unwrap();
+
+        let mut t = b.clone();
+        t.keywords.push("desk".into());
+        t.other = vec!["future\tsomething new".into()];
+        let (f, _) = offline(&base, &mine, &write_edits(t).unwrap());
+        assert_eq!(["One", "Two", "Night"].map(|v| exposure(&f, v)), [Some("0.7".into()), None, Some("-2".into())]);
+        assert_eq!((f.keywords, f.star.as_deref(), f.other.len()), (vec!["beach".into(), "desk".into(), "sunset".to_owned()], Some("Night"), 1));
+
+        // Changed on the computer too: One is kept twice, and Two stays.
+        let mut t = b;
+        t.versions.retain(|v| v.name == "Desk");
+        t.versions.extend([version("One", "3"), version("Two", "4")]);
+        t.rating = 4;
+        let (f, _) = offline(&base, &mine, &write_edits(t).unwrap());
+        assert_eq!(["One", "One, offline", "Two"].map(|v| exposure(&f, v).unwrap()), ["3", "0.7", "4"]);
+        assert_eq!(f.rating, 4);
+    }
+
     #[test]
     fn a_new_photo_starts_with_a_file_that_reads() {
         for picture in [false, true] {
@@ -504,6 +705,7 @@ mod tests {
         for text in ["Develop settings\t1\nsettings\t5200\t0.", "Develop settings\t9\n", "Develop settings\t2\nnamed\t"] {
             assert_eq!(read_edits(text.into()), Err(EditsError::NotAnEditFile), "{text}");
             assert_eq!(merge_phone_edit(text.into(), v1(), "Pixel".into(), 1, "PC".into()), Err(EditsError::NotAnEditFile), "{text}");
+            assert_eq!(merge_offline_edit(Some(v1()), v1(), text.into(), "Pixel".into(), 1), Err(EditsError::NotAnEditFile), "{text}");
         }
     }
 
@@ -556,6 +758,8 @@ mod tests {
             let text = chars.concat();
             let _ = merge_phone_edit(whole.clone(), text.clone(), "P".into(), round as i64, "PC".into());
             let _ = merge_phone_edit(text.clone(), whole.clone(), "P".into(), i64::MIN, "PC".into());
+            let _ = merge_offline_edit(Some(text.clone()), whole.clone(), text.clone(), "P".into(), 1);
+            let _ = merge_offline_edit(Some(whole.clone()), text.clone(), whole.clone(), "P".into(), 1);
             if let Ok(file) = read_edits(text) {
                 // What was read can always be written, and the settings read the same again (by
                 // themselves: here the `named` line may be damaged too).
