@@ -88,7 +88,7 @@ pub fn plan(photo: &Path, raw: &rawler::RawImage, metadata: &rawler::decoders::R
         focal: ratio(e.focal_length.as_ref()).or(info.as_ref().and_then(|i| i.focal)).unwrap_or(0.0),
         fnumber: ratio(e.fnumber.as_ref()).or(info.as_ref().and_then(|i| i.fnumber)).unwrap_or(0.0),
     };
-    let baseline = crate::BASELINE_EXPOSURE + crate::maker_baseline(&exif.make, &exif.model) + crate::raw::exposure_compensation_of(info.as_ref());
+    let baseline = develop_engine::edit::opening_exposure(None, &exif.make, &exif.model, crate::raw::exposure_compensation_of(info.as_ref()));
 
     let db = lens_database();
     let mut warp = None;

@@ -193,6 +193,18 @@ impl CameraColor {
         [base[0] * shifted[0] / plain[0], 1.0, base[2] * shifted[2] / plain[2]]
     }
 
+    /// What to multiply the R, G, B of the photo as it opens (as-shot Kelvin, Tint 0) by to show
+    /// it at `kelvin` and `tint`: the gains for each, divided by their smallest as the editor
+    /// does, one over the other. The setting it opens with is 1, 1, 1.
+    pub fn gains_from_opening(&self, kelvin: f32, tint: f32) -> [f32; 3] {
+        let least_one = |g: [f32; 3]| {
+            let m = g[0].min(g[1]).min(g[2]).max(1e-6);
+            g.map(|v| v / m)
+        };
+        let (now, opens) = (least_one(self.wb_gains_tinted(kelvin, tint)), least_one(self.wb_gains_tinted(self.as_shot_kelvin, 0.0)));
+        [0, 1, 2].map(|c| now[c] / opens[c])
+    }
+
     /// The temperature and tint (as `wb_gains_tinted` takes them) that make `sample` (camera
     /// RGB, before white balance) neutral: what the white balance eyedropper sets. `None`
     /// for a sample too dark or clipped to judge.

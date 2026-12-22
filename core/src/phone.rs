@@ -16,7 +16,8 @@ use crate::dvlp::{self, Saved, FIELDS, NAMED};
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "phones", derive(uniffi::Error))]
 pub enum EditsError {
-    /// The text is not a Develop edit file of a kind this version reads.
+    /// The text is not a Develop edit file of a kind this version reads, or it is damaged. Never
+    /// write over such a file: what is in it would be lost.
     NotAnEditFile,
     /// A setting name this version doesn't have.
     UnknownSetting { name: String },
@@ -73,8 +74,12 @@ pub struct FromPhone {
 pub struct EditFile {
     /// None for a photo that only has stars, keywords and the like.
     pub settings: Option<Settings>,
-    /// Stars, 0 to 5.
+    /// Stars, 0 to 5. Change them with `set_stars`.
     pub rating: i32,
+    /// Someone took the stars off (`set_stars` with 0), which the computer then does too. With
+    /// 0 stars and this false, the file says nothing about stars and the computer keeps its own.
+    #[cfg_attr(feature = "phones", uniffi(default = false))]
+    pub stars_cleared: bool,
     /// How many of the stars Quick rating gave. Set it to 0 when someone sets the stars
     /// themselves; `counted` stays.
     pub quick_stars: i32,
@@ -163,9 +168,9 @@ fn one_line(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")
 }
 
-fn check_header(text: &str) -> Result<(), EditsError> {
+fn check_readable(text: &str) -> Result<(), EditsError> {
     match text.lines().next().map(str::trim_end) {
-        Some(dvlp::SIDECAR_HEADER | dvlp::SIDECAR_HEADER_V2) => Ok(()),
+        Some(dvlp::SIDECAR_HEADER | dvlp::SIDECAR_HEADER_V2) if !dvlp::unreadable(text) => Ok(()),
         _ => Err(EditsError::NotAnEditFile),
     }
 }
@@ -173,7 +178,7 @@ fn check_header(text: &str) -> Result<(), EditsError> {
 /// Read a photo's edit file (version 1 or 2).
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn read_edits(text: String) -> Result<EditFile, EditsError> {
-    check_header(&text)?;
+    check_readable(&text)?;
     let side = dvlp::parse_sidecar(&text);
     // The fields a newer Develop added, which `parse_sidecar` leaves out. It keeps the versions
     // whose fields it can read, in order, and so does this.
@@ -185,6 +190,7 @@ pub fn read_edits(text: String) -> Result<EditFile, EditsError> {
     Ok(EditFile {
         settings: side.saved.as_ref().map(|s| by_name(s, newer)),
         rating: side.rating.into(),
+        stars_cleared: side.stars_cleared,
         quick_stars: side.checks.stars.into(),
         counted: side.checks.counted,
         keywords: side.keywords,
@@ -206,6 +212,8 @@ pub fn write_edits(file: EditFile) -> Result<String, EditsError> {
     let rating = file.rating.clamp(0, 5);
     if rating > 0 {
         lines.push(format!("rating\t{rating}"));
+    } else if file.stars_cleared {
+        lines.push("rating\t0".to_owned());
     }
     let checks = dvlp::Checks::parse(&format!("{}\t{}", file.quick_stars.clamp(0, 5), one_line(&file.counted.join(","))));
     lines.extend(checks.line());
@@ -246,6 +254,16 @@ pub fn save_on_phone(mut file: EditFile, settings: Settings, phone: String, now:
     file
 }
 
+/// The stars someone gave the photo on this phone, 0 to take them off. They are the person's own:
+/// none are Quick rating's any more, while the checks it counted stay counted.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn set_stars(mut file: EditFile, stars: i32) -> EditFile {
+    file.rating = stars.clamp(0, 5);
+    file.stars_cleared = file.rating == 0;
+    file.quick_stars = 0;
+    file
+}
+
 /// An edit made on a phone taken into the photo's edit file, as the computer does it (see
 /// `dvlp::with_phone_edit`): `ours` is the file beside the photo (empty when it has none),
 /// `theirs` the phone's, saved by `phone` at `saved_at`; `here` names this device. None when
@@ -253,9 +271,9 @@ pub fn save_on_phone(mut file: EditFile, settings: Settings, phone: String, now:
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn merge_phone_edit(ours: String, theirs: String, phone: String, saved_at: i64, here: String) -> Result<Option<String>, EditsError> {
     if !ours.trim().is_empty() {
-        check_header(&ours)?;
+        check_readable(&ours)?;
     }
-    check_header(&theirs)?;
+    check_readable(&theirs)?;
     Ok(dvlp::with_phone_edit(&ours, &theirs, &phone, saved_at.max(0) as u64, &here))
 }
 
@@ -275,6 +293,34 @@ pub fn kelvin_to_relative(kelvin: f32, as_shot: f32) -> f32 {
         return 0.0;
     }
     color::relative_from_kelvin(kelvin, as_shot)
+}
+
+/// What to multiply red, green and blue (linear light) by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct Gains {
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
+}
+
+/// White balance of a JPEG, HEIC, PNG or TIFF at a stored Temperature (0 = as shot) and Tint,
+/// against the picture as it opens, which is 1, 1, 1. A raw's are in its working copy.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn picture_gains(kelvin: f32, tint: f32) -> Gains {
+    let picture = color::CameraColor::new(color::SRGB_FROM_XYZ, [1.0; 3]);
+    let kelvin = if kelvin.is_finite() && kelvin > 0.0 { kelvin } else { picture.as_shot_kelvin };
+    let tint = if tint.is_finite() { tint } else { 0.0 };
+    let [red, green, blue] = picture.gains_from_opening(kelvin, tint);
+    Gains { red, green, blue }
+}
+
+/// How much brighter than its data a raw opens, in stops. All four come from the working copy's
+/// header: `baseline_exposure` (None when the header has null there), `make`, `model` and
+/// `exposure_compensation` (0 when missing).
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn raw_opening_exposure(baseline_exposure: Option<f32>, make: String, model: String, exposure_compensation: f32) -> f32 {
+    crate::edit::opening_exposure(baseline_exposure, &make, &model, exposure_compensation)
 }
 
 /// The Temperature to store for a picture's Temp slider.
@@ -430,6 +476,54 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
             assert!(relative_to_kelvin(bad, bad).is_finite() && !relative_to_kelvin(10.0, bad).is_nan());
         }
+    }
+
+    #[test]
+    fn stars_taken_off_on_the_phone_are_said_so_in_its_file() {
+        let start = read_edits(v1()).unwrap();
+        assert_eq!((start.rating, start.stars_cleared, start.quick_stars), (3, false, 2));
+        let cleared = set_stars(start.clone(), 0);
+        assert_eq!((cleared.rating, cleared.quick_stars, cleared.counted.len()), (0, 0, 2));
+        let mut settings = cleared.settings.clone().unwrap();
+        set(&mut settings, "exposure", "1");
+        let theirs = write_edits(save_on_phone(cleared, settings, "Pixel".into(), 200)).unwrap();
+        assert!(read_edits(theirs.clone()).unwrap().stars_cleared, "still said after the phone reads its own file");
+        let merged = read_edits(merge_phone_edit(v1(), theirs, "Pixel".into(), 200, "PC".into()).unwrap().unwrap()).unwrap();
+        assert_eq!((merged.rating, merged.quick_stars, merged.counted), (0, 0, start.counted.clone()));
+        let given = set_stars(set_stars(start, 0), 4);
+        assert_eq!((given.rating, given.stars_cleared), (4, false));
+    }
+
+    #[test]
+    fn a_file_with_anything_unreadable_is_an_error() {
+        for text in ["Develop settings\t1\nsettings\t5200\t0.", "Develop settings\t9\n", "Develop settings\t2\nnamed\t"] {
+            assert_eq!(read_edits(text.into()), Err(EditsError::NotAnEditFile), "{text}");
+            assert_eq!(merge_phone_edit(text.into(), v1(), "Pixel".into(), 1, "PC".into()), Err(EditsError::NotAnEditFile), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_pictures_gains_are_one_as_it_opens_and_never_darken_it() {
+        let opens = Gains { red: 1.0, green: 1.0, blue: 1.0 };
+        assert_eq!(picture_gains(0.0, 0.0), opens);
+        assert_eq!(picture_gains(picture_as_shot_kelvin(), 0.0), opens);
+        let warm = picture_gains(9000.0, 0.0);
+        assert!(warm.red > warm.green && warm.green > warm.blue, "{warm:?}");
+        let magenta = picture_gains(0.0, 60.0);
+        assert!(magenta.red > magenta.green && magenta.blue > magenta.green, "{magenta:?}");
+        for (k, t) in [(9000.0, 0.0), (3500.0, 0.0), (0.0, 60.0), (0.0, -60.0)] {
+            let g = picture_gains(k, t);
+            assert!((g.red.min(g.green).min(g.blue) - 1.0).abs() < 0.01, "{k} {t}: {g:?}");
+        }
+    }
+
+    #[test]
+    fn a_raw_opens_as_bright_as_on_the_computer() {
+        let stops = |stated, make: &str, model: &str, compensation| raw_opening_exposure(stated, make.into(), model.into(), compensation);
+        assert_eq!(stops(None, "SONY", "ILCE-7M4", 0.0), 0.35);
+        assert_eq!(stops(None, "FUJIFILM", "X-T5", 1.0), 1.35);
+        assert!((stops(None, "Panasonic", "DC-G9", 0.0) - 0.68).abs() < 1e-6);
+        assert_eq!(stops(Some(0.1), "Panasonic", "DC-G9", 1.0), 0.1, "what the file states wins");
     }
 
     /// Damaged files (cut short, or with bytes changed) give an error or an edit, never a crash.

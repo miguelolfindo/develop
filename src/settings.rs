@@ -231,13 +231,23 @@ fn write_whole(file: &Path, text: &str) -> bool {
     true
 }
 
+/// The photo's edit file as it is on the disk, an old-style one when it has no other ("" when it
+/// has neither). An error when it has one that can't be read: that one must not be written over.
+fn edit_file_text(photo: &Path) -> Result<String, String> {
+    let read = develop_engine::dvlp::read_file;
+    Ok(match read(&sidecar_path(photo))? {
+        Some(text) => text,
+        None => read(&sidecar_with(photo, LEGACY_SIDECAR_EXTENSION))?.unwrap_or_default(),
+    })
+}
+
 /// Put these names in the photo's `.dvlp`, changing only its `people` line (for photos whose
 /// folder isn't open: no need to read the whole folder). An old-style sidecar is carried over.
 /// Returns whether the file now says so.
 pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
     let sidecar = sidecar_path(photo);
     let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
-    let old = std::fs::read_to_string(&sidecar).or_else(|_| std::fs::read_to_string(&legacy)).unwrap_or_default();
+    let Ok(old) = edit_file_text(photo) else { return false };
     let names = clean_words(names.iter().cloned());
     let mut lines: Vec<String> = old.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("people	")).map(str::to_owned).collect();
     if lines.first().map(String::as_str) != Some(SIDECAR_HEADER) {
@@ -265,20 +275,31 @@ pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
     ok
 }
 
+/// What became of an edit made on a phone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TakenIn {
+    Now,
+    /// The photo's file has it, or a newer one from that phone.
+    Already,
+    /// The photo's edit file can't be read, or not be written: it was left as it is, and the
+    /// phone's edit is to be tried again later.
+    NotYet,
+}
+
 /// Take an edit made on a phone into the photo's `.dvlp` (see `dvlp::with_phone_edit`: the
 /// photo's earlier edit is kept as a version). Runs off the window's thread; the window sees the
-/// changed file as it sees any outside change. Returns whether the file was changed.
-pub fn apply_phone_edit(photo: &Path, phone_text: &str, phone: &str, saved_at: u64) -> bool {
+/// changed file as it sees any outside change.
+pub fn apply_phone_edit(photo: &Path, phone_text: &str, phone: &str, saved_at: u64) -> TakenIn {
     let sidecar = sidecar_path(photo);
     let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
-    let ours = std::fs::read_to_string(&sidecar).or_else(|_| std::fs::read_to_string(&legacy)).unwrap_or_default();
+    let Ok(ours) = edit_file_text(photo) else { return TakenIn::NotYet };
     let here = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "This computer".into());
-    let Some(text) = develop_engine::dvlp::with_phone_edit(&ours, phone_text, phone, saved_at, &here) else { return false };
-    let ok = write_whole(&sidecar, &text);
-    if ok {
-        let _ = std::fs::remove_file(&legacy);
+    let Some(text) = develop_engine::dvlp::with_phone_edit(&ours, phone_text, phone, saved_at, &here) else { return TakenIn::Already };
+    if !write_whole(&sidecar, &text) {
+        return TakenIn::NotYet;
     }
-    ok
+    let _ = std::fs::remove_file(&legacy);
+    TakenIn::Now
 }
 
 /// A folder's sidecars as read from the disk, not yet taken into a `Store`.
@@ -1446,6 +1467,31 @@ rating	4
         let text = std::fs::read_to_string(sidecar_path(&photo)).unwrap();
         assert!(text.contains("rating\t4"));
         assert_eq!(parse_sidecar(&text).saved, Some(edit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_file_that_cant_be_read_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("develop-test-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        let phone = format!("{SIDECAR_HEADER}\nsettings\t{}\n", saved_fields(&sample()));
+        let newer = b"Develop settings\t9\nsettings\tin a way made later\n".to_vec();
+        let damaged = format!("{SIDECAR_HEADER}\nsettings\t5200\t0.").into_bytes();
+        let not_text = vec![0xff, 0xfe, 0x00, 0x9f, 0x41];
+        for bytes in [newer, damaged, not_text] {
+            std::fs::write(sidecar_path(&photo), &bytes).unwrap();
+            assert_eq!(apply_phone_edit(&photo, &phone, "Pixel", 10), TakenIn::NotYet);
+            assert_eq!(std::fs::read(sidecar_path(&photo)).unwrap(), bytes, "a phone edit");
+            assert!(!write_people_line(&photo, &["Talia".to_owned()]));
+            assert_eq!(std::fs::read(sidecar_path(&photo)).unwrap(), bytes, "names of people");
+        }
+        // An empty file holds nothing to lose.
+        std::fs::write(sidecar_path(&photo), b"").unwrap();
+        assert_eq!(apply_phone_edit(&photo, &phone, "Pixel", 10), TakenIn::Now);
+        assert_eq!(apply_phone_edit(&photo, &phone, "Pixel", 10), TakenIn::Already);
+        assert_eq!(parse_sidecar(&std::fs::read_to_string(sidecar_path(&photo)).unwrap()).phone, Some(("Pixel".to_owned(), 10)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

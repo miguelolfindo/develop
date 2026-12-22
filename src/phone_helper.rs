@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use develop_engine::helper::{self, Controls};
+use crate::settings::TakenIn;
+use develop_engine::helper::{self, Controls, PhoneEdit};
 use develop_engine::workcopy;
 
 static USER_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -206,30 +207,72 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
     }
 }
 
+/// The edits still waiting with the ones that just came: for each photo, each phone's newest.
+fn newest_of_each(waiting: Vec<PhoneEdit>, came: Vec<PhoneEdit>) -> Vec<PhoneEdit> {
+    let mut out: Vec<PhoneEdit> = Vec::new();
+    for edit in waiting.into_iter().chain(came) {
+        match out.iter_mut().find(|e| e.photo == edit.photo && e.by == edit.by) {
+            Some(e) if edit.saved >= e.saved => *e = edit,
+            Some(_) => {}
+            None => out.push(edit),
+        }
+    }
+    out.sort_by_key(|e| e.saved);
+    out
+}
+
+fn waiting_text(edits: &[PhoneEdit]) -> String {
+    let list: Vec<_> = edits.iter().map(|e| serde_json::json!({ "photo": e.photo, "text": e.text, "by": e.by, "saved": e.saved })).collect();
+    serde_json::Value::from(list).to_string()
+}
+
+fn read_waiting(text: &str) -> Vec<PhoneEdit> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
+    let words = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+    list.iter().filter_map(|e| Some(PhoneEdit { photo: words(&e["photo"])?, text: words(&e["text"])?, by: words(&e["by"])?, saved: e["saved"].as_u64()? })).collect()
+}
+
 /// Fetch the edits made on the phone, every minute, into the settings folder's `phone-edits`
 /// (one folder per server, under each photo's path in the library). Using them in the library
 /// waits for the phone's edit format to be settled.
 fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool, status: &Arc<Mutex<Status>>) {
     let Some(dir) = crate::settings::settings_dir().map(|d| d.join("phone-edits").join(&joined.library_id)) else { return };
     let since_file = dir.join("since.txt");
+    // Phone edits that couldn't be taken in yet (the photo's own edit file can't be read, say):
+    // tried again each time round, and kept over a restart.
+    let waiting_file = dir.join("waiting.json");
+    let mut waiting = std::fs::read_to_string(&waiting_file).map(|t| read_waiting(&t)).unwrap_or_default();
     let mut since: u64 = std::fs::read_to_string(&since_file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
     let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
     while !stopped() {
         if let Ok((now, edits)) = helper::phone_edits_since(joined, since) {
             let mut applied = 0;
-            for edit in edits {
+            let before = std::mem::take(&mut waiting);
+            let had = before.len();
+            for edit in newest_of_each(before, edits) {
                 if edit.photo.split(['/', '\\']).any(|p| p == ".." || p.is_empty() || p.contains(':')) {
                     continue;
                 }
                 // The photo here: the server's path through the folders matched when joining.
                 let Some(photo) = local_photo(joined, &edit.photo) else { continue };
-                if photo.is_file() && crate::settings::apply_phone_edit(&photo, &edit.text, &edit.by, edit.saved) {
-                    applied += 1;
+                if !photo.is_file() {
+                    continue;
+                }
+                match crate::settings::apply_phone_edit(&photo, &edit.text, &edit.by, edit.saved) {
+                    TakenIn::Now => applied += 1,
+                    TakenIn::Already => {}
+                    TakenIn::NotYet => waiting.push(edit),
                 }
             }
             status.lock().unwrap().phone_edits += applied;
             since = now;
             let _ = std::fs::create_dir_all(&dir);
+            // Before `since` moves on, or a crash between the two would lose them.
+            if !waiting.is_empty() {
+                let _ = std::fs::write(&waiting_file, waiting_text(&waiting));
+            } else if had > 0 {
+                let _ = std::fs::remove_file(&waiting_file);
+            }
             let _ = std::fs::write(&since_file, since.to_string());
         }
         // Every 20 seconds: a phone edit shows here soon after it is saved.
@@ -293,4 +336,19 @@ fn local_photo(joined: &helper::Joined, rel: &str) -> Option<PathBuf> {
         })
         .max_by_key(|(n, _)| *n)
         .map(|(_, p)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_phone_edits_are_kept_and_replaced_by_newer_ones() {
+        let edit = |photo: &str, by: &str, saved: u64| PhoneEdit { photo: photo.into(), text: format!("Develop settings\t1\nrating\t{saved}\n"), by: by.into(), saved };
+        let kept = read_waiting(&waiting_text(&[edit("a/1.ARW", "Pixel", 5), edit("a/2.ARW", "Pixel", 3)]));
+        assert_eq!(kept[0].text, "Develop settings\t1\nrating\t5\n");
+        let all = newest_of_each(kept, vec![edit("a/1.ARW", "Pixel", 9), edit("a/1.ARW", "iPhone", 7)]);
+        assert_eq!(all.iter().map(|e| (e.photo.as_str(), e.by.as_str(), e.saved)).collect::<Vec<_>>(), [("a/2.ARW", "Pixel", 3), ("a/1.ARW", "iPhone", 7), ("a/1.ARW", "Pixel", 9)]);
+        assert!(read_waiting("damaged").is_empty());
+    }
 }

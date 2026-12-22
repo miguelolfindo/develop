@@ -34,6 +34,14 @@ lr	Texture=12	GrainAmount=20
   and what was done, in a few words. One line each, oldest first.
 - `lr`: imported values not applied yet, by the names they came with.
 
+One older line has a meaning worth stating: `rating<TAB>0`, written by a phone, says someone took
+the stars off, and the computer takes them off too. A file with no `rating` line says nothing about
+stars, and the computer keeps its own.
+
+A file with another header, or whose own edit can't be read, is never written over: the server tells
+the phone so (409, with the reason in words), and a phone edit for it waits on the computer until the
+file can be read.
+
 All four are kept as they are by apps that don't know them (unknown lines are already kept).
 
 ## Steps

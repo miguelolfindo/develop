@@ -137,7 +137,6 @@ impl<'a> Photo<'a> {
         let own = profile::own(&image.camera);
         let dcps = edit::find_camera_profiles(&image.camera);
         let lens_auto = lens_db.auto_match(&image.exif);
-        let maker = edit::maker_baseline(&image.exif.make, &image.exif.model) + image.exposure_compensation;
         let default = edit::default_profile(path, &image.camera, own.as_ref(), &dcps);
 
         // The photo as it opens, then its saved edit on top.
@@ -160,7 +159,7 @@ impl<'a> Photo<'a> {
             adjust.exposure = (adjust.exposure + exposure_shift).clamp(-5.0, 5.0);
         }
 
-        let baseline = image.baseline_exposure.unwrap_or(edit::BASELINE_EXPOSURE + maker);
+        let baseline = edit::opening_exposure(image.baseline_exposure, &image.exif.make, &image.exif.model, image.exposure_compensation);
         let render = edit::profile_render(profile_choice, &color, own.as_ref(), &dcps, adjust.kelvin, edit.shadow_fade, baseline, image.baseline_exposure, image.input_mode);
         renderer.set_profile(&gpu.device, &gpu.queue, &render);
 

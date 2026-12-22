@@ -20,22 +20,8 @@ pub enum Profile {
     Dcp(usize),
 }
 
-/// Baseline exposure (stops) applied before the profile's tone curve.
-/// It is not stored in the raw file or in the .dcp, so it is a constant here: +0.35 is
-/// exactly what the camera-matching profiles cancel with their -0.35 offset. `--baseline` overrides it for testing.
-pub const BASELINE_EXPOSURE: f32 = 0.35;
-
 /// Unsharp-mask strength per unit of the Amount slider.
 pub const SHARPEN_SCALE: f32 = 0.0295;
-
-/// Extra baseline exposure (stops) for some cameras' raw files beyond the common one; models
-/// not listed get 0.
-pub const MODEL_BASELINE: [(&str, &str, f32); 3] = [("panasonic", "dc-g9", 0.33), ("panasonic", "dc-gh6", -0.27), ("panasonic", "dc-s5", -0.3)];
-
-pub fn maker_baseline(make: &str, model: &str) -> f32 {
-    let (make, model) = (make.to_lowercase(), model.to_lowercase());
-    MODEL_BASELINE.iter().find(|(mk, md, _)| make.starts_with(mk) && model == *md).map_or(0.0, |&(_, _, ev)| ev)
-}
 
 /// Display levels assumed before a photo has been measured (Uniforms::scene).
 pub const SCENE_DEFAULT: [f32; 4] = [0.2, 0.9, 0.3, 0.0];

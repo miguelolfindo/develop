@@ -92,18 +92,12 @@ pub struct Prepared {
 /// same for the photo as it opens (as-shot Kelvin, Tint 0), so the as-opened setting is 1, 1, 1.
 fn wb_table(color: &crate::color::CameraColor) -> serde_json::Value {
     use crate::color::{KELVIN_MAX, KELVIN_MIN};
-    let norm = |g: [f32; 3]| {
-        let m = g[0].min(g[1]).min(g[2]).max(1e-6);
-        [g[0] / m, g[1] / m, g[2] / m]
-    };
-    let base = norm(color.wb_gains_tinted(color.as_shot_kelvin, 0.0));
     let (hi, lo) = (1e6 / KELVIN_MIN, 1e6 / KELVIN_MAX);
     let mut gains = Vec::with_capacity(33 * 5);
     for i in 0..33 {
         let kelvin = 1e6 / (hi - (hi - lo) * i as f32 / 32.0);
         for tint in [-150.0, -75.0, 0.0, 75.0, 150.0] {
-            let g = norm(color.wb_gains_tinted(kelvin, tint));
-            gains.push([0, 1, 2].map(|c| ((g[c] / base[c]) * 1e5).round() / 1e5));
+            gains.push(color.gains_from_opening(kelvin, tint).map(|g| (g * 1e5).round() / 1e5));
         }
     }
     serde_json::json!({

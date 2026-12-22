@@ -309,6 +309,9 @@ pub fn saved_fields(s: &Saved) -> String {
 pub struct Sidecar {
     pub saved: Option<Saved>,
     pub rating: u8,
+    /// The file says "no stars" outright (`rating` 0), as a phone does when someone takes the
+    /// stars off there. A file without a `rating` line says nothing about stars.
+    pub stars_cleared: bool,
     pub versions: Vec<Version>,
     /// Keywords, in the order added.
     pub keywords: Vec<String>,
@@ -402,7 +405,9 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             out.saved = parse_line(&format!("photo\t{rest}")).map(|(_, s)| s);
             settings_fields = Some(rest.trim_end_matches('\r').to_owned());
         } else if let Some(stars) = line.strip_prefix("rating\t") {
-            out.rating = stars.trim().parse::<u8>().unwrap_or(0).min(5);
+            let stars = stars.trim().parse::<u8>();
+            out.stars_cleared = stars == Ok(0);
+            out.rating = stars.unwrap_or(0).min(5);
         } else if let Some(rest) = line.strip_prefix("keywords\t") {
             out.keywords = clean_words(rest.split('\t').map(str::to_owned));
         } else if let Some(rest) = line.strip_prefix("people\t") {
@@ -509,6 +514,41 @@ pub fn starting_file(kelvin: f32, finished: bool) -> String {
     format!("{SIDECAR_HEADER}\nsettings\t{}\n", saved_fields(&starting(kelvin, finished)))
 }
 
+/// Whether an edit file holds something this version can't read: made by a newer Develop,
+/// damaged, or not an edit file at all. Such a file must never be written over: whatever is in
+/// it would be lost. An empty file holds nothing.
+pub fn unreadable(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let first = text.lines().next().unwrap_or("").trim_end();
+    if !matches!(first, SIDECAR_HEADER | SIDECAR_HEADER_V2) {
+        // A later kind of file; or, with no header, nothing Develop knows.
+        if first.starts_with("Develop settings") || !text.lines().any(|l| KNOWN_LINES.iter().any(|k| l.starts_with(k))) {
+            return true;
+        }
+    }
+    // The photo's own edit is there, but damaged. (A damaged version beside a good edit doesn't
+    // stop the photo being edited.)
+    text.lines().any(|l| l.starts_with("settings\t") || l.starts_with("named\t")) && parse_sidecar(text).saved.is_none()
+}
+
+/// The text of an edit file on the disk: None when there is none (or it is empty). An error, in
+/// words for the user, when there is one that can't be read (see `unreadable`), or that the disk
+/// won't give: it is still there, so it must not be taken for a photo without edits.
+pub fn read_file(file: &Path) -> Result<Option<String>, String> {
+    let said = |why: &str| format!("this photo's edit file ({}) {why}, so it was left as it is", file.file_name().unwrap_or_default().to_string_lossy());
+    match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(said(&format!("could not be opened ({e})"))),
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) if text.trim().is_empty() => Ok(None),
+            Ok(text) if !unreadable(&text) => Ok(Some(text)),
+            _ => Err(said("is damaged or was made by a newer version of Develop")),
+        },
+    }
+}
+
 /// Whether `text` is an edit file Develop can use: the header, then settings (or at least a
 /// rating, keywords or versions). What Develop mobile sends the server must be one.
 pub fn is_edit_file(text: &str) -> bool {
@@ -516,13 +556,17 @@ pub fn is_edit_file(text: &str) -> bool {
         return false;
     }
     let side = parse_sidecar(text);
-    side.saved.is_some() || side.rating > 0 || !side.keywords.is_empty() || !side.versions.is_empty()
+    if unreadable(text) {
+        return false;
+    }
+    side.saved.is_some() || side.rating > 0 || side.stars_cleared || !side.keywords.is_empty() || !side.versions.is_empty()
 }
 
 /// A photo's edit file with an edit made on a phone taken in: the phone's settings become the
 /// photo's; every device's edit is kept as a version named after that device (`here` is this
 /// computer's name): what the photo had here before, and the phone's, each replacing that
-/// device's earlier version. A rating or keywords given on the phone are added; a `phone` line
+/// device's earlier version. Stars given or taken off on the phone are the photo's (a phone file
+/// that says nothing about stars leaves them); keywords given there are added; a `phone` line
 /// says which phone and when. None when `ours` already holds this phone edit or a newer one.
 pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64, here: &str) -> Option<String> {
     let mine = parse_sidecar(ours);
@@ -538,7 +582,12 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     if let Some(s) = &settings {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
-    let (rating, checks) = if theirs.rating > 0 { (theirs.rating, &theirs.checks) } else { (mine.rating, &mine.checks) };
+    let (rating, checks) = match (theirs.rating, theirs.stars_cleared) {
+        (0, false) => (mine.rating, mine.checks.clone()),
+        // No stars left, so none of them Quick rating's; its checks stay counted.
+        (0, true) => (0, Checks { stars: 0, counted: if theirs.checks.counted.is_empty() { mine.checks.counted.clone() } else { theirs.checks.counted.clone() } }),
+        (stars, _) => (stars, theirs.checks.clone()),
+    };
     if rating > 0 {
         lines.push(format!("rating\t{rating}"));
     }
@@ -593,6 +642,11 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
 pub fn holds_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64) -> bool {
     let Some(merged) = with_phone_edit(ours, phone_text, phone, saved_at, "") else { return true };
     let (a, b) = (parse_sidecar(&merged), parse_sidecar(ours));
+    // Taken in as the phone's version, and the photo edited here since: ours is the newer edit.
+    let edit = parse_sidecar(phone_text).saved;
+    if b.versions.iter().any(|v| v.name == clean_name(phone) && v.time >= saved_at && Some(&v.saved) == edit.as_ref()) {
+        return true;
+    }
     let versions = |s: &Sidecar| s.versions.iter().map(|v| (v.name.clone(), v.saved.clone())).collect::<Vec<_>>();
     a.saved == b.saved && versions(&a) == versions(&b) && a.rating == b.rating && a.keywords == b.keywords && a.star == b.star
 }
@@ -749,6 +803,40 @@ mod phone_tests {
         let phone = format!("{SIDECAR_HEADER}\nrating\t5\n");
         let merged = parse_sidecar(&with_phone_edit(&ours, &phone, "phone", 10, "here").unwrap());
         assert_eq!((merged.rating, merged.checks.stars), (5, 0));
+    }
+
+    #[test]
+    fn an_edit_made_here_after_the_phones_is_the_one_phones_get() {
+        let f = |ev: f32| { let mut s = starting(5200.0, false); s.values[1] = ev; saved_fields(&s) };
+        let phone = format!("{SIDECAR_HEADER}\nsettings\t{}\n", f(1.0));
+        let taken = with_phone_edit(&format!("{SIDECAR_HEADER}\nsettings\t{}\n", f(0.0)), &phone, "Pixel", 10, "PC").unwrap();
+        // The computer changes the edit and drops the phone line, as settings.rs does.
+        let later = taken.lines().filter(|l| !l.starts_with("phone\t")).map(|l| if l.starts_with("settings\t") { format!("settings\t{}", f(2.0)) } else { l.to_owned() }).collect::<Vec<_>>().join("\n");
+        assert!(holds_phone_edit(&later, &phone, "Pixel", 10), "the phone gets the edit made here");
+        assert!(!holds_phone_edit(&later, &format!("{SIDECAR_HEADER}\nsettings\t{}\n", f(3.0)), "Pixel", 20), "a newer one from the phone is still the phone's");
+    }
+
+    #[test]
+    fn stars_cleared_on_the_phone_with_an_edit_stay_cleared() {
+        let fields = |ev: f32| {
+            let mut s = starting(5200.0, false);
+            s.values[1] = ev;
+            saved_fields(&s)
+        };
+        let ours = format!("{SIDECAR_HEADER}\nsettings\t{}\nrating\t3\nchecks\t1\tfocus\n", fields(0.0));
+        // Cleared: the phone says so.
+        let phone = format!("{SIDECAR_HEADER}\nsettings\t{}\nrating\t0\nchecks\t0\tfocus\n", fields(1.0));
+        let text = with_phone_edit(&ours, &phone, "Pixel", 10, "PC").unwrap();
+        let merged = parse_sidecar(&text);
+        assert_eq!((merged.rating, merged.checks.stars), (0, 0), "{text}");
+        assert_eq!(merged.checks.counted, ["focus"], "a check that counted stays counted");
+        // Nothing said about stars: the ones here stay.
+        let phone = format!("{SIDECAR_HEADER}\nsettings\t{}\n", fields(1.0));
+        let merged = parse_sidecar(&with_phone_edit(&ours, &phone, "Pixel", 10, "PC").unwrap());
+        assert_eq!((merged.rating, merged.checks.stars), (3, 1));
+        // Stars cleared on a photo that has nothing else is an edit file too.
+        assert!(is_edit_file(&format!("{SIDECAR_HEADER}\nrating\t0\n")));
+        assert!(!is_edit_file(&format!("{SIDECAR_HEADER}\n")));
     }
 
     #[test]

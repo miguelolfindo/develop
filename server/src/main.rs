@@ -889,20 +889,25 @@ fn handle(s: &Server, mut r: Request) {
             let rel = query(&url, "path").unwrap_or_default();
             match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel)) { Ok(p) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
-                Ok(path) => {
+                Ok(path) => match develop_engine::dvlp::read_file(&develop_engine::dvlp::sidecar_path(&path)) {
+                    // An edit file is there, but can't be read: a phone is told so, and doesn't open
+                    // the photo as if it had no edits. A computer fetching the phone's edit gets it;
+                    // it looks at the file itself before it takes the edit in.
+                    Err(e) if who != Who::Helper => json(409, serde_json::json!({ "error": e })),
+                    beside => {
                     // The phone's own edit; else the edit Develop keeps beside the photo in the
                     // library; else the engine's starting edit (X-Develop-Saved 0 for both).
                     // Once Develop has taken the phone's edit into the edit beside the photo,
                     // that one is newer (it may have been changed since, a version edited on
                     // the computer for one), so phones get it rather than their own old copy.
-                    let library = std::fs::read_to_string(develop_engine::dvlp::sidecar_path(&path)).ok().filter(|t| develop_engine::dvlp::is_edit_file(t));
+                    let library = beside.ok().flatten().filter(|t| develop_engine::dvlp::is_edit_file(t));
                     let phone = phones::load_edit_with(&s.edits, &rel).filter(|(bytes, by, saved)| {
                         let held = library.as_deref().is_some_and(|ours| std::str::from_utf8(bytes).is_ok_and(|theirs| develop_engine::dvlp::holds_phone_edit(ours, theirs, by, *saved)));
                         !held
                     });
                     let (bytes, by, saved, from) = match phone {
                         Some((bytes, by, saved)) => (bytes, by, saved, "phone"),
-                        None => match std::fs::read_to_string(develop_engine::dvlp::sidecar_path(&path)).ok().filter(|t| develop_engine::dvlp::is_edit_file(t)) {
+                        None => match library {
                             Some(text) => (text.into_bytes(), String::new(), 0, "library"),
                             None => (starting_edit(s, &rel, &path).into_bytes(), String::new(), 0, "start"),
                         },
@@ -912,6 +917,7 @@ fn handle(s: &Server, mut r: Request) {
                         .with_header(Header::from_bytes("X-Develop-By", helper::percent_encode(&by)).unwrap())
                         .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap())
                         .with_header(Header::from_bytes("X-Develop-From", from).unwrap())
+                    }
                 }
             }
         }
