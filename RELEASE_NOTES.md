@@ -1,3 +1,47 @@
+## Develop 0.6.4
+
+Your edits are safer, above all those made on a phone through Develop server, and photos that open on
+the server's small copy look closer to the finished photo.
+
+
+### Changed
+- **The small copy looks more like the finished photo.** A raw that opens at once from Develop server is
+  first drawn from a small copy. Sharpening, Noise Reduction, Texture, Clarity and Dehaze now have
+  about the same strength on that copy as on the full photo. Exports are made from the raw, as before,
+  and don't change.
+- **Ready for the next phone apps.** Develop's own drawing can now run on a phone, so a photo can look
+  the same there as on the computer. The phone apps are not released yet.
+
+
+### Fixed
+- **An edit file Develop can't read is never lost.** A `.dvlp` file can be damaged, or come from a newer
+  Develop. If you edit such a photo, Develop now keeps the old file under another name beside the photo
+  (ending in `.unreadable`), saves your edit in a new file, and tells you. Before, the old file was
+  replaced.
+- **A phone's edit waits when it can't be added.** If the photo's edit file can't be read, the edit made
+  on the phone is kept on the computer and tried again, instead of replacing the file.
+- **Stars taken off on a phone stay off,** also when the photo was edited there at the same time.
+- **Phones open the newest edit.** A photo you edited on the computer after a phone's edit had come in
+  could open on the phone with the phone's older edit.
+- **A crop on a turned JPEG, PNG or TIFF lands in the right place** when the photo goes between a phone
+  and the computer. Raws and HEICs were already right.
+
+
+### Good to know
+- **Update Develop server to 0.6.4** too: the last two fixes are in the server. An older server keeps
+  working with this version, without them.
+- Your photos and edits look the same as in 0.6.3.
+
+
+### Installing
+- **Windows:** run `develop_0.6.4_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.6.4_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.6.4/server/docker/SETUP.md).
+
+
 ## Develop 0.6.3
 
 Cleaner noise reduction that follows each photo, sliders that work together better, no yellow ring

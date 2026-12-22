@@ -165,7 +165,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   there.
 - **Opens at once from Develop server:** with the library on a file server that runs Develop
   server, a raw opens straight away on the server's small working copy, with its edit, and the
-  full raw takes its place when it has been read. Thumbnails come from the server first too, many
+  full raw takes its place when it has been read. The copy shows sharpening, noise reduction and
+  Presence about as strong as the raw will. Thumbnails come from the server first too, many
   at a time.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
   last and your folders, pair a phone, pause a computer, and choose what the server does itself. See
@@ -181,7 +182,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Non-destructive:** edits are saved in a small `.dvlp` sidecar file next to each photo;
   the original is never changed. Changes made by another program (an AI assistant, or a
   second copy of Develop) show at once in the open folder, and Undo goes back. Photos added or
-  removed outside Develop show up or go away in the filmstrip by themselves.
+  removed outside Develop show up or go away in the filmstrip by themselves. An edit file Develop
+  can't read (damaged, or from a newer version) is kept, never replaced.
 - **Delete** (right-click, or the Delete key) moves photos to the Recycle Bin or Trash after
   asking, with their edits, so they can always be put back.
 - **Export** to JPEG, PNG or TIFF, with resizing and metadata options, one photo or a

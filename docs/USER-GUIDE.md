@@ -167,7 +167,8 @@ server), a camera raw opens straight away on the small working copy the server k
 phones, with its edit, while the raw is read. The photo's details say *Opened on its working copy*.
 When the raw has been read it takes the copy's place without a flicker; anything you changed in the
 meantime stays. Until then the picture is the copy's size, so it looks softer zoomed in, and an
-export you ask for starts once the raw is in (exports are always made from the raw). A photo with
+export you ask for starts once the raw is in (exports are always made from the raw). Sharpening, noise
+reduction, Texture, Clarity and Dehaze look about as strong on the copy as they will on the raw. A photo with
 no working copy yet simply opens from the raw as before. Turn this off in
 [Settings](#settings) > Storage.
 
@@ -620,7 +621,8 @@ Keep several versions of one photo's edit and switch between them.
 Versions are kept in the photo's `.dvlp` file, so they travel with it, and appear in the
 [filmstrip](#filmstrip), where right-clicking a version's card exports it or copies and pastes its
 settings. A version edited on a phone through Develop server and the same version changed on the
-computer are merged: for each version, the newer change wins. Versions made by an AI assistant are labelled `AI · ...` and
+computer are merged: for each version, the newer change wins. Stars taken off on a phone come off on the
+computer too, and a photo you edited here after that opens on the phone with your newer edit. Versions made by an AI assistant are labelled `AI · ...` and
 `Before AI · ...` (see [section 10](#10-ai-assistants)).
 
 ### Auto

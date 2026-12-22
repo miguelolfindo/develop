@@ -9,7 +9,8 @@ The part of Develop that every app shares, the phone apps included:
 
 It is plain Rust: nothing here opens a raw file or draws. The engine (`../engine`) builds on it.
 
-The phone apps call `src/phone.rs`. [UniFFI](https://mozilla.github.io/uniffi-rs) makes the Kotlin
+The phone apps get these calls in one library with the drawing, `../phones`; the steps below also make
+one of `develop-core` alone. They call `src/phone.rs`. [UniFFI](https://mozilla.github.io/uniffi-rs) makes the Kotlin
 and Swift files from it, so both phones get the same calls, and a mistake comes back as an
 exception (Kotlin) or a thrown error (Swift).
 
