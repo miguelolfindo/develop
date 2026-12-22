@@ -14,6 +14,16 @@ the server's small copy look closer to the finished photo.
 
 
 ### Fixed
+- **One bad photo no longer stops phone copies.** A raw that couldn't be opened could stop Develop
+  server, and the computers helping it, from preparing any other photo until they were restarted. That
+  photo is now skipped and the rest carry on.
+- **Develop server gets itself going again.** A photo held by a computer that never finishes goes to
+  another, and the server starts its own work over if it hangs. If that doesn't help, its page offers
+  **Restart preparing photos**. The page also lists the photos that couldn't be prepared, and why.
+- **Very wide panoramas open.** A stitched panorama saved as a three-colour DNG, more than about 16,000
+  pixels wide, couldn't be opened.
+- **Right colours in more DNGs.** Some three-colour DNGs, such as stitched panoramas, store their colours
+  along a curve. Develop now follows it; before, they looked pale and pink.
 - **An edit file Develop can't read is never lost.** A `.dvlp` file can be damaged, or come from a newer
   Develop. If you edit such a photo, Develop now keeps the old file under another name beside the photo
   (ending in `.unreadable`), saves your edit in a new file, and tells you. Before, the old file was

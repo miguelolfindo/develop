@@ -74,7 +74,7 @@ footer{color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-
 
 <section class="hero" aria-labelledby="title">
 <div>
-<div><h1 id="title">Develop server</h1><p class="dim" id="subtitle" style="font-size:16px;margin-top:8px"></p><p class="warn" id="trouble" hidden></p></div>
+<div><h1 id="title">Develop server</h1><p class="dim" id="subtitle" style="font-size:16px;margin-top:8px"></p><div class="warn" id="trouble" style="margin-top:8px" hidden></div><div id="restart" hidden><p class="warn" style="margin:12px 0">Making phone copies is stuck. The server started it again by itself, and that didn't help. Check that the photo folders can be opened, then try this. The photo it is stuck on is skipped; the others stay in line.</p><div class="row"><button class="main" data-do="restart-preparing">Restart preparing photos</button></div></div></div>
 <div class="tiles">
 <div class="card"><div class="dim small">Phone copies</div><div class="big" id="copies">…</div><div class="dim small" id="made"></div></div>
 <div class="card"><div class="dim small">Space for copies</div><div id="space"></div></div>
@@ -146,14 +146,16 @@ async function refresh(){
  const awake=s.computers.filter(c=>!c.paused&&seen(c.name)!=null&&seen(c.name)<90),nobody=s.own_work==='never'&&!awake.length;
  say('version','Server '+s.version);
  const stuck=!s.paused&&left>0&&!making&&nobody;
- $('dot').className='dot'+(s.paused||stuck||s.failed?' warn':'');
- say('state',s.paused?'Paused':stuck?'Waiting for a computer':making?'Making copies':left?'Waiting to make copies':'Everything is running');
+ $('dot').className='dot'+(s.paused||stuck||s.stuck||s.failed?' warn':'');
+ say('state',s.paused?'Paused':s.stuck?'Stuck':stuck?'Waiting for a computer':making?'Making copies':left?'Waiting to make copies':'Everything is running');
  say('title',s.paused?'Making copies is paused':left?many(left,'phone copy','phone copies')+' to make':s.phones.length?'Your phones are up to date':'Ready for your phone');
  say('subtitle',s.paused?(left?many(left,'photo is','photos are')+' waiting. ':'')+'Phones can open the photos that already have a copy.'
   :stuck?'This machine leaves copies to your computers, and none can help right now.'
   :left?(s.waiting_for_phone?many(s.waiting_for_phone,'photo')+' open on a phone '+(s.waiting_for_phone===1?'comes':'come')+' first.':'Photos open on a phone come first.')
   :s.phones.length?'Nothing is waiting. A raw photo gets its copy when a phone asks for it.':'Make a code under Phones and computers, then type it in Develop on your phone.');
- $('trouble').hidden=!s.failed;if(s.failed)say('trouble',many(s.failed,'photo')+' couldn\'t be copied for phones. The server\'s log says why.');
+ $('restart').hidden=!s.stuck||s.paused;
+ $('trouble').hidden=!s.failed;
+ if(s.failed)put('trouble','<details><summary>'+many(s.failed,'photo')+' couldn\'t be prepared for phones</summary><ul>'+s.failed_photos.slice(0,100).map(f=>'<li style="overflow-wrap:anywhere">'+esc(f.path)+': '+esc(f.reason)+'</li>').join('')+(s.failed>100?'<li>and '+num(s.failed-100)+' more</li>':'')+'</ul></details>');
  say('copies',s.paused?'Paused':left?num(left)+' to make':'Ready');
  say('made',num(s.made)+' made since the server started');
  const limited=s.keep==='recent',share=limited&&s.cache_limit?Math.min(100,Math.round(100*s.cache_bytes/s.cache_limit)):0;
@@ -267,6 +269,7 @@ document.addEventListener('click',e=>{
  else if(name==='code')post('/admin/pair-code');
  else if(name==='remove'){if(confirm('Remove '+s.phones[v].name+'? It will need a new code to connect again.'))post('/admin/phones/remove',v);}
  else if(name==='computer-pause'||name==='computer-resume')post('/admin/computers/'+name.slice(9),s.computers[v].name);
+ else if(name==='restart-preparing')post('/admin/restart-preparing');
  else if(name==='remote-on')post('/admin/remote/connect');
  else if(name==='remote-off'){if(confirm('Turn off remote access?'))post('/admin/remote/off');}
  else if(name==='upload-folder')post('/admin/uploads/folder',JSON.stringify({folder:$('upfolder').value||null}));

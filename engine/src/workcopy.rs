@@ -207,6 +207,15 @@ pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepar
     Ok(Prepared { header, width: w, height: h, data, made_on })
 }
 
+/// What is said of a photo that made the raw reader stop.
+pub const CRASHED: &str = "the raw reader can't open this photo";
+
+/// Run `work`, so that a photo that makes the raw reader stop (it panics on some files) is that
+/// photo's failure only, and not the end of the thread that makes everybody's copies.
+pub fn guarded<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(CRASHED.into()))
+}
+
 /// Makes working copies on this computer, on the GPU only where that is faster: on a computer
 /// with a weak processor. The first photo is made both ways to decide; the choice is kept.
 pub struct Maker {

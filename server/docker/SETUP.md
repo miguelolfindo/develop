@@ -60,6 +60,14 @@ From that page you can:
   or computer go (see below).
 - **Turn on remote access**, to use your photos away from home (see below).
 
+If something goes wrong with a photo, the server skips it and carries on with the others; the page
+lists the photos that couldn't be prepared, and why. A photo held by a computer that never finishes
+goes to another, and if the server's own work hangs, it starts it over by itself. Only when that
+didn't help does the page show **Restart preparing photos**. It skips the photo the server is stuck
+on and keeps the others in line; your photos, edits, stars and paired phones aren't touched, and the
+container isn't restarted. If it gets stuck again, check that the photo folders can still be opened.
+A photo that was skipped is tried again when its file changes or the container is restarted.
+
 There is nothing to set up on your computers. Develop finds the server by itself and starts
 helping, as long as your photos are in Develop's library on that computer. You can pause it
 there, at the top of the library panel.

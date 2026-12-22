@@ -1226,6 +1226,10 @@ Other `--name value` options set sliders for testing.
   seconds, Develop writes down what it was doing in `freeze.log` in the settings folder (times
   in UTC), and notes when it responds again. If it happens, send that file along with what you
   were doing: it shows the step it was stuck on.
+- **Photos on the phone keep waiting for their copy.** Open Develop server's page: it says what it is
+  doing, lists photos that couldn't be prepared, and offers **Restart preparing photos** if it is
+  stuck and couldn't get going again by itself. See the server's
+  [setup notes](../server/docker/SETUP.md).
 - **A network computer is missing.** Add it by address in Network; on Windows, make sure network
   discovery is on; on a Mac, use Connect….
 - **Changes made by an AI assistant do not show.** They normally appear within a second. On some

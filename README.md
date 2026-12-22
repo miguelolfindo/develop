@@ -169,8 +169,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   Presence about as strong as the raw will. Thumbnails come from the server first too, many
   at a time.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
-  last and your folders, pair a phone, pause a computer, and choose what the server does itself. See
-  the [setup notes](server/docker/SETUP.md).
+  last and your folders, pair a phone, pause a computer, and choose what the server does itself. A
+  photo that can't be prepared is listed and skipped, and the others carry on. See the [setup notes](server/docker/SETUP.md).
 - **Copy and paste settings:** Ctrl+C / Ctrl+V (Cmd on a Mac), or right-click a photo.
   Paste onto the open photo or onto every selected photo in the filmstrip.
 - **Network browsing:** the folder tree has a **Network** entry listing the computers and

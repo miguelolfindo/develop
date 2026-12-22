@@ -165,7 +165,8 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                     temp: std::env::temp_dir().join("develop-helper"),
                     maker: maker.clone(),
                 };
-                helper::run(&settings, &controls, &|msg| {
+                // Whatever goes wrong in there, helping goes on: join again in a moment.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| helper::run(&settings, &controls, &|msg| {
                     let mut st = status.lock().unwrap();
                     if msg.starts_with("made ") {
                         st.made += 1;
@@ -181,7 +182,7 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                             saved_choice.store(true, Ordering::Relaxed);
                         }
                     }
-                }, Duration::from_secs(15 * 60));
+                }, Duration::from_secs(15 * 60))));
                 edits_stop.store(true, Ordering::Relaxed);
                 *JOINED.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 Duration::from_secs(2)

@@ -349,6 +349,33 @@ fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> c
     photo
 }
 
+/// The polynomials a DNG asks to be applied to each of the three colours (MapPolynomial in its
+/// OpcodeList2, always big-endian), lowest power first. Only those for all of the area shown.
+fn polynomials(list: &[u8], (x, y, w, h): (usize, usize, usize, usize)) -> [Vec<Vec<f32>>; 3] {
+    let mut out: [Vec<Vec<f32>>; 3] = Default::default();
+    let number = |b: &[u8], at: usize| b.get(at..at + 4).map(|v| u32::from_be_bytes(v.try_into().unwrap()) as usize);
+    let mut at = 4;
+    for _ in 0..number(list, 0).unwrap_or(0) {
+        let (Some(code), Some(size)) = (number(list, at), number(list, at + 12)) else { break };
+        let Some(p) = list.get(at + 16..).and_then(|l| l.get(..size)) else { break };
+        at += 16 + size;
+        if code != 8 {
+            continue;
+        }
+        let f = |i: usize| number(p, i * 4).unwrap_or(0);
+        let whole = f(0) <= y && f(1) <= x && f(2) >= y + h && f(3) >= x + w && f(6) == 1 && f(7) == 1;
+        let powers = f(8).saturating_add(1);
+        if !whole || powers > 9 || p.len() < 36 + powers * 8 {
+            continue;
+        }
+        let curve: Vec<f32> = p[36..36 + powers * 8].chunks_exact(8).map(|c| f64::from_be_bytes(c.try_into().unwrap()) as f32).collect();
+        for colour in out.iter_mut().skip(f(4)).take(f(5)) {
+            colour.push(curve.clone());
+        }
+    }
+    out
+}
+
 /// The only function that touches the decoder crate.
 fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
     use rawler::imgop::xyz::Illuminant;
@@ -358,14 +385,33 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
     let source = rawler::rawsource::RawSource::new(path).map_err(|e| format!("Could not read file: {e}"))?;
     let decoder = rawler::get_decoder(&source).map_err(failed)?;
     let params = rawler::decoders::RawDecodeParams::default();
-    let raw = decoder.raw_image(&source, &params, false).map_err(failed)?;
+    // A panorama too wide for the decoder is read in parts (see wide.rs), here the first.
+    let wide = crate::wide::plan(source.buf());
+    if let (Some(w), Some(free)) = (&wide, wide.as_ref().and_then(|_| crate::wide::free_memory())) {
+        if w.memory() > free {
+            return Err(format!("this picture ({} x {}) needs about {:.1} GB of free memory, and there is {:.1} GB", w.width, w.height, w.memory() as f64 / 1e9, free as f64 / 1e9));
+        }
+    }
+    let read_part = |w: &crate::wide::Wide, i: usize| -> Result<rawler::RawImage, String> {
+        let part = rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(w.part(source.buf(), i)));
+        let raw = rawler::get_decoder(&part).map_err(failed)?.raw_image(&part, &params, false).map_err(failed)?;
+        if raw.cpp != 3 || (raw.width, raw.height) != (w.parts[i].1, w.height) {
+            return Err("Could not decode file: a part of the picture has another size.".into());
+        }
+        Ok(raw)
+    };
+    let raw = match &wide {
+        Some(w) => read_part(w, 0)?,
+        None => decoder.raw_image(&source, &params, false).map_err(failed)?,
+    };
     // Shot details for export. Missing metadata is not a reason to refuse the picture.
     let photo = photo_meta_with(path, decoder.raw_metadata(&source, &params).ok().as_ref());
-    let (width, height) = (raw.width, raw.height);
+    let (width, height) = wide.as_ref().map_or((raw.width, raw.height), |w| (w.width, w.height));
     if width < 8 || height < 8 {
         return Err("Raw image is too small.".into());
     }
     let crop = match raw.crop_area.or(raw.active_area) {
+        _ if wide.is_some() => wide.as_ref().map_or((0, 0, width, height), |w| w.crop),
         Some(r) if r.d.w >= 8 && r.d.h >= 8 && r.p.x + r.d.w <= width && r.p.y + r.d.h <= height => {
             (r.p.x, r.p.y, r.d.w, r.d.h)
         }
@@ -403,32 +449,58 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
         let scale: [f32; 3] = std::array::from_fn(|c| 1.0 / (level(&white, c, 1.0) - offset[c]).max(1.0e-6));
         let (cx, cy, cw, ch) = crop;
         let mut data = vec![0f32; cw * ch * 3];
-        let fill = |get: &(dyn Fn(usize) -> f32 + Sync), data: &mut [f32]| {
-            data.par_chunks_mut(cw * 3).enumerate().for_each(|(y, row)| {
-                let start = ((y + cy) * width + cx) * 3;
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = ((get(start + i) - offset[i % 3]) * scale[i % 3]).max(0.0);
-                }
-            });
-        };
         // Lossy DNGs (smart previews, some phone raws) store 8-bit values that go
         // through the file's LinearizationTable; the decoder leaves that to us.
         let table = crate::files::tiff_info(path)
             .and_then(|info| info.linearization)
             .filter(|table| level(&white, 0, 1.0) < table.len() as f32 && table.iter().any(|&v| v as usize >= table.len()));
-        match (&raw.data, table) {
-            (RawImageData::Integer(src), Some(table)) => {
-                let top = table.iter().copied().max().unwrap_or(1).max(1) as f32;
-                let last = table.len() - 1;
+        // Some files store the colours along a curve, with the polynomials that undo it.
+        let curves = decoder
+            .ifd(rawler::decoders::WellKnownIFD::VirtualDngRawTags)
+            .ok()
+            .flatten()
+            .and_then(|tags| match &tags.get_entry(rawler::tags::DngTag::OpcodeList2)?.value {
+                rawler::formats::tiff::Value::Undefined(b) | rawler::formats::tiff::Value::Byte(b) => Some(polynomials(b, (cx, cy, cw, ch))),
+                _ => None,
+            })
+            .unwrap_or_default();
+        // The columns `left..left + across` of the picture, from `raw`, into their place.
+        let mut take = |raw: &rawler::RawImage, left: usize, across: usize| {
+            let (from, to) = (left.max(cx), (left + across).min(cx + cw));
+            if from >= to {
+                return;
+            }
+            let fill = |get: &(dyn Fn(usize, usize) -> f32 + Sync), data: &mut [f32]| {
                 data.par_chunks_mut(cw * 3).enumerate().for_each(|(y, row)| {
-                    let start = ((y + cy) * width + cx) * 3;
-                    for (i, v) in row.iter_mut().enumerate() {
-                        *v = table[(src[start + i] as usize).min(last)] as f32 / top;
+                    let start = ((y + cy) * across + from - left) * 3;
+                    for (i, v) in row[(from - cx) * 3..(to - cx) * 3].iter_mut().enumerate() {
+                        *v = curves[i % 3].iter().fold(get(start + i, i % 3), |x, curve| {
+                            let x = x.min(1.0);
+                            curve.iter().rev().fold(0.0, |sum, c| sum * x + c).clamp(0.0, 1.0)
+                        });
                     }
                 });
+            };
+            let norm = |v: f32, c: usize| ((v - offset[c]) * scale[c]).max(0.0);
+            match (&raw.data, &table) {
+                (RawImageData::Integer(src), Some(table)) => {
+                    let top = table.iter().copied().max().unwrap_or(1).max(1) as f32;
+                    let last = table.len() - 1;
+                    fill(&|i, _| table[(src[i] as usize).min(last)] as f32 / top, &mut data);
+                }
+                (RawImageData::Integer(src), None) => fill(&|i, c| norm(src[i] as f32, c), &mut data),
+                (RawImageData::Float(src), _) => fill(&|i, c| norm(src[i], c), &mut data),
             }
-            (RawImageData::Integer(src), None) => fill(&|i| src[i] as f32, &mut data),
-            (RawImageData::Float(src), _) => fill(&|i| src[i], &mut data),
+        };
+        match &wide {
+            None => take(&raw, 0, width),
+            Some(w) => {
+                take(&raw, w.parts[0].0, w.parts[0].1);
+                drop(raw);
+                for (i, part) in w.parts.iter().enumerate().skip(1) {
+                    take(&read_part(w, i)?, part.0, part.1);
+                }
+            }
         }
         return Ok((Pixels::Rgb { data, width: cw, height: ch }, meta));
     }
@@ -1245,6 +1317,24 @@ mod noise_tests {
             }
         }
         MipLevel { width: w as u32, height: h as u32, rgba }
+    }
+
+    #[test]
+    fn a_dngs_polynomials_are_read_for_their_colour() {
+        let one = |code: u32, bottom: u32, plane: u32, planes: u32, curve: &[f64]| {
+            let mut b: Vec<u8> = [code, 0x0103_0000, 0, 36 + curve.len() as u32 * 8, 0, 0, bottom, 100, plane, planes, 1, 1, curve.len() as u32 - 1].iter().flat_map(|v| v.to_be_bytes()).collect();
+            b.extend(curve.iter().flat_map(|v| v.to_be_bytes()));
+            b
+        };
+        let mut list = 4u32.to_be_bytes().to_vec();
+        list.extend(one(8, 50, 0, 1, &[0.0, 0.5, 0.5]));
+        list.extend(one(9, 50, 0, 3, &[1.0]));
+        list.extend(one(8, 20, 1, 1, &[1.0]));
+        list.extend(one(8, 50, 1, 2, &[0.25, 0.75]));
+        let got = super::polynomials(&list, (0, 0, 100, 50));
+        assert_eq!(got, [vec![vec![0.0, 0.5, 0.5]], vec![vec![0.25, 0.75]], vec![vec![0.25, 0.75]]]);
+        assert_eq!(super::polynomials(&list[..70], (0, 0, 100, 50))[1].len(), 0);
+        assert_eq!(super::polynomials(&[], (0, 0, 1, 1)), <[Vec<Vec<f32>>; 3]>::default());
     }
 
     #[test]

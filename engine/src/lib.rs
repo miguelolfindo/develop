@@ -28,6 +28,7 @@ pub mod spots;
 pub mod threads;
 pub mod tone;
 pub mod transform;
+mod wide;
 pub mod workcopy;
 
 // The edit file and the colour maths the phone apps use too.

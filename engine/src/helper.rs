@@ -393,8 +393,16 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
     let size = job["bytes"].as_u64();
     let started = Instant::now();
 
-    // Tell the server every 30 seconds that the job is still being worked on.
+    // Tell the server every 30 seconds that the job is still being worked on. `Finished` stops
+    // that however this ends, so the server can always give the photo to another.
+    struct Finished(Arc<AtomicBool>);
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     let done = Arc::new(AtomicBool::new(false));
+    let finished = Finished(done.clone());
     let renewer = {
         let (agent, done, url, key, name) = (agent.clone(), done.clone(), format!("{}/v1/jobs/{id}/renew", s.server), s.key.clone(), s.name.clone());
         std::thread::spawn(move || {
@@ -408,8 +416,8 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
             }
         })
     };
-    let result = make(agent, s, id, &rel, size);
-    done.store(true, Ordering::Relaxed);
+    let result = workcopy::guarded(|| make(agent, s, id, &rel, size));
+    drop(finished);
     let _ = renewer.join();
 
     match result {
@@ -427,6 +435,10 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
         }
         Err(e) => {
             let _ = agent.post(format!("{}/v1/jobs/{id}/fail", s.server)).header("X-Develop-Key", &s.key).header("X-Develop-Helper", &s.name).send(e.as_bytes());
+            // That photo's own trouble, not the server's: on to the next one at once.
+            if e == workcopy::CRASHED {
+                return Ok(Some(format!("{rel}: {e}")));
+            }
             Err(format!("{rel}: {e}"))
         }
     }
@@ -458,7 +470,7 @@ fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("raw");
     let temp = s.temp.join(format!("job-{id}.{ext}"));
     std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
-    let prepared = s.maker.prepare(&temp);
+    let prepared = workcopy::guarded(|| s.maker.prepare(&temp));
     let _ = std::fs::remove_file(&temp);
     Ok((workcopy::to_upload(&prepared?)?, false))
 }

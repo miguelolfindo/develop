@@ -17,6 +17,7 @@
 mod cull;
 mod overview;
 mod phones;
+mod preparing;
 mod small;
 mod tailscale;
 mod uploads;
@@ -65,6 +66,8 @@ struct HelperInfo {
     made: u32,
     seconds: f32,
     last_seen: Option<Instant>,
+    /// When it last asked for work.
+    asked: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -72,13 +75,15 @@ struct Queue {
     jobs: Vec<Job>,
     next_id: u64,
     helpers: HashMap<String, HelperInfo>,
-    failed: HashMap<String, String>,
+    failed: HashMap<String, preparing::Failed>,
     made: u32,
     /// Copies made, newest last, numbered: phones ask for those after the number they last saw.
     ready: std::collections::VecDeque<(u64, String)>,
     ready_seq: u64,
     /// About how long making one copy takes here (seconds, a running average).
     per_copy: f32,
+    /// This machine's own worker.
+    own: preparing::Own,
 }
 
 struct Server {
@@ -207,7 +212,7 @@ fn main() {
     }
     {
         let server = server.clone();
-        std::thread::spawn(move || self_worker(&server, idle_below));
+        std::thread::spawn(move || preparing::watch(server, move |s, generation| self_worker(s, idle_below, generation)));
     }
     {
         // The page's folder counts and pictures.
@@ -233,7 +238,8 @@ fn main() {
             let (http, server) = (http.clone(), server.clone());
             std::thread::spawn(move || {
                 for request in http.incoming_requests() {
-                    handle(&server, request);
+                    // One request that goes wrong gets an error; this thread answers the next.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&server, request)));
                 }
             })
         })
@@ -478,6 +484,11 @@ fn library_roots(library: &Path, mounts: Option<&Path>) -> Vec<(String, PathBuf)
 }
 
 impl Server {
+    /// The queue. Should a thread ever have ended while it held it, the others carry on.
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Where `rel` (a path inside the library: a photo folder's name, then the path inside it)
     /// is on this machine.
     fn real(&self, rel: &str) -> PathBuf {
@@ -849,10 +860,10 @@ fn handle(s: &Server, mut r: Request) {
                     }
                 }
                 Ok(None) => {
-                    let q = s.queue.lock().unwrap();
+                    let q = s.queue();
                     let rel = rel.trim_start_matches(['/', '\\']);
                     let mine = queue_state(&q).into_iter().find(|j| j["path"].as_str() == Some(rel)).unwrap_or_default();
-                    let mut v = serde_json::json!({ "state": if s.paused.load(Ordering::Relaxed) { "paused" } else { "queued" }, "seconds_per_copy": q.per_copy });
+                    let mut v = serde_json::json!({ "state": if s.paused.load(Ordering::Relaxed) { "paused" } else { "queued" }, "seconds_per_copy": q.per_copy, "stuck": preparing::stuck(&q) });
                     for k in ["place", "by", "seconds"] {
                         if !mine[k].is_null() {
                             v[k] = mine[k].clone();
@@ -868,6 +879,8 @@ fn handle(s: &Server, mut r: Request) {
         }
         (Method::Post, ["v1", "want"]) => want(s, &body),
         (Method::Get, ["v1", "changes"]) => changes(s, query(&url, "since").and_then(|v| v.parse().ok()).unwrap_or(0), query(&url, "wait").and_then(|v| v.parse().ok()).unwrap_or(0)),
+        // The last resort when making copies is stuck ("stuck" in /v1/changes).
+        (Method::Post, ["v1", "preparing", "restart"]) if who != Who::Helper => json(200, serde_json::json!({ "restarted": preparing::restart(s) })),
         (Method::Get, ["v1", "thumb"]) => {
             let rel = query(&url, "path").unwrap_or_default();
             let size = query(&url, "size").and_then(|v| v.parse::<u32>().ok()).unwrap_or(320).clamp(64, 1024);
@@ -1057,7 +1070,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
             s.overview.pause_computer(&name, *what == "pause");
             if *what == "pause" {
                 // Its unfinished photo goes to another machine at once.
-                for j in s.queue.lock().unwrap().jobs.iter_mut().filter(|j| j.held.as_ref().is_some_and(|(h, _)| *h == name)) {
+                for j in s.queue().jobs.iter_mut().filter(|j| j.held.as_ref().is_some_and(|(h, _)| *h == name)) {
                     j.held = None;
                     j.started = None;
                 }
@@ -1072,6 +1085,10 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
         (Method::Post, ["admin", "resume"]) => {
             s.paused.store(false, Ordering::Relaxed);
             let _ = std::fs::remove_file(s.data.join("paused"));
+            ok()
+        }
+        (Method::Post, ["admin", "restart-preparing"]) => {
+            preparing::restart(s);
             ok()
         }
         (Method::Get, ["admin", "folders"]) => {
@@ -1355,9 +1372,9 @@ fn copy(s: &Server, rel: &str) -> Result<Option<std::fs::File>, (u16, String)> {
         let _ = std::fs::File::options().write(true).open(&cached).and_then(|w| w.set_modified(std::time::SystemTime::now()));
         return Ok(Some(f));
     }
-    let mut q = s.queue.lock().unwrap();
+    let mut q = s.queue();
     if let Some(e) = q.failed.get(&key) {
-        return Err((500, format!("could not make it: {e}")));
+        return Err((500, format!("could not make it: {}", e.why)));
     }
     enqueue(&mut q, rel, key, meta.len(), true);
     Ok(None)
@@ -1379,14 +1396,16 @@ fn enqueue(q: &mut Queue, rel: &str, key: String, bytes: u64, urgent: bool) {
 }
 
 /// The order copies are made in: photos open on a phone first, the most recently opened first;
-/// then the rest in the order asked.
-fn order(j: &Job) -> (bool, std::cmp::Reverse<Option<Instant>>, Instant) {
-    (!j.urgent, std::cmp::Reverse(j.asked), j.queued)
+/// then the rest in the order asked. One that went wrong before waits behind the others.
+fn order(j: &Job) -> (bool, u32, std::cmp::Reverse<Option<Instant>>, Instant) {
+    (!j.urgent, j.tries, std::cmp::Reverse(j.asked), j.queued)
 }
 
 /// Record a finished copy, for phones waiting to hear.
 fn finished(s: &Server, q: &mut Queue, rel: &str, took: Option<Duration>) {
     s.small.soon(&canonical(s, rel));
+    q.own.made();
+    q.failed.retain(|_, f| f.rel != rel);
     q.ready_seq += 1;
     let seq = q.ready_seq;
     q.ready.push_back((seq, rel.to_string()));
@@ -1419,9 +1438,9 @@ fn queue_state(q: &Queue) -> Vec<serde_json::Value> {
 /// every waiting copy stands. With `wait`, holds the answer up to that many seconds (at most
 /// 10) until a copy is made.
 fn changes(s: &Server, since: u64, wait: u64) -> Response<std::io::Cursor<Vec<u8>>> {
-    let mut q = s.queue.lock().unwrap();
+    let mut q = s.queue();
     if wait > 0 && q.ready_seq <= since {
-        q = s.made_signal.wait_timeout_while(q, Duration::from_secs(wait.min(10)), |q| q.ready_seq <= since).unwrap().0;
+        q = s.made_signal.wait_timeout_while(q, Duration::from_secs(wait.min(10)), |q| q.ready_seq <= since).unwrap_or_else(|e| e.into_inner()).0;
     }
     let ready: Vec<&String> = q.ready.iter().filter(|(n, _)| *n > since).map(|(_, r)| r).collect();
     let uploaded: Vec<String> = s.uploaded.lock().unwrap().iter().filter(|(n, _)| *n > since).map(|(_, r)| r.clone()).collect();
@@ -1431,6 +1450,8 @@ fn changes(s: &Server, since: u64, wait: u64) -> Response<std::io::Cursor<Vec<u8
         "uploaded": uploaded,
         "queue": queue_state(&q),
         "seconds_per_copy": q.per_copy,
+        "failed": preparing::failed_photos(&q),
+        "stuck": preparing::stuck(&q),
         "paused": s.paused.load(Ordering::Relaxed),
     }))
 }
@@ -1462,7 +1483,7 @@ fn want(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
             ready += 1;
             continue;
         }
-        let mut q = s.queue.lock().unwrap();
+        let mut q = s.queue();
         if !q.failed.contains_key(&key) {
             enqueue(&mut q, rel, key, meta.len(), false);
             queued += 1;
@@ -1477,24 +1498,8 @@ fn claim(s: &Server, who: &str) -> Option<(u64, String, u64)> {
     if s.paused.load(Ordering::Relaxed) {
         return None;
     }
-    let mut q = s.queue.lock().unwrap();
-    let mut dropped = Vec::new();
-    for j in q.jobs.iter_mut() {
-        if let Some((holder, at)) = &j.held {
-            if at.elapsed() > LEASE {
-                eprintln!("{} went quiet on {}; back on the queue", holder, j.rel);
-                j.held = None;
-                j.tries += 1;
-                if j.tries >= MAX_TRIES {
-                    dropped.push(j.key.clone());
-                }
-            }
-        }
-    }
-    for key in dropped {
-        q.jobs.retain(|j| j.key != key);
-        q.failed.insert(key, "every computer that tried it stopped answering".into());
-    }
+    let mut q = s.queue();
+    preparing::free(&mut q);
     let pick = q.jobs.iter().enumerate().filter(|(_, j)| j.held.is_none()).min_by_key(|(_, j)| order(j)).map(|(i, _)| i)?;
     let j = &mut q.jobs[pick];
     j.held = Some((who.to_string(), Instant::now()));
@@ -1512,13 +1517,16 @@ fn claim_request(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> 
         return json(409, serde_json::json!({ "error": format!("this server makes working copies {}; update Develop to help", workcopy::version()) }));
     }
     {
-        let mut q = s.queue.lock().unwrap();
+        let mut q = s.queue();
         let h = q.helpers.entry(who.clone()).or_default();
         h.speed = v["speed"].as_f64().unwrap_or(0.0) as f32;
         h.last_seen = Some(Instant::now());
     }
     if s.overview.is_paused(&who) {
         return Response::from_data(Vec::new()).with_status_code(204);
+    }
+    if let Some(h) = s.queue().helpers.get_mut(&who) {
+        h.asked = Some(Instant::now());
     }
     match claim(s, &who) {
         Some((id, rel, bytes)) => json(200, serde_json::json!({ "id": id, "path": rel, "bytes": bytes, "lease_seconds": LEASE.as_secs() })),
@@ -1532,7 +1540,7 @@ fn held_by(q: &Queue, id: u64, who: &str) -> Option<usize> {
 
 fn source(s: &Server, id: u64, who: &str) -> Result<std::fs::File, (u16, String)> {
     let rel = {
-        let q = s.queue.lock().unwrap();
+        let q = s.queue();
         let i = held_by(&q, id, who).ok_or((404, "not your job".to_string()))?;
         q.jobs[i].rel.clone()
     };
@@ -1540,7 +1548,7 @@ fn source(s: &Server, id: u64, who: &str) -> Result<std::fs::File, (u16, String)
 }
 
 fn renew(s: &Server, id: u64, who: &str) -> Response<std::io::Cursor<Vec<u8>>> {
-    let mut q = s.queue.lock().unwrap();
+    let mut q = s.queue();
     if let Some(h) = q.helpers.get_mut(who) {
         h.last_seen = Some(Instant::now());
     }
@@ -1556,7 +1564,7 @@ fn renew(s: &Server, id: u64, who: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 /// A helper sent its picture back: compress it and keep it.
 fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let (key, rel, queued, started) = {
-        let q = s.queue.lock().unwrap();
+        let q = s.queue();
         let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return json(404, serde_json::json!({ "error": "no such job (made already?)" })) };
         (j.key.clone(), j.rel.clone(), j.queued, j.started)
     };
@@ -1566,7 +1574,7 @@ fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor
     };
     match store(s, &key, &prepared) {
         Ok(size) => {
-            let mut q = s.queue.lock().unwrap();
+            let mut q = s.queue();
             q.jobs.retain(|j| j.id != id);
             q.made += 1;
             finished(s, &mut q, &rel, started.map(|t| t.elapsed()));
@@ -1645,14 +1653,14 @@ fn trim_cache(s: &Server) {
 }
 
 fn fail(s: &Server, id: u64, who: &str, why: &str) -> Response<std::io::Cursor<Vec<u8>>> {
-    let mut q = s.queue.lock().unwrap();
+    let mut q = s.queue();
     let Some(i) = held_by(&q, id, who) else { return json(404, serde_json::json!({ "error": "not your job" })) };
     eprintln!("{who} could not make {}: {why}", q.jobs[i].rel);
     q.jobs[i].held = None;
     q.jobs[i].tries += 1;
     if q.jobs[i].tries >= MAX_TRIES {
         let j = q.jobs.remove(i);
-        q.failed.insert(j.key, why.to_string());
+        q.failed.insert(j.key, preparing::Failed { rel: j.rel, why: preparing::in_words(why).to_string() });
     }
     json(200, serde_json::json!({ "ok": true }))
 }
@@ -1662,7 +1670,7 @@ fn status(s: &Server) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 fn status_value(s: &Server) -> serde_json::Value {
-    let q = s.queue.lock().unwrap();
+    let q = s.queue();
     let helpers: Vec<_> = q
         .helpers
         .iter()
@@ -1675,6 +1683,8 @@ fn status_value(s: &Server) -> serde_json::Value {
         "working": working,
         "made": q.made,
         "failed": q.failed.len(),
+        "failed_photos": preparing::failed_photos(&q),
+        "stuck": preparing::stuck(&q),
         "helpers": helpers,
         "uploads": uploads_value(s),
     })
@@ -1767,7 +1777,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                     let path = canonical(s, &path);
                     s.overview.arrived(&path, by);
                     // Phones waiting on /v1/changes hear about it at once.
-                    let mut q = s.queue.lock().unwrap();
+                    let mut q = s.queue();
                     q.ready_seq += 1;
                     let seq = q.ready_seq;
                     drop(q);
@@ -1794,9 +1804,9 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
 
 /// Make working copies on this machine, but only while its processor is otherwise idle: other
 /// programs on a home file server (backups, media, cameras) come first. The page can choose
-/// always, or never.
-fn self_worker(s: &Server, idle_below: f32) {
-    loop {
+/// always, or never. `generation`: it stops when another worker has taken its place.
+fn self_worker(s: &Server, idle_below: f32, generation: u64) {
+    while s.queue().own.begins(generation) {
         let own = s.overview.own.load(Ordering::Relaxed);
         if own == overview::OWN_NEVER {
             s.overview.busy.store(false, Ordering::Relaxed);
@@ -1814,30 +1824,34 @@ fn self_worker(s: &Server, idle_below: f32) {
             continue;
         };
         let started = Instant::now();
-        let result = resolve(s, &rel).map_err(|e| e.1).and_then(|p| workcopy::prepare(&p, None));
-        let key = s.queue.lock().unwrap().jobs.iter().find(|j| j.id == id).map(|j| j.key.clone());
-        match (result, key) {
-            (Ok(p), Some(key)) => match store(s, &key, &p) {
-                Ok(size) => {
-                    let mut q = s.queue.lock().unwrap();
-                    q.jobs.retain(|j| j.id != id);
-                    q.made += 1;
-                    finished(s, &mut q, &rel, Some(started.elapsed()));
-                    let h = q.helpers.entry(SELF.into()).or_default();
-                    h.made += 1;
-                    h.seconds += started.elapsed().as_secs_f32();
-                    h.last_seen = Some(Instant::now());
-                    println!("server made {rel} ({:.2} MB) in {:.1} s", size as f64 / 1e6, started.elapsed().as_secs_f32());
+        let key = s.queue().jobs.iter().find(|j| j.id == id).map(|j| j.key.clone());
+        let Some(key) = key else { continue };
+        let result = workcopy::guarded(|| {
+            let prepared = resolve(s, &rel).map_err(|e| e.1).and_then(|p| workcopy::prepare(&p, None))?;
+            // Kept also when this took so long that the photo was given up on.
+            store(s, &key, &prepared)
+        });
+        match result {
+            Ok(size) => {
+                let mut q = s.queue();
+                let waiting = q.jobs.len();
+                q.jobs.retain(|j| j.id != id);
+                // A helper finished it first.
+                if q.jobs.len() == waiting && !q.failed.contains_key(&key) {
+                    continue;
                 }
-                Err(e) => {
-                    fail(s, id, SELF, &e);
-                }
-            },
-            (Err(e), Some(_)) => {
+                q.made += 1;
+                finished(s, &mut q, &rel, Some(started.elapsed()));
+                let h = q.helpers.entry(SELF.into()).or_default();
+                h.made += 1;
+                h.seconds += started.elapsed().as_secs_f32();
+                h.last_seen = Some(Instant::now());
+                println!("server made {rel} ({:.2} MB) in {:.1} s", size as f64 / 1e6, started.elapsed().as_secs_f32());
+            }
+            // Nothing to do when a helper finished it first.
+            Err(e) => {
                 fail(s, id, SELF, &e);
             }
-            // A helper finished it first.
-            (_, None) => {}
         }
     }
 }
