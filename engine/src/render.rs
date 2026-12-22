@@ -12,6 +12,8 @@ use crate::{color, crop, lens, masks, profile, raw, spots};
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The graphics chip, and what it is used through.
+    pub name: String,
 }
 
 impl Gpu {
@@ -33,16 +35,28 @@ impl Gpu {
             false => ask(false),
         }
         .ok_or("No graphics adapter was found.")?;
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        // The whole edit goes to the GPU in one block, which small graphics chips may not take.
+        let (needs, takes) = (std::mem::size_of::<crate::pipeline::Uniforms>() as u32, adapter.limits().max_uniform_buffer_binding_size);
+        if takes < needs {
+            return Err(format!("{name} is too limited ({takes} of {needs} bytes for the settings)."));
+        }
+        // The usual limits; on a phone that has less of something, what it has.
+        let mut limits = wgpu::Limits::default();
+        if !limits.check_limits(&adapter.limits()) {
+            limits = adapter.limits();
+        }
         let (device, queue) = block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("develop engine"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..wgpu::Limits::default() },
+                required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..limits },
             },
             None,
         ))
         .map_err(|e| format!("The graphics device could not be opened: {e}"))?;
-        Ok(Self { device, queue })
+        Ok(Self { device, queue, name })
     }
 
     pub fn max_texture(&self) -> u32 {
@@ -86,6 +100,12 @@ pub fn render(gpu: &Gpu, lens_db: &lens::Database, path: &Path, saved: Option<&S
     Ok(Rendered { rgb, width, height, photo: photo.photo, denoise_note: photo.denoise_note })
 }
 
+/// A crop that cuts nothing off.
+const EVERYTHING: [f32; 4] = [-99.0, -99.0, 99.0, 99.0];
+
+/// `Frame::scene2` before a photo has been measured.
+const SCENE2_DEFAULT: [f32; 4] = [0.8, 0.0, 0.0, 0.0];
+
 /// A photo opened with its edit and kept on the GPU, so it can be drawn more than once (for
 /// example at other white balances, as Auto white balance does).
 pub struct Photo<'a> {
@@ -108,12 +128,21 @@ pub struct Photo<'a> {
     /// The edit as applied (camera orientation filled in, crop refit to the geometry).
     pub edit: Saved,
     grids: Vec<Option<spots::HealGrid>>,
-    masks_on_gpu: bool,
+    drawn: masks::Drawn,
+    /// The small copy of the picture that healing and masks are worked out on.
+    preview: spots::Preview,
+    /// How the camera was held (quarter turns), and how much smaller the picture is than the photo.
+    camera_turns: u8,
+    shrunk: f32,
+    default_profile: edit::Profile,
+    /// What the levels (`scene`) were measured for.
+    scene_for: Option<(edit::Profile, Box<crate::pipeline::Uniforms>)>,
     scene: [f32; 4],
     scene2: [f32; 4],
     noise: raw::Noise,
     profile: profile::ProfileRender,
-    profile_kelvin: f32,
+    /// What `profile` was worked out for: the profile, temperature and shadow fade.
+    profile_for: (edit::Profile, f32, f32),
     pub photo: crate::meta::PhotoMeta,
     /// What AI noise reduction did, when it was asked for.
     pub denoise_note: Option<String>,
@@ -129,114 +158,150 @@ impl<'a> Photo<'a> {
     /// the exposure after the edit is applied (for measuring only; the edit is not changed).
     pub fn open(gpu: &Gpu, lens_db: &'a lens::Database, path: &Path, saved: Option<&Saved>, exposure_shift: f32) -> Result<Self, String> {
         let image = raw::load_with(path, gpu.max_texture(), saved.is_some_and(|s| s.denoise), saved.map_or(1.0, |s| s.denoise_amount / 100.0))?;
+        let renderer = ImageRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Bgra8Unorm);
+        Self::from_image(gpu, renderer, lens_db, path, image, saved, exposure_shift)
+    }
+
+    /// `open` for a picture already read (`path` is only its name), drawn with `renderer`.
+    pub fn from_image(gpu: &Gpu, mut renderer: ImageRenderer, lens_db: &'a lens::Database, path: &Path, image: raw::DecodedImage, saved: Option<&Saved>, exposure_shift: f32) -> Result<Self, String> {
         let levels = raw::levels(&image.mips);
-        let mut renderer = ImageRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Bgra8Unorm);
         renderer.upload(&gpu.device, &gpu.queue, &image.mips);
         let color = color::CameraColor::new(image.xyz_to_cam, image.as_shot_wb);
-        let (width, height) = (image.mips[0].width as f32, image.mips[0].height as f32);
         let own = profile::own(&image.camera);
         let dcps = edit::find_camera_profiles(&image.camera);
-        let lens_auto = lens_db.auto_match(&image.exif);
-        let default = edit::default_profile(path, &image.camera, own.as_ref(), &dcps);
-
-        // The photo as it opens, then its saved edit on top.
-        let mut adjust = Adjust { kelvin: color.as_shot_kelvin, ..Adjust::default() };
-        // The same starting edit the server gives a phone (see dvlp::starting).
-        let mut edit = Saved { quarter_turns: image.quarter_turns, ..crate::dvlp::starting(color.as_shot_kelvin, image.input_mode == 2) };
-        let mut profile_choice = default;
-        if let Some(saved) = saved {
-            let mut values = saved.values;
-            if values[0] <= 0.0 {
-                values[0] = color.as_shot_kelvin;
-            }
-            adjust = Adjust::from_array(values);
-            // 255 (settings in their stored form) means the camera's own orientation.
-            let quarter_turns = if saved.quarter_turns < 4 { saved.quarter_turns } else { image.quarter_turns % 4 };
-            edit = Saved { quarter_turns, ..saved.clone() };
-            profile_choice = edit::saved_profile(&saved.profile, default, &dcps);
-        }
-        if exposure_shift != 0.0 {
-            adjust.exposure = (adjust.exposure + exposure_shift).clamp(-5.0, 5.0);
-        }
-
+        let default_profile = edit::default_profile(path, &image.camera, own.as_ref(), &dcps);
         let baseline = edit::opening_exposure(image.baseline_exposure, &image.exif.make, &image.exif.model, image.exposure_compensation);
-        let render = edit::profile_render(profile_choice, &color, own.as_ref(), &dcps, adjust.kelvin, edit.shadow_fade, baseline, image.baseline_exposure, image.input_mode);
+        let profile_for = (default_profile, color.as_shot_kelvin, crate::dvlp::SHADOW_FADE_DEFAULT);
+        let render = edit::profile_render(profile_for.0, &color, own.as_ref(), &dcps, profile_for.1, profile_for.2, baseline, image.baseline_exposure, image.input_mode);
         renderer.set_profile(&gpu.device, &gpu.queue, &render);
-
-        // Heal spots and masks, drawn on a reduced copy of the picture.
-        let preview = spots::Preview::from_mips(&image.mips, 2400);
-        let n = edit.spots.len().min(spots::MAX_SPOTS);
-        let grids: Vec<Option<spots::HealGrid>> = (0..n).map(|i| (!edit.spots[i].clone).then(|| preview.heal_grid(&edit.spots, i))).collect();
-        for (i, grid) in grids.iter().enumerate() {
-            if let Some(grid) = grid {
-                renderer.write_heal_grid(&gpu.queue, i, grid);
-            }
-        }
-        let mut masks_on_gpu = false;
-        if !edit.masks.is_empty() {
-            let mut drawn = masks::Drawn::default();
-            drawn.sync(&edit.masks, None, &preview);
-            let (w, h) = drawn.size;
-            if w > 0 && h > 0 {
-                renderer.set_mask_size(&gpu.device, w as u32, h as u32);
-                let zeros = vec![0u8; w * h];
-                for (i, layer) in drawn.layers.iter().enumerate() {
-                    renderer.write_mask_rows(&gpu.queue, i, if layer.data.is_empty() { &zeros } else { &layer.data }, 0, h);
-                }
-                masks_on_gpu = true;
-            }
-        }
-
-        let profile_kelvin = adjust.kelvin;
         let mut photo = Photo {
             lens_db,
             renderer,
-            color,
-            exif: image.exif,
+            exif: image.exif.clone(),
             embedded: image.embedded,
-            width,
-            height,
+            width: image.mips[0].width as f32,
+            height: image.mips[0].height as f32,
             input_mode: image.input_mode,
-            lens_auto,
+            lens_auto: lens_db.auto_match(&image.exif),
             own,
             dcps,
-            profile_choice,
+            profile_choice: default_profile,
             baseline,
             file_baseline: image.baseline_exposure,
-            adjust,
-            edit,
-            grids,
-            masks_on_gpu,
+            adjust: Adjust { kelvin: color.as_shot_kelvin, ..Adjust::default() },
+            edit: crate::dvlp::starting(color.as_shot_kelvin, image.input_mode == 2),
+            color,
+            grids: Vec::new(),
+            drawn: masks::Drawn::default(),
+            // Heal spots and masks are drawn on a reduced copy of the picture.
+            preview: spots::Preview::from_mips(&image.mips, 2400),
+            camera_turns: image.quarter_turns,
+            shrunk: edit::shrunk(image.mips[0].width.max(image.mips[0].height), image.full_width.max(image.full_height)),
+            default_profile,
+            scene_for: None,
             scene: edit::SCENE_DEFAULT,
-            scene2: [0.8, 0.0, 0.0, 0.0],
+            scene2: SCENE2_DEFAULT,
             noise: image.noise,
             profile: render,
-            profile_kelvin,
+            profile_for,
             photo: image.photo,
             denoise_note: image.denoise_note,
             levels,
             exposure_compensation: image.exposure_compensation,
         };
-        // A straightened or perspective-corrected photo's crop is fit inside the picture again.
-        if !crate::transform::is_identity(&photo.edit.transform) || photo.edit.angle != 0.0 {
-            let inside = photo.frame().geometry().constrain(crop::to_display(photo.edit.quarter_turns, photo.edit.crop));
-            photo.edit.crop = crop::to_stored(photo.edit.quarter_turns, inside);
-        }
-
-        // The photo's levels, measured on a small render with the tone sliders at zero.
-        let (scene_uniforms, (sw, sh)) = {
-            let frame = photo.frame();
-            (frame.scene_uniforms(&photo.adjust, photo.edit.tint, &photo.edit.lens), frame.scene_size())
-        };
-        let small = photo.renderer.render_full(&gpu.device, &gpu.queue, &scene_uniforms, sw, sh, [0.0, 0.0, 1.0, 1.0])?;
-        let (scene, scene2) = edit::scene_levels(&small);
-        if let Some(scene2) = scene2 {
-            photo.scene2 = scene2;
-        }
-        if let Some(scene) = scene {
-            photo.scene = scene;
-        }
+        photo.set_edit(gpu, saved, exposure_shift)?;
         Ok(photo)
+    }
+
+    /// Put `saved` on the photo (None: as it opens, with no edit), for the next drawing. Only what
+    /// the change touches is worked out again, so it can follow a slider.
+    pub fn set_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32) -> Result<(), String> {
+        // The photo as it opens, then its saved edit on top.
+        let as_shot = self.color.as_shot_kelvin;
+        self.adjust = Adjust { kelvin: as_shot, ..Adjust::default() };
+        // The same starting edit the server gives a phone (see dvlp::starting).
+        self.edit = Saved { quarter_turns: self.camera_turns, ..crate::dvlp::starting(as_shot, self.input_mode == 2) };
+        self.profile_choice = self.default_profile;
+        if let Some(saved) = saved {
+            let mut values = saved.values;
+            if values[0] <= 0.0 {
+                values[0] = as_shot;
+            }
+            self.adjust = Adjust::from_array(values);
+            // 255 (settings in their stored form) means the camera's own orientation.
+            let quarter_turns = if saved.quarter_turns < 4 { saved.quarter_turns } else { self.camera_turns % 4 };
+            self.edit = Saved { quarter_turns, ..saved.clone() };
+            self.profile_choice = edit::saved_profile(&saved.profile, self.default_profile, &self.dcps);
+        }
+        if exposure_shift != 0.0 {
+            self.adjust.exposure = (self.adjust.exposure + exposure_shift).clamp(-5.0, 5.0);
+        }
+        self.sync_profile(gpu);
+
+        let n = self.edit.spots.len().min(spots::MAX_SPOTS);
+        self.grids.resize_with(n, || None);
+        for i in 0..n {
+            if self.edit.spots[i].clone {
+                self.grids[i] = None;
+            } else if self.grids[i].as_ref().map(|g| g.key) != Some(spots::heal_key(&self.edit.spots, i, &self.preview)) {
+                let grid = self.preview.heal_grid(&self.edit.spots, i);
+                self.renderer.write_heal_grid(&gpu.queue, i, &grid);
+                self.grids[i] = Some(grid);
+            }
+        }
+        if !self.edit.masks.is_empty() {
+            let drawn = &mut self.drawn;
+            drawn.sync(&self.edit.masks, None, &self.preview);
+            let (w, h) = drawn.size;
+            if w > 0 && h > 0 {
+                let mut pending = std::mem::take(&mut drawn.pending);
+                if drawn.gpu_size != (w, h) {
+                    self.renderer.set_mask_size(&gpu.device, w as u32, h as u32);
+                    drawn.gpu_size = (w, h);
+                    pending = (0..drawn.layers.len()).map(|i| (i, 0, h)).collect();
+                }
+                let zeros = vec![0u8; w * h];
+                for (i, y0, y1) in pending {
+                    let data = &drawn.layers[i].data;
+                    self.renderer.write_mask_rows(&gpu.queue, i, if data.is_empty() { &zeros } else { data }, y0, y1);
+                }
+            }
+        }
+        // A straightened or perspective-corrected photo's crop is fit inside the picture again.
+        if !crate::transform::is_identity(&self.edit.transform) || self.edit.angle != 0.0 {
+            let inside = self.frame().geometry().constrain(crop::to_display(self.edit.quarter_turns, self.edit.crop));
+            self.edit.crop = crop::to_stored(self.edit.quarter_turns, inside);
+        }
+        self.measure_scene(gpu)
+    }
+
+    /// Work the profile out again when it, the temperature or the shadow fade has changed.
+    fn sync_profile(&mut self, gpu: &Gpu) {
+        let wanted = (self.profile_choice, self.adjust.kelvin, self.edit.shadow_fade);
+        if self.profile_for != wanted {
+            self.profile = edit::profile_render(wanted.0, &self.color, self.own.as_ref(), &self.dcps, wanted.1, wanted.2, self.baseline, self.file_baseline, self.input_mode);
+            self.renderer.set_profile(&gpu.device, &gpu.queue, &self.profile);
+            self.profile_for = wanted;
+        }
+    }
+
+    /// The photo's levels, measured on a small render with the tone sliders at zero.
+    fn measure_scene(&mut self, gpu: &Gpu) -> Result<(), String> {
+        // Worked out from the edit alone, never from what was drawn before, so the same edit always
+        // looks the same.
+        let (uniforms, (w, h)) = {
+            let frame = edit::Frame { scene: edit::SCENE_DEFAULT, scene2: SCENE2_DEFAULT, ..self.frame() };
+            (Box::new(frame.scene_uniforms(&self.adjust, self.edit.tint, &self.edit.lens)), frame.scene_size())
+        };
+        if self.scene_for.as_ref().is_some_and(|(profile, u)| *profile == self.profile_choice && bytemuck::bytes_of(&**u) == bytemuck::bytes_of(&*uniforms)) {
+            return Ok(());
+        }
+        let small = self.renderer.render_full(&gpu.device, &gpu.queue, &uniforms, w, h, [0.0, 0.0, 1.0, 1.0])?;
+        let (scene, scene2) = edit::scene_levels(&small);
+        self.scene = scene.unwrap_or(edit::SCENE_DEFAULT);
+        self.scene2 = scene2.unwrap_or(SCENE2_DEFAULT);
+        self.scene_for = Some((self.profile_choice, uniforms));
+        Ok(())
     }
 
     fn frame(&self) -> edit::Frame<'_> {
@@ -258,7 +323,82 @@ impl<'a> Photo<'a> {
             scene: self.scene,
             scene2: self.scene2,
             noise: self.noise,
+            shrunk: self.shrunk,
         }
+    }
+
+    /// The shader settings for the whole edit. `view`: the part of the picture to draw (size and
+    /// centre; see `Frame::uniforms`).
+    fn uniforms(&self, view: [f32; 4]) -> crate::pipeline::Uniforms {
+        let (adjust, edit) = (&self.adjust, &self.edit);
+        let mut u = self.frame().uniforms(view, true, adjust, edit.tint, edit.sharpen, edit.presence, &edit.lens);
+        let current: Vec<Option<&spots::HealGrid>> = self.grids.iter().map(Option::as_ref).collect();
+        spots::fill_uniforms(&edit.spots, &current, self.width / self.height.max(1.0), &mut u);
+        if !edit.masks.is_empty() && self.drawn.gpu_size.0 > 0 {
+            let color = &self.color;
+            masks::fill_uniforms(&edit.masks, adjust.kelvin, edit.tint, edit::CONTRAST_UNITS, |k, t| color.wb_gains_tinted(k, t), &mut u);
+        }
+        edit::add_colour(&mut u, &edit.curve, &edit.regions, &edit.hsl, edit.mono, &edit.mono_mix);
+        u
+    }
+
+    /// Draw the photo as it opens, unedited, in the edit's shape (turns, crop, straightening and
+    /// perspective) and profile: the "before" to compare with. See `render_view` for the rest.
+    pub fn render_before(&mut self, gpu: &Gpu, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
+        let start = crate::dvlp::starting(self.color.as_shot_kelvin, self.input_mode == 2);
+        let mut u = self.frame().uniforms(Self::view(region), true, &Adjust::from_array(start.values), start.tint, start.sharpen, start.presence, &start.lens);
+        if !cropped {
+            u.crop = EVERYTHING;
+        }
+        self.renderer.render_view(&gpu.device, &gpu.queue, &u, width, height)
+    }
+
+    /// `region` (x, y, width, height) as `Frame::uniforms` takes it: size, then centre.
+    fn view(region: [f32; 4]) -> [f32; 4] {
+        [region[2], region[3], region[0] + region[2] * 0.5, region[1] + region[3] * 0.5]
+    }
+
+    /// The crop on the displayed picture (x0, y0, x1, y1), fitted inside it.
+    pub fn crop_display(&self) -> crop::Rect {
+        self.frame().crop_display()
+    }
+
+    /// Where points of the picture lie, stored and shown.
+    pub fn map(&self) -> crate::map::PictureMap {
+        crate::map::PictureMap::new(&self.uniforms([1.0, 1.0, 0.5, 0.5]), self.width / self.height.max(1.0))
+    }
+
+    /// Upright: the Vertical, Horizontal and angle that make the photo's lines stand straight, from
+    /// `drawn` lines (on the displayed picture) or, when there are none, the photo's own. None when
+    /// it has no lines to go by.
+    pub fn upright(&self, mode: crate::transform::Upright, drawn: Vec<crate::transform::Line>) -> Option<(f32, f32, f32)> {
+        let frame = self.frame();
+        let lines = if drawn.is_empty() { crate::transform::photo_lines(&self.preview, &frame, &self.adjust, &self.edit.lens) } else { drawn };
+        let (w, h) = frame.display_size();
+        (!lines.is_empty()).then(|| crate::transform::solve(&lines, w as f32 / h.max(1) as f32, frame.focal_heights(), mode))
+    }
+
+    /// The lens profile matched to the photo, if any.
+    pub fn lens_name(&self) -> Option<&str> {
+        self.lens_auto.map(|i| self.lens_db.lenses[i].model.as_str())
+    }
+
+    /// The displayed picture's shape with this edit's turns, straightening and perspective.
+    pub fn geometry(&self) -> crop::Geometry {
+        self.frame().geometry()
+    }
+
+    /// Draw a part of the picture for a screen, `width` x `height` pixels of 8-bit RGBA. `region`
+    /// is x, y, width and height in the straightened frame (0..1 = the whole picture, as in
+    /// `Frame::crop_region`) and may reach outside it; what shows no picture is transparent.
+    /// `cropped`: leave out what the crop cuts off, as in the finished photo.
+    pub fn render_view(&mut self, gpu: &Gpu, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
+        self.sync_profile(gpu);
+        let mut u = self.uniforms(Self::view(region));
+        if !cropped {
+            u.crop = EVERYTHING;
+        }
+        self.renderer.render_view(&gpu.device, &gpu.queue, &u, width, height)
     }
 
     /// The finished picture's size at full resolution.
@@ -274,23 +414,10 @@ impl<'a> Photo<'a> {
 
     /// Draw the whole picture at `width` x `height` (straight from the GPU, no resizing after).
     pub fn render_at(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<Vec<u16>, String> {
-        // The profile depends on the white balance: work it out again when that has changed.
-        if self.adjust.kelvin != self.profile_kelvin {
-            self.profile = edit::profile_render(self.profile_choice, &self.color, self.own.as_ref(), &self.dcps, self.adjust.kelvin, self.edit.shadow_fade, self.baseline, self.file_baseline, self.input_mode);
-            self.renderer.set_profile(&gpu.device, &gpu.queue, &self.profile);
-            self.profile_kelvin = self.adjust.kelvin;
-        }
-        let frame = self.frame();
-        let (adjust, edit) = (&self.adjust, &self.edit);
-        let mut u = frame.uniforms([1.0, 1.0, 0.5, 0.5], true, adjust, edit.tint, edit.sharpen, edit.presence, &edit.lens);
-        let current: Vec<Option<&spots::HealGrid>> = self.grids.iter().map(Option::as_ref).collect();
-        spots::fill_uniforms(&edit.spots, &current, self.width / self.height.max(1.0), &mut u);
-        if self.masks_on_gpu {
-            let color = &self.color;
-            masks::fill_uniforms(&edit.masks, adjust.kelvin, edit.tint, edit::CONTRAST_UNITS, |k, t| color.wb_gains_tinted(k, t), &mut u);
-        }
-        edit::add_colour(&mut u, &edit.curve, &edit.regions, &edit.hsl, edit.mono, &edit.mono_mix);
-        let region = frame.crop_region();
+        // The profile depends on the white balance, which may have been changed in `adjust`.
+        self.sync_profile(gpu);
+        let u = self.uniforms([1.0, 1.0, 0.5, 0.5]);
+        let region = self.frame().crop_region();
         self.renderer.render_full(&gpu.device, &gpu.queue, &u, width, height, region)
     }
 }

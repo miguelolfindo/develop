@@ -121,6 +121,26 @@ pub struct TiffInfo {
     pub embedded_vignetting: Vec<i32>,
 }
 
+impl TiffInfo {
+    /// Camera and lens, for matching a lens profile.
+    pub fn exif(&self) -> crate::lens::Exif {
+        crate::lens::Exif {
+            make: self.make.clone().unwrap_or_default(),
+            model: self.model.clone().unwrap_or_default(),
+            lens_make: self.lens_make.clone().unwrap_or_default(),
+            lens_model: self.lens_model.clone().unwrap_or_default(),
+            focal: self.focal.unwrap_or(0.0),
+            fnumber: self.fnumber.unwrap_or(0.0),
+        }
+    }
+
+    /// The camera's own lens corrections, when the file has them.
+    pub fn embedded_corrections(&self) -> Option<crate::lens::Embedded> {
+        let tail = |v: &Vec<i32>| v.get(1..).map(|s| s.to_vec()).unwrap_or_default();
+        crate::lens::Embedded::from_tags(&tail(&self.embedded_distortion), &tail(&self.embedded_ca), &tail(&self.embedded_vignetting))
+    }
+}
+
 /// Walk the directories of a TIFF structure that starts at `base` in `r`.
 pub fn scan_tiff<R: Read + Seek>(r: &mut R, base: u64) -> Option<TiffInfo> {
     scan_tiff_as(r, base, false)

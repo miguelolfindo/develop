@@ -271,6 +271,30 @@ pub fn photo_meta(path: &Path) -> crate::meta::PhotoMeta {
     photo_meta_with(path, md.as_ref())
 }
 
+/// Camera and lens of the photo at `path`, and the camera's own lens corrections, without decoding
+/// the picture. None when the file doesn't say, or can't be read.
+pub fn lens_details(path: &Path) -> Option<(crate::lens::Exif, Option<crate::lens::Embedded>)> {
+    if let Some(info) = crate::files::tiff_info(path) {
+        return Some((info.exif(), info.embedded_corrections()));
+    }
+    // Not a TIFF inside (Canon's CR3): the decoder knows where to look.
+    let photo = photo_meta(path);
+    let exif = lens_exif(photo.make.clone(), photo.model.clone(), &photo);
+    (!exif.make.is_empty() || !exif.lens_model.is_empty()).then_some((exif, None))
+}
+
+fn lens_exif(make: String, model: String, photo: &crate::meta::PhotoMeta) -> crate::lens::Exif {
+    let ratio = |r: Option<(u32, u32)>| r.map_or(0.0, |(n, d)| if d > 0 { n as f32 / d as f32 } else { 0.0 });
+    crate::lens::Exif {
+        make,
+        model,
+        lens_make: photo.lens_make.clone().unwrap_or_default(),
+        lens_model: photo.lens_model.clone().unwrap_or_default(),
+        focal: ratio(photo.focal_length),
+        fnumber: ratio(photo.fnumber),
+    }
+}
+
 /// Shot details from the decoder's metadata, with what it leaves out (the lens for some
 /// cameras; everything for JPEGs) taken from the file's own EXIF block.
 fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> crate::meta::PhotoMeta {
@@ -359,15 +383,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
         .or_else(|| raw.color_matrix.values().next())
         .filter(|m| m.len() >= 9)
         .ok_or("The decoder has no colour matrix for this camera.")?;
-    let ratio = |r: Option<(u32, u32)>| r.map_or(0.0, |(n, d)| if d > 0 { n as f32 / d as f32 } else { 0.0 });
-    let exif = crate::lens::Exif {
-        make: raw.clean_make.clone(),
-        model: raw.clean_model.clone(),
-        lens_make: photo.lens_make.clone().unwrap_or_default(),
-        lens_model: photo.lens_model.clone().unwrap_or_default(),
-        focal: ratio(photo.focal_length),
-        fnumber: ratio(photo.fnumber),
-    };
+    let exif = lens_exif(raw.clean_make.clone(), raw.clean_model.clone(), &photo);
     let meta = Meta {
         exif,
         // The sensor's real depth, from its white level (the container is often 16-bit).
@@ -848,10 +864,7 @@ fn load_picture(path: &Path) -> Result<(Vec<f32>, usize, usize, Meta), String> {
         return Err("The picture is too small.".into());
     }
     let mut data = rgb.into_raw();
-    data.par_iter_mut().for_each(|v| {
-        let s = v.clamp(0.0, 1.0);
-        *v = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
-    });
+    data.par_iter_mut().for_each(|v| *v = linear_from_srgb(*v));
     let quarter_turns = match crate::files::exif_orientation(path) {
         Some(6) => 1,
         Some(3) => 2,
@@ -859,20 +872,11 @@ fn load_picture(path: &Path) -> Result<(Vec<f32>, usize, usize, Meta), String> {
         _ => 0,
     };
     let info = crate::files::tiff_info(path);
-    let exif = match &info {
-        Some(i) => crate::lens::Exif {
-            make: i.make.clone().unwrap_or_default(),
-            model: i.model.clone().unwrap_or_default(),
-            lens_make: i.lens_make.clone().unwrap_or_default(),
-            lens_model: i.lens_model.clone().unwrap_or_default(),
-            focal: i.focal.unwrap_or(0.0),
-            fnumber: i.fnumber.unwrap_or(0.0),
-        },
-        None => crate::lens::Exif::default(),
-    };
+    let exif = info.as_ref().map(|i| i.exif()).unwrap_or_default();
     let meta = Meta {
         exif,
-        bits,        // XYZ (D65) to linear sRGB.
+        bits,
+        // XYZ (D65) to linear sRGB.
         xyz_to_cam: crate::color::SRGB_FROM_XYZ,
         as_shot_wb: [1.0, 1.0, 1.0],
         quarter_turns,
@@ -901,7 +905,7 @@ pub fn load_with(path: &Path, max_dim: u32, denoise: bool, amount: f32) -> Resul
         plain.par_iter().zip(clean.par_iter()).map(|(p, c)| p + (c - p) * amount).collect()
     };
     let (mut denoised, mut denoise_note) = (false, None);
-    let (mut rgb, full_w, full_h, meta, input_mode) = if crate::files::is_raw(path) {
+    let (rgb, full_w, full_h, meta, input_mode) = if crate::files::is_raw(path) {
         match decode(path)? {
             (Pixels::Bayer(bayer), meta) if bayer.xtrans.is_some() => {
                 // X-Trans: demosaic first; the result is camera RGB like a linear DNG, so the
@@ -954,7 +958,13 @@ pub fn load_with(path: &Path, max_dim: u32, denoise: bool, amount: f32) -> Resul
         (data, w, h, meta, 2u8)
     };
 
-    let (mut w, mut h) = (full_w, full_h);
+    let mips = mip_chain(rgb, full_w, full_h, max_dim)?;
+
+    Ok(finish(path, mips, full_w, full_h, meta, input_mode, denoised, denoise_note))
+}
+
+/// The picture at `w` x `h` and at half of that, a quarter and so on, for the GPU.
+fn mip_chain(mut rgb: Vec<f32>, mut w: usize, mut h: usize, max_dim: u32) -> Result<Vec<MipLevel>, String> {
     let mut mips = Vec::new();
     loop {
         if w.max(h) <= max_dim as usize {
@@ -963,16 +973,72 @@ pub fn load_with(path: &Path, max_dim: u32, denoise: bool, amount: f32) -> Resul
         if w.max(h) <= 64 {
             break;
         }
-        let (next, nw, nh) = downsample(&rgb, w, h);
-        rgb = next;
-        w = nw;
-        h = nh;
+        (rgb, w, h) = downsample(&rgb, w, h);
     }
     if mips.is_empty() {
         return Err("Image does not fit in a GPU texture.".into());
     }
+    Ok(mips)
+}
 
-    Ok(finish(path, mips, full_w, full_h, meta, input_mode, denoised, denoise_note))
+/// A finished picture (JPEG, HEIC and the like) that a phone's own decoder has opened.
+pub struct Picture {
+    /// The file's name.
+    pub name: String,
+    /// 8-bit sRGB, red, green, blue and alpha (not used), row by row, lying as it is stored in the
+    /// file: not turned.
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// The size of the picture in the file, when `rgba` is a smaller copy of it.
+    pub full_width: u32,
+    pub full_height: u32,
+    /// Quarter turns to the right that stand it upright (from the file's orientation).
+    pub quarter_turns: u8,
+    pub exif: crate::lens::Exif,
+}
+
+/// `load` for a finished picture that is already decoded.
+pub fn from_picture(p: Picture, max_dim: u32) -> Result<DecodedImage, String> {
+    let (w, h) = (p.width as usize, p.height as usize);
+    if w < 8 || h < 8 {
+        return Err("The picture is too small.".into());
+    }
+    if p.rgba.len() != w * h * 4 {
+        return Err("The picture's pixels don't match its size.".into());
+    }
+    let linear: Vec<f32> = (0..256).map(|v| linear_from_srgb(v as f32 / 255.0)).collect();
+    let rgb: Vec<f32> = p.rgba.chunks_exact(4).flat_map(|q| [q[0], q[1], q[2]]).map(|v| linear[v as usize]).collect();
+    drop(p.rgba);
+    let mips = mip_chain(rgb, w, h, max_dim)?;
+    Ok(DecodedImage {
+        noise: mips.first().map(noise_model).unwrap_or_default(),
+        mips,
+        full_width: p.full_width.max(p.width),
+        full_height: p.full_height.max(p.height),
+        xyz_to_cam: crate::color::SRGB_FROM_XYZ,
+        as_shot_wb: [1.0; 3],
+        quarter_turns: p.quarter_turns % 4,
+        camera: format!("{} picture", crate::files::extension_of(Path::new(&p.name)).to_uppercase()),
+        photo: crate::meta::PhotoMeta::default(),
+        denoised: false,
+        denoise_note: None,
+        input_mode: 2,
+        bits: 8,
+        embedded: None,
+        exposure_compensation: 0.0,
+        exif: p.exif,
+        baseline_exposure: None,
+    })
+}
+
+fn linear_from_srgb(v: f32) -> f32 {
+    let s = v.clamp(0.0, 1.0);
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// A raw's working copy (see workcopy.rs) as a decoded image: the same camera data the raw
@@ -991,34 +1057,14 @@ pub fn from_working_copy(path: &Path, bytes: &[u8], max_dim: u32) -> Result<Deco
     let (w, ht) = (copy.width as usize, copy.height as usize);
     let full_w = h["full_width"].as_u64().map_or(w, |v| v as usize);
     let full_h = h["full_height"].as_u64().map_or(ht, |v| v as usize);
-    let (mut rgb, mut cw, mut ch) = (copy.rgb, w, ht);
-    let mut mips = Vec::new();
-    loop {
-        if cw.max(ch) <= max_dim as usize {
-            mips.push(to_rgba16f(&rgb, cw, ch));
-        }
-        if cw.max(ch) <= 64 {
-            break;
-        }
-        let (next, nw, nh) = downsample(&rgb, cw, ch);
-        rgb = next;
-        cw = nw;
-        ch = nh;
-    }
-    if mips.is_empty() {
-        return Err("Image does not fit in a GPU texture.".into());
-    }
-    let info = crate::files::tiff_info(path);
+    let mips = mip_chain(copy.rgb, w, ht, max_dim)?;
     // Shot details for exports come with the raw (exports wait for it).
     let photo = crate::meta::PhotoMeta { make: text(&h["make"]), model: text(&h["model"]), lens_model: Some(text(&h["lens_model"])).filter(|t| !t.is_empty()), ..Default::default() };
-    let exif = crate::lens::Exif {
-        make: info.as_ref().and_then(|i| i.make.clone()).unwrap_or_else(|| text(&h["make"])),
-        model: info.as_ref().and_then(|i| i.model.clone()).unwrap_or_else(|| text(&h["model"])),
-        lens_make: info.as_ref().and_then(|i| i.lens_make.clone()).unwrap_or_default(),
-        lens_model: info.as_ref().and_then(|i| i.lens_model.clone()).unwrap_or_else(|| text(&h["lens_model"])),
-        focal: info.as_ref().and_then(|i| i.focal).unwrap_or(0.0),
-        fnumber: info.as_ref().and_then(|i| i.fnumber).unwrap_or(0.0),
-    };
+    // A copy made before its header had the raw's lens details: they are read from the raw, which
+    // a phone doesn't have (the server adds them for it, see `workcopy::with_lens`).
+    let (exif, embedded) = crate::workcopy::lens_from_header(h).or_else(|| lens_details(path)).unwrap_or_default();
+    let or = |found: String, key: &str| if found.is_empty() { text(&h[key]) } else { found };
+    let exif = crate::lens::Exif { make: or(exif.make, "make"), model: or(exif.model, "model"), lens_model: or(exif.lens_model, "lens_model"), ..exif };
     let noise = mips.first().map(noise_model).unwrap_or_default();
     Ok(DecodedImage {
         noise,
@@ -1034,10 +1080,7 @@ pub fn from_working_copy(path: &Path, bytes: &[u8], max_dim: u32) -> Result<Deco
         denoise_note: None,
         input_mode: h["input_mode"].as_u64().map_or(0, |m| m as u8),
         bits: 16,
-        embedded: info.as_ref().and_then(|i| {
-            let tail = |v: &Vec<i32>| v.get(1..).map(|s| s.to_vec()).unwrap_or_default();
-            crate::lens::Embedded::from_tags(&tail(&i.embedded_distortion), &tail(&i.embedded_ca), &tail(&i.embedded_vignetting))
-        }),
+        embedded,
         exposure_compensation: number(&h["exposure_compensation"]).unwrap_or(0.0),
         exif,
         baseline_exposure: number(&h["baseline_exposure"]),
@@ -1071,10 +1114,7 @@ fn finish(path: &Path, mips: Vec<MipLevel>, full_w: usize, full_h: usize, meta: 
         denoise_note,
         input_mode,
         bits: meta.bits,
-        embedded: info.as_ref().and_then(|i| {
-            let tail = |v: &Vec<i32>| v.get(1..).map(|s| s.to_vec()).unwrap_or_default();
-            crate::lens::Embedded::from_tags(&tail(&i.embedded_distortion), &tail(&i.embedded_ca), &tail(&i.embedded_vignetting))
-        }),
+        embedded: info.as_ref().and_then(|i| i.embedded_corrections()),
         exposure_compensation: exposure_compensation_of(info.as_ref()),
         exif: meta.exif,
         baseline_exposure: if crate::files::extension_of(path) == "dng" { info.and_then(|i| i.baseline_exposure) } else { None },

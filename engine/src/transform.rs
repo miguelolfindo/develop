@@ -110,6 +110,48 @@ pub enum Upright {
     Guided,
 }
 
+/// The photo's own straight lines, for Upright: found on its small copy (as stored), then put on
+/// the displayed picture with the lens correction, as lines someone draws are.
+pub fn photo_lines(preview: &crate::spots::Preview, frame: &crate::edit::Frame, adjust: &crate::edit::Adjust, lens: &crate::lens::LensSettings) -> Vec<Line> {
+    let p = preview;
+    let (mut rgb, mut pw, mut ph) = (p.rgb.clone(), p.width, p.height);
+    while pw.max(ph) > 1400 {
+        let (nw, nh) = (pw / 2, ph / 2);
+        let mut half = vec![0.0f32; nw * nh * 3];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..3 {
+                    let at = |xx: usize, yy: usize| rgb[(yy * pw + xx) * 3 + c];
+                    half[(y * nw + x) * 3 + c] = 0.25 * (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1));
+                }
+            }
+        }
+        (rgb, pw, ph) = (half, nw, nh);
+    }
+    let found = find_lines(&rgb, pw, ph);
+    // DEVELOP_DEBUG_UPRIGHT=<file.png>: the small copy with the lines found drawn on it.
+    if let Some(file) = std::env::var_os("DEVELOP_DEBUG_UPRIGHT").filter(|f| f.to_string_lossy().ends_with(".png")) {
+        let mut img = image::RgbImage::from_fn(pw as u32, ph as u32, |x, y| {
+            let i = (y as usize * pw + x as usize) * 3;
+            image::Rgb([0, 1, 2].map(|c| (rgb[i + c].max(0.0).sqrt().min(1.0) * 200.0) as u8))
+        });
+        for (a, b, _) in &found {
+            for k in 0..=400 {
+                let t = k as f32 / 400.0;
+                let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                if x >= 0.0 && y >= 0.0 && (x as u32) < pw as u32 && (y as u32) < ph as u32 {
+                    img.put_pixel(x as u32, y as u32, image::Rgb([255, 40, 40]));
+                }
+            }
+        }
+        let _ = img.save(file);
+    }
+    let u = frame.scene_uniforms(adjust, 0.0, lens);
+    let map = crate::map::PictureMap::new(&crate::pipeline::Uniforms { persp_info: [0.0; 4], ..u }, frame.width / frame.height.max(1.0));
+    let to_picture = |q: [f32; 2]| map.texture_to_picture([q[0] / pw as f32, q[1] / ph as f32]);
+    found.into_iter().map(|(a, b, n)| Line { a: to_picture(a), b: to_picture(b), weight: n }).collect()
+}
+
 /// Vertical, Horizontal and the angle (degrees) that make `lines` stand straight. `aspect` is
 /// the displayed picture's width / height.
 pub fn solve(lines: &[Line], aspect: f32, focal: f32, mode: Upright) -> (f32, f32, f32) {

@@ -1,0 +1,25 @@
+[package]
+name = "develop-phones"
+version = "0.1.0"
+edition = "2021"
+description = "Develop's drawing for the phone apps: the desktop's own engine behind calls for Kotlin and Swift"
+license = "GPL-3.0-or-later"
+authors = ["Miguel Olfindo"]
+
+[lib]
+name = "develop_phones"
+# The phones' library is asked for when it is built (see README.md).
+
+[dependencies]
+develop-core = { path = "../core", features = ["phones"] }
+# Without AI Denoise: its model and runtime are the computer's.
+develop-engine = { path = "../engine", default-features = false }
+uniffi = "0.33"
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
+
+[dev-dependencies]
+# Pictures for the comparison with the desktop (examples/compare.rs).
+image = { version = "0.25", default-features = false, features = ["png"] }

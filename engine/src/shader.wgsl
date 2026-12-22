@@ -130,6 +130,13 @@ const CURVE_GAMMA: f32 = 2.2;
 // Where each mask applies (0..1), one layer per mask, on the picture as stored.
 @group(0) @binding(8) var mask_layers: texture_2d_array<f32>;
 
+// The photo's size in its own pixels. The texture can be a smaller copy of it (`straighten.w` =
+// how many halvings smaller): every distance and level of detail in this file is in the photo's
+// pixels, and is turned into the copy's only where the texture is read.
+fn picture_size() -> vec2<f32> {
+    return vec2<f32>(textureDimensions(raw_texture, 0)) * exp2(params.straighten.w);
+}
+
 // The sum of the masks' changes at a point, each times how much the mask covers it.
 struct Local {
     a: vec4<f32>,
@@ -475,7 +482,7 @@ fn spot_distance(i: i32, p: vec2<f32>, aspect: f32) -> f32 {
 // awkward edge first and healing over it afterwards works: the heal sees
 // the cloned edge, not the original. (Earlier Heal spots are not seen by later spots.)
 fn cloned_at(uv: vec2<f32>, lod: f32, upto: i32, aspect: f32) -> vec3<f32> {
-    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod).rgb;
+    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod - params.straighten.w).rgb;
     for (var j = 0; j < upto; j++) {
         let b = params.spot_b[j];
         let box = params.spot_box[j];
@@ -488,7 +495,7 @@ fn cloned_at(uv: vec2<f32>, lod: f32, upto: i32, aspect: f32) -> vec3<f32> {
         }
         let a = params.spot_a[j];
         let mask = (1.0 - smoothstep(1.0 - max(b.y, 0.02), 1.0, dist)) * b.z;
-        c = mix(c, textureSampleLevel(raw_texture, texture_sampler, uv + a.zw - a.xy, lod).rgb, mask);
+        c = mix(c, textureSampleLevel(raw_texture, texture_sampler, uv + a.zw - a.xy, lod - params.straighten.w).rgb, mask);
     }
     return c;
 }
@@ -790,12 +797,12 @@ fn noise_at(l: f32, lod: f32) -> f32 {
 }
 
 fn raw_at(uv: vec2<f32>, lod: f32) -> vec3<f32> {
-    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod).rgb;
+    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod - params.straighten.w).rgb;
     let n = i32(params.spot_info.x);
     if (n == 0) {
         return c;
     }
-    let size = vec2<f32>(textureDimensions(raw_texture, 0));
+    let size = picture_size();
     let aspect = size.x / size.y;
     for (var i = 0; i < n; i++) {
         let box = params.spot_box[i];
@@ -848,7 +855,7 @@ fn local_tap(uv: vec2<f32>, lod: f32, weight: f32, own: f32) -> vec2<f32> {
 // itself: 1 = same, 2 = surroundings twice as bright. Read from the small mip levels of the
 // image, which are already blurred copies of it.
 fn local_ratio(uv: vec2<f32>, cam: vec3<f32>) -> f32 {
-    let size = vec2<f32>(textureDimensions(raw_texture, 0));
+    let size = picture_size();
     let lod = max(log2(max(size.x, size.y)) - 6.4, 0.0);
     let step = 1.5 * exp2(lod) / size;
     let own = rough_luma(cam);
@@ -975,7 +982,7 @@ fn knot_value(r: f32, component: i32) -> f32 {
 // manual distortion, enlargement (constrain crop) and lateral chromatic aberration.
 // Keep in step with `Gpu::warp` in lens.rs.
 fn lens_coords(uv: vec2<f32>) -> LensUv {
-    let size = vec2<f32>(textureDimensions(raw_texture, 0));
+    let size = picture_size();
     let aspect = size.x / size.y;
     let shape = vec2<f32>(aspect, 1.0);
     let half_diag = length(shape);
@@ -1079,7 +1086,7 @@ fn perceived(c: vec3<f32>) -> f32 {
 // Brightness of the surroundings at a coarse scale, counting only what is similar to the
 // pixel itself (bilateral weights), so a dark roof against the sky sees roof, not sky.
 fn edge_aware_surroundings(uv: vec2<f32>, own: f32, lod: f32) -> f32 {
-    let texels = vec2<f32>(textureDimensions(raw_texture, 0));
+    let texels = picture_size();
     let step = vec2<f32>(exp2(lod)) / texels;
     var total = 0.0;
     var weights = 0.0;
@@ -1239,7 +1246,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lens = lens_coords(uv_out);
     let uv = lens.g;
     // How many image pixels one screen pixel covers (needed before any branching).
-    let texels = vec2<f32>(textureDimensions(raw_texture, 0));
+    let texels = picture_size();
     let footprint = max(length(dpdx(uv * texels)), length(dpdy(uv * texels)));
     let base_lod = max(log2(footprint), 0.0);
     var cam = vec3<f32>(

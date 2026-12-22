@@ -23,7 +23,8 @@ pub struct Uniforms {
     pub profile: [f32; 4],
     pub hue_sat_dims: [f32; 4],
     pub look_dims: [f32; 4],
-    /// Straighten: cos, sin of the angle, picture width / height (w unused).
+    /// Straighten: cos, sin of the angle, picture width / height; w = how much smaller the
+    /// uploaded picture is than the photo, in halvings (see `edit::Frame::shrunk`).
     pub straighten: [f32; 4],
     /// Crop rectangle (x0, y0, x1, y1) in the straightened frame; outside it nothing is drawn.
     pub crop: [f32; 4],
@@ -107,12 +108,21 @@ pub const SCOPE_FORMAT: wgpu::TextureFormat = EXPORT_FORMAT;
 /// picture size. 2048 * 8 bytes per row also satisfies wgpu's 256-byte row alignment.
 const EXPORT_TILE: u32 = 2048;
 
-pub struct ImageRenderer {
+/// What does not depend on the photo: the compiled drawing code and how pictures are read.
+/// Compiling takes a while, so renderers for several photos share one (see `another`).
+struct Shared {
     pipeline: wgpu::RenderPipeline,
     export_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     table_sampler: wgpu::Sampler,
+    target_format: wgpu::TextureFormat,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+}
+
+pub struct ImageRenderer {
+    shared: std::sync::Arc<Shared>,
     uniform_buf: wgpu::Buffer,
     image_view: wgpu::TextureView,
     hue_sat_view: wgpu::TextureView,
@@ -135,10 +145,17 @@ pub struct ImageRenderer {
     /// True when the surface format is not sRGB, i.e. the shader must encode gamma itself.
     pub shader_encodes_srgb: bool,
     /// Drawing at reduced size while a slider is dragged, then stretched over the canvas.
-    target_format: wgpu::TextureFormat,
-    blit_pipeline: wgpu::RenderPipeline,
-    blit_layout: wgpu::BindGroupLayout,
     draft: Option<Draft>,
+    /// Where `render_view` draws, kept between draws of the same size.
+    offscreen: Option<Offscreen>,
+}
+
+struct Offscreen {
+    size: (u32, u32),
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    row_bytes: u32,
 }
 
 /// The reduced-size picture drawn while a slider is dragged.
@@ -185,6 +202,25 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
+    }
+}
+
+/// Wait until the GPU is done with `buffer` and it can be read; false when it can't be.
+fn wait_mapped(device: &wgpu::Device, buffer: &wgpu::Buffer) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    // Look until it is really done. (A blocking wait gives up after 5 seconds and then counts the
+    // work as finished, which breaks on slow processor-based graphics, where one tile can take
+    // longer.)
+    loop {
+        device.poll(wgpu::Maintain::Poll);
+        match rx.try_recv() {
+            Ok(result) => return result.is_ok(),
+            Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_micros(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+        }
     }
 }
 
@@ -265,6 +301,41 @@ impl ImageRenderer {
             ..Default::default()
         });
 
+        // Stretching the reduced-size picture over the canvas while a slider is dragged.
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("draft blit shader"), source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()) });
+        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("draft blit layout"),
+            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2), sampler_entry(1)],
+        });
+        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("draft blit pipeline layout"), bind_group_layouts: &[&blit_layout], push_constant_ranges: &[] });
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("draft blit pipeline"),
+            layout: Some(&blit_pipeline_layout),
+            vertex: wgpu::VertexState { module: &blit_shader, entry_point: "vs_main", buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: "fs_main",
+                // Blended, not copied: around the picture the draft is transparent (cleared, and
+                // the picture's shader leaves it untouched there), and copying it painted the
+                // canvas's grey surround black while a slider was dragged. The picture itself is
+                // opaque, and its edges are already premultiplied (transparent black outside).
+                targets: &[Some(wgpu::ColorTargetState { format: target_format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+        let shared = Shared { pipeline, export_pipeline, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
+        Self::with(device, queue, std::sync::Arc::new(shared))
+    }
+
+    /// A renderer for another photo, sharing this one's compiled drawing code.
+    pub fn another(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with(device, queue, self.shared.clone())
+    }
+
+    fn with(device: &wgpu::Device, queue: &wgpu::Queue, shared: std::sync::Arc<Shared>) -> Self {
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("raw uniforms"),
             size: std::mem::size_of::<Uniforms>() as u64,
@@ -304,42 +375,14 @@ impl ImageRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Stretching the reduced-size picture over the canvas while a slider is dragged.
-        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("draft blit shader"), source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()) });
-        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("draft blit layout"),
-            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2), sampler_entry(1)],
-        });
-        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("draft blit pipeline layout"), bind_group_layouts: &[&blit_layout], push_constant_ranges: &[] });
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("draft blit pipeline"),
-            layout: Some(&blit_pipeline_layout),
-            vertex: wgpu::VertexState { module: &blit_shader, entry_point: "vs_main", buffers: &[] },
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_shader,
-                entry_point: "fs_main",
-                // Blended, not copied: around the picture the draft is transparent (cleared, and
-                // the picture's shader leaves it untouched there), and copying it painted the
-                // canvas's grey surround black while a slider was dragged. The picture itself is
-                // opaque, and its edges are already premultiplied (transparent black outside).
-                targets: &[Some(wgpu::ColorTargetState { format: target_format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-        });
         let mut this = Self {
-            before_bind_group: Self::placeholder_bind_group(device, &layout, &before_uniform_buf),
+            before_bind_group: Self::placeholder_bind_group(device, &shared.layout, &before_uniform_buf),
             before_uniform_buf,
-            scope_bind_group: Self::placeholder_bind_group(device, &layout, &scope_uniform_buf),
+            scope_bind_group: Self::placeholder_bind_group(device, &shared.layout, &scope_uniform_buf),
             scope_uniform_buf,
-            bind_group: Self::placeholder_bind_group(device, &layout, &uniform_buf),
-            pipeline,
-            export_pipeline,
-            layout,
-            sampler,
-            table_sampler,
+            bind_group: Self::placeholder_bind_group(device, &shared.layout, &uniform_buf),
+            shader_encodes_srgb: !shared.target_format.is_srgb(),
+            shared,
             uniform_buf,
             image_view,
             hue_sat_view,
@@ -350,11 +393,8 @@ impl ImageRenderer {
             mask_texture,
             mask_view,
             mask_size: (1, 1),
-            shader_encodes_srgb: !target_format.is_srgb(),
-            target_format,
-            blit_pipeline,
-            blit_layout,
             draft: None,
+            offscreen: None,
         };
         this.rebuild_bind_group(device);
         this
@@ -439,15 +479,15 @@ impl ImageRenderer {
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("raw bind group"),
-            layout: &self.layout,
+            layout: &self.shared.layout,
             entries: &[
                 view(0, &self.image_view),
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.shared.sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
                 view(3, &self.hue_sat_view),
                 view(4, &self.look_view),
                 view(5, &self.curve_view),
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.table_sampler) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.shared.table_sampler) },
                 view(7, &self.heal_view),
                 view(8, &self.mask_view),
             ],
@@ -594,7 +634,7 @@ impl ImageRenderer {
                         timestamp_writes: None,
                         occlusion_query_set: None,
                     });
-                    pass.set_pipeline(&self.export_pipeline);
+                    pass.set_pipeline(&self.shared.export_pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
@@ -613,22 +653,8 @@ impl ImageRenderer {
                 );
                 queue.submit(Some(encoder.finish()));
 
+                let mapped = wait_mapped(device, &readback);
                 let slice = readback.slice(..);
-                let (tx, rx) = std::sync::mpsc::channel();
-                slice.map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = tx.send(result);
-                });
-                // Look until the tile is really done. (A blocking wait gives up after 5 seconds
-                // and then counts the work as finished, which breaks on slow processor-based
-                // graphics, where one tile can take longer.)
-                let mapped = loop {
-                    device.poll(wgpu::Maintain::Poll);
-                    match rx.try_recv() {
-                        Ok(result) => break result.is_ok(),
-                        Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_micros(200)),
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
-                    }
-                };
                 if !mapped {
                     return Err("The GPU could not hand the rendered image back.".into());
                 }
@@ -732,7 +758,7 @@ impl ImageRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.export_pipeline);
+        pass.set_pipeline(&self.shared.export_pipeline);
         pass.set_bind_group(0, &self.scope_bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -745,7 +771,7 @@ impl ImageRenderer {
     /// Draw the picture into a render pass (the window's), with the "before" settings for the A/B
     /// split when `before`.
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, before: bool) {
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.shared.pipeline);
         pass.set_bind_group(0, if before { &self.before_bind_group } else { &self.bind_group }, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -762,17 +788,17 @@ impl ImageRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: self.target_format,
+                format: self.shared.target_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("draft blit bind group"),
-                layout: &self.blit_layout,
+                layout: &self.shared.blit_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.shared.sampler) },
                 ],
             });
             self.draft = Some(Draft { size, view, bind_group });
@@ -789,15 +815,80 @@ impl ImageRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.shared.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Draw the part of the picture `uniforms` asks for at `width` x `height` and hand it back as
+    /// 8-bit RGBA, row by row, ready for a screen: how a phone app shows the photo. Same shader
+    /// and settings as `draw`; what lies outside the picture or its crop is transparent. Needs a
+    /// renderer made for `Rgba8Unorm`.
+    pub fn render_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, uniforms: &Uniforms, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let most = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > most || height > most {
+            return Err(format!("A picture of {width} x {height} can't be drawn."));
+        }
+        if self.offscreen.as_ref().map(|o| o.size) != Some((width, height)) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("view"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.shared.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("view readback"),
+                size: row_bytes as u64 * height as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.offscreen = Some(Offscreen { size: (width, height), texture, view, readback, row_bytes });
+        }
+        self.write_uniforms(queue, uniforms);
+        let Some(off) = &self.offscreen else { return Err("Nothing to draw on.".into()) };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &off.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.draw(&mut pass, false);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture { texture: &off.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyBuffer { buffer: &off.readback, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(off.row_bytes), rows_per_image: Some(height) } },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        queue.submit(Some(encoder.finish()));
+        if !wait_mapped(device, &off.readback) {
+            return Err("The GPU could not hand the picture back.".into());
+        }
+        let row = width as usize * 4;
+        let mut out = Vec::with_capacity(row * height as usize);
+        for line in off.readback.slice(..).get_mapped_range().chunks_exact(off.row_bytes as usize) {
+            out.extend_from_slice(&line[..row]);
+        }
+        off.readback.unmap();
+        Ok(out)
     }
 
     /// Stretch the picture `render_draft` drew over the canvas; false when there is none.
     pub fn draw_draft<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) -> bool {
         let Some(draft) = &self.draft else { return false };
-        pass.set_pipeline(&self.blit_pipeline);
+        pass.set_pipeline(&self.shared.blit_pipeline);
         pass.set_bind_group(0, &draft.bind_group, &[]);
         pass.draw(0..3, 0..1);
         true

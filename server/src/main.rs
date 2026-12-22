@@ -834,9 +834,19 @@ fn handle(s: &Server, mut r: Request) {
                 }
             }
             match if who == Who::Helper || shown(s, &rel) { copy(s, &rel) } else { Err((404, "no such photo".into())) } {
-                Ok(Some(file)) => {
-                    let _ = r.respond(Response::from_file(file).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
-                    return;
+                Ok(Some(mut file)) => {
+                    // With the raw's lens details, which a phone has no other way to know.
+                    let mut bytes = Vec::new();
+                    match std::io::Read::read_to_end(&mut file, &mut bytes) {
+                        Ok(_) => {
+                            if let Ok(raw) = resolve(s, &rel) {
+                                bytes = workcopy::with_lens(bytes, &raw);
+                            }
+                            let _ = r.respond(Response::from_data(bytes).with_header(Header::from_bytes("Content-Type", "application/x-develop-working-copy").unwrap()));
+                            return;
+                        }
+                        Err(e) => json(500, serde_json::json!({ "error": e.to_string() })),
+                    }
                 }
                 Ok(None) => {
                     let q = s.queue.lock().unwrap();

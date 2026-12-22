@@ -16,7 +16,7 @@
 
 pub use develop_core::lens::*;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------------------
 // Settings
@@ -227,11 +227,10 @@ fn child_text(node: roxmltree::Node, tag: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-fn parse_file(path: &Path, db: &mut Database) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+/// Add what a Lensfun file called `file` holds.
+fn parse(file: &str, text: &str, db: &mut Database) -> Result<(), String> {
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(&text, options).map_err(|e| e.to_string())?;
-    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let doc = roxmltree::Document::parse_with_options(text, options).map_err(|e| e.to_string())?;
     for node in doc.root_element().children().filter(|n| n.is_element()) {
         match node.tag_name().name() {
             "camera" => {
@@ -250,7 +249,7 @@ fn parse_file(path: &Path, db: &mut Database) -> Result<(), String> {
                     model,
                     mounts: node.children().filter(|c| c.has_tag_name("mount")).filter_map(|c| c.text()).map(|t| t.trim().to_owned()).collect(),
                     crop: child_text(node, "cropfactor").and_then(|c| c.parse().ok()).filter(|c: &f32| *c > 0.0).unwrap_or(1.0),
-                    file: file.clone(),
+                    file: file.to_owned(),
                     focal_range: (0.0, 0.0),
                     dist: Vec::new(),
                     tca: Vec::new(),
@@ -312,14 +311,32 @@ impl Database {
                 .collect();
             files.sort();
             for file in files {
-                match parse_file(&file, &mut db) {
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|text| parse(&name, &text, &mut db)) {
                     Ok(()) => db.files += 1,
                     Err(e) => db.problems.push(format!("{}: {e}", file.display())),
                 }
             }
         }
-        db.lenses.sort_by(|a, b| a.maker.to_lowercase().cmp(&b.maker.to_lowercase()).then_with(|| crate::files::natural_cmp(&a.model, &b.model)));
+        db.sort();
         db
+    }
+
+    /// The database from Lensfun files' names and text, for a phone app, which carries them.
+    pub fn from_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut db = Database::default();
+        for (name, text) in files {
+            match parse(name, text, &mut db) {
+                Ok(()) => db.files += 1,
+                Err(e) => db.problems.push(format!("{name}: {e}")),
+            }
+        }
+        db.sort();
+        db
+    }
+
+    fn sort(&mut self) {
+        self.lenses.sort_by(|a, b| a.maker.to_lowercase().cmp(&b.maker.to_lowercase()).then_with(|| crate::files::natural_cmp(&a.model, &b.model)));
     }
 
     /// The folder to open for adding files: the first that exists, else the data folder.

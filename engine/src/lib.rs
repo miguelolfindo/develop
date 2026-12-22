@@ -16,6 +16,7 @@ pub mod helper;
 pub mod heic;
 pub mod lens;
 pub mod looks;
+pub mod map;
 pub mod masks;
 pub mod meta;
 pub mod pipeline;

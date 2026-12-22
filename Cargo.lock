@@ -1394,6 +1394,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "develop-phones"
+version = "0.1.0"
+dependencies = [
+ "develop-core",
+ "develop-engine",
+ "flate2",
+ "image 0.25.10",
+ "uniffi",
+]
+
+[[package]]
 name = "develop-server"
 version = "0.6.3"
 dependencies = [

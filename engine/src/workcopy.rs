@@ -37,6 +37,41 @@ pub fn split(bytes: &[u8]) -> Result<(serde_json::Value, &[u8]), String> {
     Ok((header, &bytes[8 + len..]))
 }
 
+/// `copy` (a whole working copy) with the lens details of its raw at `path` in the header, for a
+/// phone, which has no raw to read them from. The server adds them as it sends a copy, so copies
+/// made before 0.6.4, which don't have them, need not be made again.
+pub fn with_lens(copy: Vec<u8>, path: &Path) -> Vec<u8> {
+    let Ok((mut header, picture)) = split(&copy) else { return copy };
+    if !header["lens"].is_null() {
+        return copy;
+    }
+    let Some((exif, embedded)) = crate::raw::lens_details(path) else { return copy };
+    header["lens"] = lens_header(&exif, embedded.as_ref());
+    pack(MAGIC, &header, picture)
+}
+
+fn lens_header(exif: &crate::lens::Exif, embedded: Option<&crate::lens::Embedded>) -> serde_json::Value {
+    serde_json::json!({
+        "make": exif.make,
+        "model": exif.model,
+        "lens_make": exif.lens_make,
+        "lens_model": exif.lens_model,
+        "focal": exif.focal,
+        "fnumber": exif.fnumber,
+        "embedded": embedded.map(|e| &e.knots),
+    })
+}
+
+/// The lens details in a working copy's header. None in copies made before 0.6.4.
+pub fn lens_from_header(header: &serde_json::Value) -> Option<(crate::lens::Exif, Option<crate::lens::Embedded>)> {
+    let lens = header.get("lens").filter(|l| l.is_object())?;
+    let text = |key: &str| lens[key].as_str().unwrap_or_default().to_owned();
+    let number = |key: &str| lens[key].as_f64().map_or(0.0, |v| v as f32);
+    let exif = crate::lens::Exif { make: text("make"), model: text("model"), lens_make: text("lens_make"), lens_model: text("lens_model"), focal: number("focal"), fnumber: number("fnumber") };
+    let knots = serde_json::from_value::<Vec<[f32; 4]>>(lens["embedded"].clone()).ok().filter(|k| (2..=16).contains(&k.len()));
+    Some((exif, knots.map(|knots| crate::lens::Embedded { knots })))
+}
+
 /// A working copy read back: its header, and the camera's linear data (interleaved RGB, as
 /// the raw decoder gives it, before white balance) at the copy's size.
 pub struct Opened {
@@ -157,6 +192,7 @@ pub fn prepare(path: &Path, gpu: Option<&crate::shrink::OnGpu>) -> Result<Prepar
         "make": image.photo.make,
         "model": image.photo.model,
         "lens_model": image.photo.lens_model,
+        "lens": lens_header(&image.exif, image.embedded.as_ref()),
         "xyz_to_cam": image.xyz_to_cam,
         "white_balance": wb,
         "as_shot_kelvin": color.as_shot_kelvin,
@@ -289,6 +325,20 @@ pub fn encode(p: &Prepared) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lens_details_travel_in_the_header() {
+        let header = serde_json::json!({ "format": FORMAT });
+        assert!(lens_from_header(&header).is_none());
+        // Not a photo: the copy stays as it is.
+        let copy = pack(MAGIC, &header, b"picture");
+        assert_eq!(with_lens(copy.clone(), Path::new("no such file.arw")), copy);
+        let knots = vec![[1.0, 1.0, 1.0, 0.0], [0.98, 1.001, 0.999, 0.2]];
+        let sent = serde_json::json!({ "lens": { "lens_model": "50mm F1.4", "focal": 50.0, "embedded": knots } });
+        let (exif, embedded) = lens_from_header(&sent).unwrap();
+        assert_eq!((exif.lens_model.as_str(), exif.focal, exif.fnumber), ("50mm F1.4", 50.0, 0.0));
+        assert_eq!(embedded.unwrap().knots, knots);
+    }
 
     #[test]
     fn upload_round_trip() {

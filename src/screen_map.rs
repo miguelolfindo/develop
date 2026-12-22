@@ -1,103 +1,45 @@
 //! Where a point on screen lies on the picture as the shader draws it, and back.
 
-use develop_engine::{lens, pipeline, transform};
+use develop_engine::{map::PictureMap, pipeline};
 
 /// Where a point on screen lies on the stored picture and back, for the picture as the shader
 /// draws it into `rect` with `u`'s view, straighten, rotation and lens correction.
 pub struct ScreenMap {
     rect: eframe::egui::Rect,
     view: [f32; 4],
-    straighten: [f32; 4],
-    /// Perspective correction: shown -> picture, and picture -> shown (None when off).
-    persp: Option<(transform::M3, transform::M3)>,
-    rot: [f32; 4],
-    rot_off: [f32; 2],
-    lens: lens::Gpu,
-    /// Stored picture width / height.
-    aspect: f32,
+    map: PictureMap,
 }
 
 impl ScreenMap {
     pub fn new(u: &pipeline::Uniforms, rect: eframe::egui::Rect, aspect: f32) -> Self {
-        let lens = lens::Gpu {
-            dist: u.lens_dist,
-            geo: u.lens_geo,
-            strength: u.lens_str,
-            tca_r: u.tca_r,
-            tca_b: u.tca_b,
-            vig: u.vig,
-            vig2: u.vig2,
-            fringe: u.fringe,
-            knots: u.knots,
-        };
-        let persp = (u.persp_info[0] > 0.5).then(|| {
-            let back: transform::M3 = std::array::from_fn(|i| [u.persp[i][0], u.persp[i][1], u.persp[i][2]]);
-            (back, transform::invert(&back).unwrap_or(back))
-        });
-        Self { rect, view: u.view, straighten: u.straighten, persp, rot: u.rot, rot_off: [u.rot_off[0], u.rot_off[1]], lens, aspect }
-    }
-
-    /// Where the lens put an output point (texture coordinates before lens correction).
-    fn lens_source(&self, p: [f32; 2]) -> [f32; 2] {
-        let g = self.lens.warp([p[0] - 0.5, p[1] - 0.5], self.aspect, self.lens.geo[3])[0];
-        [g[0] + 0.5, g[1] + 0.5]
+        Self { rect, view: u.view, map: PictureMap::new(u, aspect) }
     }
 
     /// Screen point to stored-picture texture coordinates. Mirrors the start of `fs_main`.
     pub fn to_texture(&self, p: eframe::egui::Pos2) -> [f32; 2] {
-        let d = self.to_picture(p);
-        let r = self.rot;
-        let out = [r[0] * d[0] + r[1] * d[1] + self.rot_off[0], r[2] * d[0] + r[3] * d[1] + self.rot_off[1]];
-        self.lens_source(out)
+        self.map.picture_to_texture(self.to_picture(p))
     }
 
     /// Screen point to the displayed picture (0..1 across and down, before perspective
     /// correction, after lens correction).
     pub fn to_picture(&self, p: eframe::egui::Pos2) -> [f32; 2] {
         let v = [(p.x - self.rect.min.x) / self.rect.width(), (p.y - self.rect.min.y) / self.rect.height()];
-        let frame = [(v[0] - 0.5) * self.view[0] + self.view[2], (v[1] - 0.5) * self.view[1] + self.view[3]];
-        let q = [frame[0] - 0.5, frame[1] - 0.5];
-        let [c, s, a, _] = self.straighten;
-        let d = [c * q[0] - s * q[1] / a + 0.5, s * q[0] * a + c * q[1] + 0.5];
-        match &self.persp {
-            Some((back, _)) => match transform::apply(back, [(d[0] - 0.5) * a, d[1] - 0.5]) {
-                Some(p) => [p[0] / a + 0.5, p[1] + 0.5],
-                None => [-9.0, -9.0],
-            },
-            None => d,
-        }
+        self.map.frame_to_picture([(v[0] - 0.5) * self.view[0] + self.view[2], (v[1] - 0.5) * self.view[1] + self.view[3]])
     }
 
-    /// Texture coordinates back to the screen (the lens part solved by iteration).
+    /// Texture coordinates back to the screen.
     pub fn to_screen(&self, t: [f32; 2]) -> eframe::egui::Pos2 {
         self.picture_to_screen(self.texture_to_picture(t))
     }
 
     /// Stored-picture texture coordinates to the displayed picture (as `to_picture`).
     pub fn texture_to_picture(&self, t: [f32; 2]) -> [f32; 2] {
-        let mut out = t;
-        for _ in 0..12 {
-            let got = self.lens_source(out);
-            out = [out[0] + (t[0] - got[0]), out[1] + (t[1] - got[1])];
-        }
-        let r = self.rot;
-        let p = [out[0] - self.rot_off[0], out[1] - self.rot_off[1]];
-        [r[0] * p[0] + r[2] * p[1], r[1] * p[0] + r[3] * p[1]]
+        self.map.texture_to_picture(t)
     }
 
     /// A point of the displayed picture to the screen.
     pub fn picture_to_screen(&self, d: [f32; 2]) -> eframe::egui::Pos2 {
-        let [c, s, a, _] = self.straighten;
-        let d = match &self.persp {
-            Some((_, fwd)) => match transform::apply(fwd, [(d[0] - 0.5) * a, d[1] - 0.5]) {
-                Some(p) => [p[0] / a + 0.5, p[1] + 0.5],
-                None => [-9.0, -9.0],
-            },
-            None => d,
-        };
-        let d = [d[0] - 0.5, d[1] - 0.5];
-        let q = [c * d[0] + s * d[1] / a, -s * a * d[0] + c * d[1]];
-        let frame = [q[0] + 0.5, q[1] + 0.5];
+        let frame = self.map.picture_to_frame(d);
         let v = [(frame[0] - self.view[2]) / self.view[0] + 0.5, (frame[1] - self.view[3]) / self.view[1] + 0.5];
         eframe::egui::pos2(self.rect.min.x + v[0] * self.rect.width(), self.rect.min.y + v[1] * self.rect.height())
     }
@@ -107,14 +49,14 @@ impl ScreenMap {
         (0..48)
             .map(|i| {
                 let a = i as f32 * std::f32::consts::TAU / 48.0;
-                self.to_screen([cx + a.cos() * radius / self.aspect, cy + a.sin() * radius])
+                self.to_screen([cx + a.cos() * radius / self.map.aspect(), cy + a.sin() * radius])
             })
             .collect()
     }
 
     /// The picture's width / height.
     pub fn aspect(&self) -> f32 {
-        self.aspect
+        self.map.aspect()
     }
 
     /// Screen points per picture height, around texture point `t`.

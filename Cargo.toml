@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 authors = ["Miguel Olfindo"]
 
 [workspace]
-members = ["core", "engine", "server"]
+members = ["core", "engine", "phones", "server"]
 
 [dependencies]
 develop-engine = { path = "engine", features = ["helper"] }

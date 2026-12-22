@@ -3443,6 +3443,7 @@ impl App {
             scene: self.scene.get(),
             scene2: self.scene2.get(),
             noise: loaded.noise,
+            shrunk: edit::shrunk(loaded.width.max(loaded.height) as u32, loaded.full_size.0.max(loaded.full_size.1)),
         }
     }
 
@@ -3491,46 +3492,7 @@ impl App {
         let lines: Vec<transform::Line> = if mode == transform::Upright::Guided {
             self.guides.clone()
         } else {
-            // On the small copy of the photo (as stored), then onto the displayed picture with
-            // the lens correction, as the guides are.
-            let p = &self.spot_preview;
-            let (mut rgb, mut pw, mut ph) = (p.rgb.clone(), p.width, p.height);
-            while pw.max(ph) > 1400 {
-                let (nw, nh) = (pw / 2, ph / 2);
-                let mut half = vec![0.0f32; nw * nh * 3];
-                for y in 0..nh {
-                    for x in 0..nw {
-                        for c in 0..3 {
-                            let at = |xx: usize, yy: usize| rgb[(yy * pw + xx) * 3 + c];
-                            half[(y * nw + x) * 3 + c] = 0.25 * (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1));
-                        }
-                    }
-                }
-                (rgb, pw, ph) = (half, nw, nh);
-            }
-            let found = transform::find_lines(&rgb, pw, ph);
-            // DEVELOP_DEBUG_UPRIGHT=<file.png>: the small copy with the lines found drawn on it.
-            if let Some(file) = std::env::var_os("DEVELOP_DEBUG_UPRIGHT").filter(|f| f.to_string_lossy().ends_with(".png")) {
-                let mut img = image::RgbImage::from_fn(pw as u32, ph as u32, |x, y| {
-                    let i = (y as usize * pw + x as usize) * 3;
-                    image::Rgb([0, 1, 2].map(|c| (rgb[i + c].max(0.0).sqrt().min(1.0) * 200.0) as u8))
-                });
-                for (a, b, _) in &found {
-                    for k in 0..=400 {
-                        let t = k as f32 / 400.0;
-                        let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
-                        if x >= 0.0 && y >= 0.0 && (x as u32) < pw as u32 && (y as u32) < ph as u32 {
-                            img.put_pixel(x as u32, y as u32, image::Rgb([255, 40, 40]));
-                        }
-                    }
-                }
-                let _ = img.save(file);
-            }
-            let mut u = self.uniforms_with(loaded, [1.0, 1.0, 0.5, 0.5], true, &self.adjust, self.tint, self.sharpen, self.presence, &self.lens);
-            u.persp_info[0] = 0.0;
-            let map = spots::ScreenMap::new(&u, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)), loaded.width / loaded.height.max(1.0));
-            let to_picture = |q: [f32; 2]| map.texture_to_picture([q[0] / pw as f32, q[1] / ph as f32]);
-            found.into_iter().map(|(a, b, n)| transform::Line { a: to_picture(a), b: to_picture(b), weight: n }).collect()
+            transform::photo_lines(&self.spot_preview, &self.edit_frame(loaded), &self.adjust, &self.lens)
         };
         if lines.is_empty() {
             self.upright_note = Some(match mode {

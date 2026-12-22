@@ -99,8 +99,23 @@ pub struct Frame<'a> {
     /// The photo's measured display levels (see `scene_levels`).
     pub scene: [f32; 4],
     pub scene2: [f32; 4],
-    /// The picture's own noise (see `raw::noise_model`), for noise reduction.
+    /// The uploaded picture's own noise (see `raw::noise_model`), for noise reduction.
     pub noise: crate::raw::Noise,
+    /// How much smaller the uploaded picture is than the photo, in halvings (0 = full size; see
+    /// `shrunk`). Sharpening, noise reduction, Texture, Clarity and Dehaze reach a distance in
+    /// the photo's own pixels, so a small copy shows them as the full photo does.
+    pub shrunk: f32,
+}
+
+/// `Frame::shrunk` for a picture `uploaded` pixels on its long side of a photo of `full`.
+pub fn shrunk(uploaded: u32, full: u32) -> f32 {
+    // Halving drops an odd last row, so a few pixels less is still the same size.
+    let halvings = (full.max(1) as f32 / uploaded.max(1) as f32).log2();
+    if halvings < 0.01 {
+        0.0
+    } else {
+        halvings
+    }
 }
 
 impl Frame<'_> {
@@ -215,6 +230,8 @@ impl Frame<'_> {
             _ => ([0.0, -1.0, 1.0, 0.0], [1.0, 0.0]),
         };
         let persp = self.persp_forward();
+        // Each halving averages four pixels, which takes three quarters of the noise's variance.
+        let full = (2.0 * self.shrunk).exp2();
         crate::pipeline::Uniforms {
             cam_to_work: rows(&render.cam_to_work),
             work_to_srgb: rows(&render.work_to_srgb),
@@ -231,7 +248,7 @@ impl Frame<'_> {
             straighten: {
                 let (w, h) = self.display_size();
                 let g = crate::crop::Geometry::new(w as f32, h as f32, self.angle);
-                [g.cos, g.sin, g.aspect, 0.0]
+                [g.cos, g.sin, g.aspect, self.shrunk]
             },
             crop: self.crop_display(),
             input: [self.input_mode as f32, 0.0, render.curve_white, render.shadow_fade],
@@ -274,7 +291,7 @@ impl Frame<'_> {
                 rows(&inv)
             },
             noise: [sharpen[4] * 0.01, sharpen[5] * 0.01, sharpen[6] * 0.01, sharpen[7] * 0.01],
-            noise2: [sharpen[8] * 0.01, sharpen[9] * 0.01, self.noise.signal, self.noise.floor],
+            noise2: [sharpen[8] * 0.01, sharpen[9] * 0.01, self.noise.signal * full, self.noise.floor * full],
             sharpen: {
                 let [amount, radius, detail, masking, ..] = sharpen;
                 [
