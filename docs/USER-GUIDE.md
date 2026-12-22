@@ -1045,6 +1045,12 @@ saves an old copy over the other's. (Develop does not check the folder on a time
 system tells it. On a shared folder on another computer it checks every few seconds instead.)
 Other photos' thumbnails show the camera's preview until you open them again.
 
+**An edit file Develop can't read is never lost.** A `.dvlp` file can be damaged, or come from a newer
+version of Develop. The photo then opens without its edit. If you edit it anyway, Develop first gives the old file
+another name beside the photo (`DSC01234.ARW.dvlp.unreadable`), saves your edit in a new one, and tells you so in the
+Inspector. Through Develop server, a phone is told that the edit file can't be read, and an edit it already saved for
+that photo waits on the computer until the file can be read again.
+
 **The `.dvlp` file's form.** Develop (since 0.6.2) also reads a newer form of the file (version 2: settings
 by name, where an edit came from, a short history, and imported values kept for later; see
 [dvlp-v2.md](dvlp-v2.md)). It still writes the form that earlier Develop versions and the phone apps

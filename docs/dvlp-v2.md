@@ -40,7 +40,8 @@ stars, and the computer keeps its own.
 
 A file with another header, or whose own edit can't be read, is never written over: the server tells
 the phone so (409, with the reason in words), and a phone edit for it waits on the computer until the
-file can be read.
+file can be read. An edit made on the computer itself is saved in a new file, after the old one is
+renamed `<photo>.dvlp.unreadable`.
 
 All four are kept as they are by apps that don't know them (unknown lines are already kept).
 
