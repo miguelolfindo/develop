@@ -1256,6 +1256,9 @@ Other `--name value` options set sliders for testing.
 - **Graphics problems.** The top bar shows which graphics system Develop uses; updating the
   graphics driver usually helps. If the AI tools cause trouble, choose **The processor** under
   Settings, Graphics.
+- **A retouched photo is slow to appear right after starting.** Where the top bar shows
+  **DX12 Active**, Develop starts with what most photos need and gets the retouching ready in the
+  background. After that, photos open at their usual speed.
 - **Dragging a slider feels slow.** In Settings, Speed, choose **Always faster**.
 - **macOS says the app is damaged or will not open.** See the README's
   [Installing on macOS](../README.md#installing-on-macos).

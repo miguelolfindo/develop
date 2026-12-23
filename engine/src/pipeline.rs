@@ -1,6 +1,7 @@
 //! wgpu side: the RGBA16F image texture, the camera-profile lookup textures, the uniform
 //! buffer, and the render pipeline that draws the image into egui's render pass.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use bytemuck::{Pod, Zeroable};
 use wgpu;
 
@@ -108,17 +109,95 @@ pub const SCOPE_FORMAT: wgpu::TextureFormat = EXPORT_FORMAT;
 /// picture size. 2048 * 8 bytes per row also satisfies wgpu's 256-byte row alignment.
 const EXPORT_TILE: u32 = 2048;
 
+/// The line of the shader that leaves the spots out, and the one it replaces.
+const WITHOUT_SPOTS: [&str; 2] = ["const WITH_SPOTS: bool = true;", "const WITH_SPOTS: bool = false;"];
+
+/// The drawing code compiled for the window, and for export into half floats.
+struct Pipelines {
+    window: wgpu::RenderPipeline,
+    export: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target_format: wgpu::TextureFormat, spots: bool) -> Self {
+        let mut source = std::borrow::Cow::Borrowed(include_str!("shader.wgsl"));
+        if !spots {
+            source = source.replace(WITHOUT_SPOTS[0], WITHOUT_SPOTS[1]).into();
+        }
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raw shader"), source: wgpu::ShaderSource::Wgsl(source) });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("raw pipeline layout"),
+            bind_group_layouts: &[layout],
+            push_constant_ranges: &[],
+        });
+        let make = |format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("raw pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState { module: &shader, entry_point: "vs_main", buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            })
+        };
+        // Side by side, as DirectX takes seconds over each.
+        std::thread::scope(|s| {
+            let export = s.spawn(|| make(EXPORT_FORMAT));
+            Self { window: make(target_format), export: export.join().unwrap() }
+        })
+    }
+}
+
 /// What does not depend on the photo: the compiled drawing code and how pictures are read.
 /// Compiling takes a while, so renderers for several photos share one (see `another`).
 struct Shared {
-    pipeline: wgpu::RenderPipeline,
-    export_pipeline: wgpu::RenderPipeline,
+    /// The drawing code, for any photo. Where compiling it is slow it may still be on its way (see
+    /// `new_quick`): asking for it then waits.
+    whole: std::sync::OnceLock<Pipelines>,
+    /// The same without spots, which compiles in a fraction of the time; only from `new_quick`.
+    spotless: Option<Pipelines>,
+    /// For compiling `whole` later (`new_quick`).
+    device: Option<std::sync::Arc<wgpu::Device>>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     table_sampler: wgpu::Sampler,
     target_format: wgpu::TextureFormat,
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
+}
+
+fn has_spots(uniforms: &Uniforms) -> bool {
+    uniforms.spot_info[0] > 0.0
+}
+
+impl Shared {
+    /// The drawing code for a photo with these settings.
+    fn pipelines(&self, uniforms: &Uniforms) -> &Pipelines {
+        self.choose(has_spots(uniforms))
+    }
+
+    fn pipelines_for(&self, spots: &AtomicBool) -> &Pipelines {
+        self.choose(spots.load(Relaxed))
+    }
+
+    fn choose(&self, spots: bool) -> &Pipelines {
+        match &self.spotless {
+            Some(quick) if !spots => quick,
+            _ => self.whole(),
+        }
+    }
+
+    /// The whole drawing code: waits for it if it is being compiled, and compiles it here if that
+    /// has not begun (or did not work out).
+    fn whole(&self) -> &Pipelines {
+        self.whole.get_or_init(|| Pipelines::new(self.device.as_ref().expect("compiled in `new`"), &self.layout, self.target_format, true))
+    }
 }
 
 pub struct ImageRenderer {
@@ -142,6 +221,10 @@ pub struct ImageRenderer {
     /// Settings and bindings for the "before" half of the A/B split.
     before_uniform_buf: wgpu::Buffer,
     before_bind_group: wgpu::BindGroup,
+    /// Whether the settings last written to each of the three have spots.
+    spots: AtomicBool,
+    scope_spots: AtomicBool,
+    before_spots: AtomicBool,
     /// True when the surface format is not sRGB, i.e. the shader must encode gamma itself.
     pub shader_encodes_srgb: bool,
     /// Drawing at reduced size while a slider is dragged, then stretched over the canvas.
@@ -236,11 +319,24 @@ fn wait_mapped(device: &wgpu::Device, buffer: &wgpu::Buffer) -> bool {
 
 impl ImageRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("raw shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
-        });
+        let this = Self::prepare(device, queue, target_format, None);
+        let _ = this.shared.whole.set(Pipelines::new(device, &this.shared.layout, target_format, true));
+        this
+    }
 
+    /// Ready to draw photos without spots, with the rest compiled in the background: for DirectX,
+    /// whose compiler takes several times as long over the whole drawing code.
+    pub fn new_quick(device: &std::sync::Arc<wgpu::Device>, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
+        let this = Self::prepare(device, queue, target_format, Some(device.clone()));
+        let shared = this.shared.clone();
+        std::thread::spawn(move || {
+            shared.whole();
+        });
+        this
+    }
+
+    /// Everything but the whole drawing code; with `quick`, the version without spots.
+    fn prepare(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat, quick: Option<std::sync::Arc<wgpu::Device>>) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raw bind group layout"),
             entries: &[
@@ -264,32 +360,6 @@ impl ImageRenderer {
                 texture_entry(8, wgpu::TextureViewDimension::D2Array),
             ],
         });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("raw pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
-        });
-
-        let make_pipeline = |format: wgpu::TextureFormat| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("raw pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState { module: &shader, entry_point: "vs_main", buffers: &[] },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: "fs_main",
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-            })
-        };
-        // Same shader twice: once for the window, once for export into a 16-bit float target.
-        let pipeline = make_pipeline(target_format);
-        let export_pipeline = make_pipeline(EXPORT_FORMAT);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("raw sampler"),
@@ -336,7 +406,7 @@ impl ImageRenderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
-        let shared = Shared { pipeline, export_pipeline, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
+        let shared = Shared { whole: Default::default(), spotless: quick.is_some().then(|| Pipelines::new(device, &layout, target_format, false)), device: quick, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
         Self::with(device, queue, std::sync::Arc::new(shared))
     }
 
@@ -403,6 +473,9 @@ impl ImageRenderer {
             mask_texture,
             mask_view,
             mask_size: (1, 1),
+            spots: AtomicBool::new(false),
+            scope_spots: AtomicBool::new(false),
+            before_spots: AtomicBool::new(false),
             draft: None,
             offscreen: None,
         };
@@ -631,7 +704,7 @@ impl ImageRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.shared.export_pipeline);
+            pass.set_pipeline(&self.shared.pipelines(uniforms).export);
             pass.set_bind_group(0, &export.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -760,6 +833,7 @@ impl ImageRenderer {
     /// Settings for the scopes' small rendering: the same as the viewport's, but always the
     /// whole cropped picture and always display-encoded.
     pub fn write_scope_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        self.scope_spots.store(has_spots(uniforms), Relaxed);
         queue.write_buffer(&self.scope_uniform_buf, 0, bytemuck::bytes_of(uniforms));
     }
 
@@ -776,20 +850,21 @@ impl ImageRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.shared.export_pipeline);
+        pass.set_pipeline(&self.shared.pipelines_for(&self.scope_spots).export);
         pass.set_bind_group(0, &self.scope_bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 
     /// Settings for the "before" half of the A/B split (the photo's defaults).
     pub fn write_before_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        self.before_spots.store(has_spots(uniforms), Relaxed);
         queue.write_buffer(&self.before_uniform_buf, 0, bytemuck::bytes_of(uniforms));
     }
 
     /// Draw the picture into a render pass (the window's), with the "before" settings for the A/B
     /// split when `before`.
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, before: bool) {
-        pass.set_pipeline(&self.shared.pipeline);
+        pass.set_pipeline(&self.shared.pipelines_for(if before { &self.before_spots } else { &self.spots }).window);
         pass.set_bind_group(0, if before { &self.before_bind_group } else { &self.bind_group }, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -833,7 +908,7 @@ impl ImageRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.shared.pipeline);
+        pass.set_pipeline(&self.shared.pipelines_for(&self.spots).window);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -933,6 +1008,15 @@ impl ImageRenderer {
     }
 
     pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
+        self.spots.store(has_spots(uniforms), Relaxed);
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(uniforms));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_spots_can_be_left_out() {
+        assert_eq!(include_str!("shader.wgsl").matches(super::WITHOUT_SPOTS[0]).count(), 1);
     }
 }

@@ -1616,7 +1616,11 @@ impl App {
         theme::apply(egui_ctx);
         timing("start: fonts", t);
         let t = std::time::Instant::now();
-        let renderer = ImageRenderer::new(&render_state.device, &render_state.queue, render_state.target_format);
+        let renderer = if render_state.adapter.get_info().backend == wgpu::Backend::Dx12 {
+            ImageRenderer::new_quick(&render_state.device, &render_state.queue, render_state.target_format)
+        } else {
+            ImageRenderer::new(&render_state.device, &render_state.queue, render_state.target_format)
+        };
         render_state.renderer.write().callback_resources.insert(renderer);
         let scopes = scopes::Scopes::new(&render_state.device, render_state.target_format);
         render_state.renderer.write().callback_resources.insert(scopes);
@@ -2728,6 +2732,7 @@ impl App {
             let (width, height) = self.output_size(loaded);
             let thumb_h = 200u32;
             let thumb_w = ((width as f32 * thumb_h as f32 / height.max(1) as f32).round() as u32).max(1);
+            self.sync_heal();
             let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
             let rs = &self.render_state;
             let renderer = rs.renderer.read();
@@ -2757,6 +2762,7 @@ impl App {
         let loaded = self.loaded.as_ref()?;
         let (width, height) = self.output_size(loaded);
         let (w, h) = autowb::probe_size(width, height, long);
+        self.sync_heal();
         let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
         let rs = &self.render_state;
         let renderer = rs.renderer.read();
@@ -2829,6 +2835,7 @@ impl App {
         if width < 4 * PATCH || height < 4 * PATCH {
             return 0.0;
         }
+        self.sync_heal();
         let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
         let c = self.crop_region();
         let (pw, ph) = (PATCH as f32 / width as f32, PATCH as f32 / height as f32);
@@ -3068,6 +3075,7 @@ impl App {
             let (width, height) = self.output_size(loaded);
             let thumb_h = 200u32;
             let thumb_w = ((width as f32 * thumb_h as f32 / height.max(1) as f32).round() as u32).max(1);
+            self.sync_heal();
             let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
             let rendered = {
                 let rs = &self.render_state;
@@ -3352,8 +3360,8 @@ impl App {
     fn uniforms(&self, loaded: &Loaded, view: [f32; 4], shader_encodes_srgb: bool) -> Uniforms {
         self.measure_scene(loaded);
         let mut u = self.uniforms_with(loaded, view, shader_encodes_srgb, &self.adjust, self.tint, self.sharpen, self.presence, &self.lens);
-        // Only gains worked out for the spots as they are now (a spot changed since the last
-        // `sync_heal` uses the shader's own estimate until the next frame).
+        // Only gains worked out for the spots as they are now: call `sync_heal` first, or a spot
+        // changed since the last one is copied without being matched to its surroundings.
         let grids = self.heal_grids.borrow();
         let current: Vec<Option<&spots::HealGrid>> = (0..self.spots.len().min(spots::MAX_SPOTS))
             .map(|i| grids.get(i).and_then(|g| g.as_ref()).filter(|g| !self.spots[i].clone && g.key == spots::heal_key(&self.spots, i, &self.spot_preview)))
@@ -3938,6 +3946,7 @@ impl App {
 
         // Draw the whole straightened picture, then the frame over it.
         let span = span_for(self.angle);
+        self.sync_heal();
         if let Some(loaded) = &self.loaded {
             let renderer = self.render_state.renderer.read();
             if let Some(res) = renderer.callback_resources.get::<ImageRenderer>() {
@@ -4868,7 +4877,8 @@ impl App {
 
     /// Work out the healing gains of Heal spots that are new or have changed (reusing any
     /// already worked out for the same spot, if it only moved in the list) and upload them
-    /// to the spot's atlas slot. Called once a frame, before anything holds the renderer.
+    /// to the spot's atlas slot. Called before anything is drawn, while nothing holds the
+    /// renderer; it costs nothing when no spot has changed.
     fn sync_heal(&self) {
         freeze::step("sync heal");
         if self.loaded.is_none() || self.spot_preview.width == 0 {
@@ -6265,6 +6275,7 @@ impl App {
         freeze::step("feed scopes");
         let Some(loaded) = &self.loaded else { return };
         let c = self.crop_region();
+        self.sync_heal();
         let uniforms = self.uniforms(loaded, [c[2], c[3], c[0] + 0.5 * c[2], c[1] + 0.5 * c[3]], true);
         let renderer = self.render_state.renderer.read();
         if let (Some(image), Some(scopes)) = (renderer.callback_resources.get::<ImageRenderer>(), renderer.callback_resources.get::<scopes::Scopes>()) {
@@ -9392,6 +9403,8 @@ impl App {
         let clamp_axis = |c: f32, s: f32| if s >= 1.0 { 0.5 } else { c.clamp(0.5 * s, 1.0 - 0.5 * s) };
         self.center = egui::vec2(clamp_axis(self.center.x, scale.x), clamp_axis(self.center.y, scale.y));
 
+        // A spot dragged or painted just now is healed in this very frame.
+        self.sync_heal();
         // Stage 2 input: a handful of floats. This is all a slider movement costs.
         let renderer = self.render_state.renderer.read();
         if let Some(res) = renderer.callback_resources.get::<ImageRenderer>() {

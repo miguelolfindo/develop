@@ -16,7 +16,7 @@ const LIMIT: Duration = Duration::from_secs(300);
 
 /// The GPU, set up as eframe would for a window (same limits), but without one.
 fn gpu() -> Option<egui_wgpu::RenderState> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY), ..Default::default() });
     let adapter = pollster_block(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,

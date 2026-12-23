@@ -477,95 +477,9 @@ fn spot_distance(i: i32, p: vec2<f32>, aspect: f32) -> f32 {
     return best;
 }
 
-// The stored picture at `uv` with the Clone spots before spot `upto` applied: what a later
-// spot copies from and, when it heals, measures its surroundings on. So cloning out an
-// awkward edge first and healing over it afterwards works: the heal sees
-// the cloned edge, not the original. (Earlier Heal spots are not seen by later spots.)
-fn cloned_at(uv: vec2<f32>, lod: f32, upto: i32, aspect: f32) -> vec3<f32> {
-    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod - params.straighten.w).rgb;
-    for (var j = 0; j < upto; j++) {
-        let b = params.spot_b[j];
-        let box = params.spot_box[j];
-        if (b.w < 0.5 || uv.x < box.x || uv.y < box.y || uv.x > box.z || uv.y > box.w) {
-            continue;
-        }
-        let dist = spot_distance(j, uv, aspect) / b.x;
-        if (dist >= 1.0) {
-            continue;
-        }
-        let a = params.spot_a[j];
-        let mask = (1.0 - smoothstep(1.0 - max(b.y, 0.02), 1.0, dist)) * b.z;
-        c = mix(c, textureSampleLevel(raw_texture, texture_sampler, uv + a.zw - a.xy, lod - params.straighten.w).rgb, mask);
-    }
-    return c;
-}
-
-// Healing, as a stand-in until the processor has worked out the spot's gains across its
-// whole shape (spots::HealGrid, normally ready by the next frame): how much brighter (per
-// colour) the target's surroundings are than the source's, seen from `uv`. Eight directions are read at 1.35 brush radii, at a level of detail that
-// averages over a fair part of the band; directions that land on the spot itself (its
-// blemish) count less the deeper they are in, and where most of them do (inside a wide
-// painted patch) a second ring further out takes over. The ratios are blended in log space,
-// then blended again with readings far from that first blend turned down, so a branch or
-// an edge next to the spot does not darken or tint the whole patch. As `uv` moves, the
-// readings move with it, so a gradient across the spot is carried smoothly through it.
-fn heal_gain(i: i32, uv: vec2<f32>, off: vec2<f32>, r: f32, aspect: f32, height: f32) -> vec3<f32> {
-    let lod = max(log2(r * height * 0.5), 0.0);
-    var logs: array<vec3<f32>, 16>;
-    var ws: array<f32, 16>;
-    var count = 0;
-    var near = 0.0;
-    for (var ring = 0; ring < 2; ring++) {
-        // The outer ring only matters where the inner one found little outside the spot.
-        let share = select(1.0, clamp(1.0 - near / 2.0, 0.0, 1.0), ring == 1);
-        if (share <= 0.0) {
-            break;
-        }
-        let reach = select(1.35, 2.7, ring == 1) * r;
-        for (var k = 0; k < 8; k++) {
-            let angle = (f32(k) + 0.5 * f32(ring)) * 0.7853982;
-            let q = uv + vec2<f32>(cos(angle) / aspect, sin(angle)) * reach;
-            let w = share * smoothstep(1.05, 1.3, spot_distance(i, q, aspect) / r);
-            if (w <= 0.0) {
-                continue;
-            }
-            let t = cloned_at(q, lod, i, aspect);
-            let s = cloned_at(q + off, lod, i, aspect);
-            let ratio = clamp((t + vec3<f32>(0.002)) / (s + vec3<f32>(0.002)), vec3<f32>(0.25), vec3<f32>(4.0));
-            logs[count] = log(ratio);
-            ws[count] = w;
-            count++;
-            if (ring == 0) {
-                near += w;
-            }
-        }
-    }
-    var sum = vec3<f32>(0.0);
-    var weights = 0.0;
-    for (var k = 0; k < count; k++) {
-        sum += ws[k] * logs[k];
-        weights += ws[k];
-    }
-    if (weights < 1e-3) {
-        return vec3<f32>(1.0);
-    }
-    // Two rounds of turning down the readings that disagree with the blend.
-    for (var round = 0; round < 2; round++) {
-        let centre = sum / weights;
-        sum = vec3<f32>(0.0);
-        weights = 0.0;
-        for (var k = 0; k < count; k++) {
-            let d = logs[k] - centre;
-            let w = ws[k] * exp(-dot(d, d) / 0.02);
-            sum += w * logs[k];
-            weights += w;
-        }
-        if (weights < 1e-4) {
-            return exp(centre);
-        }
-    }
-    return exp(sum / weights);
-}
+// Off in the version for photos without spots, which is much quicker to compile (`WITHOUT_SPOTS`
+// in pipeline.rs swaps this line).
+const WITH_SPOTS: bool = true;
 
 // The stored picture at `uv`, with the spots healed or cloned in. Everything that reads the
 // picture goes through this, so later adjustments (sharpening, clarity, dehaze) see the
@@ -796,42 +710,71 @@ fn noise_at(l: f32, lod: f32) -> f32 {
     return sqrt(v) / exp2(lod);
 }
 
+// Each spot covering `uv` copies from its source, where the Clone spots before it are applied
+// first: cloning out an awkward edge and healing over it afterwards works, as the heal sees the
+// cloned edge, not the original. (Earlier Heal spots are not seen by later spots.)
+// Written as one pass that turns aside to a spot's source and comes back, not as a loop inside a
+// loop: this is copied into every place that reads the picture, and the compiler Windows uses for
+// DirectX took minutes over the nested form.
 fn raw_at(uv: vec2<f32>, lod: f32) -> vec3<f32> {
-    var c = textureSampleLevel(raw_texture, texture_sampler, uv, lod - params.straighten.w).rgb;
+    let level = lod - params.straighten.w;
+    var c = textureSampleLevel(raw_texture, texture_sampler, uv, level).rgb;
     let n = i32(params.spot_info.x);
-    if (n == 0) {
+    if (!WITH_SPOTS || n == 0) {
         return c;
     }
     let size = picture_size();
     let aspect = size.x / size.y;
-    for (var i = 0; i < n; i++) {
-        let box = params.spot_box[i];
-        if (uv.x < box.x || uv.y < box.y || uv.x > box.z || uv.y > box.w) {
-            continue;
-        }
-        let a = params.spot_a[i];
-        let b = params.spot_b[i];
-        let dist = spot_distance(i, uv, aspect) / b.x;
-        if (dist >= 1.0) {
-            continue;
-        }
-        let soft = max(b.y, 0.02);
-        let mask = (1.0 - smoothstep(1.0 - soft, 1.0, dist)) * b.z;
-        let off = a.zw - a.xy;
-        var s = cloned_at(uv + off, lod, i, aspect);
-        if (b.w < 0.5) {
-            if (params.spot_c[i].z > 0.5) {
+    // The spot whose source is being worked out (-1: none), how strongly it covers `uv`, and its
+    // source so far.
+    var copying = -1;
+    var cover = 0.0;
+    var s = vec3<f32>(0.0);
+    var at = uv;
+    var i = 0;
+    loop {
+        if (copying >= 0 && i >= copying) {
+            // The source is complete: heal it, blend it in, and carry on with the next spot.
+            if (params.spot_b[copying].w < 0.5 && params.spot_c[copying].z > 0.5) {
                 // Worked out across the whole shape on the processor (spots::HealGrid).
-                let g = params.spot_g[i];
-                let t = params.spot_t[i];
+                let g = params.spot_g[copying];
+                let t = params.spot_t[copying];
                 let node = clamp((uv - g.xy) * g.zw, vec2<f32>(0.0), t.zw);
                 let atlas = vec2<f32>(textureDimensions(heal_atlas, 0));
                 s *= exp(textureSampleLevel(heal_atlas, texture_sampler, t.xy + node / atlas, 0.0).rgb);
-            } else {
-                s *= heal_gain(i, uv, off, b.x, aspect, size.y);
             }
+            c = mix(c, s, cover);
+            at = uv;
+            i = copying + 1;
+            copying = -1;
         }
-        c = mix(c, s, mask);
+        if (i >= n) {
+            break;
+        }
+        let spot = i;
+        i++;
+        let box = params.spot_box[spot];
+        let b = params.spot_b[spot];
+        if ((copying >= 0 && b.w < 0.5) || at.x < box.x || at.y < box.y || at.x > box.z || at.y > box.w) {
+            continue;
+        }
+        let dist = spot_distance(spot, at, aspect) / b.x;
+        if (dist >= 1.0) {
+            continue;
+        }
+        let mask = (1.0 - smoothstep(1.0 - max(b.y, 0.02), 1.0, dist)) * b.z;
+        let a = params.spot_a[spot];
+        let source = at + (a.zw - a.xy);
+        let there = textureSampleLevel(raw_texture, texture_sampler, source, level).rgb;
+        if (copying >= 0) {
+            s = mix(s, there, mask);
+        } else {
+            copying = spot;
+            cover = mask;
+            s = there;
+            at = source;
+            i = 0;
+        }
     }
     return c;
 }
@@ -861,15 +804,20 @@ fn local_ratio(uv: vec2<f32>, cam: vec3<f32>) -> f32 {
     let own = rough_luma(cam);
     // The pixel itself gets a small vote so the sum can never be empty.
     var acc = vec2<f32>(0.02 * own, 0.02);
-    acc += local_tap(uv, lod, 0.2, own);
-    acc += local_tap(uv + step * vec2<f32>(1.0, 0.0), lod, 0.12, own);
-    acc += local_tap(uv + step * vec2<f32>(-1.0, 0.0), lod, 0.12, own);
-    acc += local_tap(uv + step * vec2<f32>(0.0, 1.0), lod, 0.12, own);
-    acc += local_tap(uv + step * vec2<f32>(0.0, -1.0), lod, 0.12, own);
-    acc += local_tap(uv + step * vec2<f32>(0.7, 0.7), lod, 0.08, own);
-    acc += local_tap(uv + step * vec2<f32>(-0.7, 0.7), lod, 0.08, own);
-    acc += local_tap(uv + step * vec2<f32>(0.7, -0.7), lod, 0.08, own);
-    acc += local_tap(uv + step * vec2<f32>(-0.7, -0.7), lod, 0.08, own);
+    // The pixel, then its four sides, then its four corners.
+    for (var k = 0; k < 9; k++) {
+        let along = select(1.0, -1.0, (k & 1) == 0);
+        var at = vec2<f32>(0.0);
+        var weight = 0.2;
+        if (k > 4) {
+            at = vec2<f32>(0.7 * along, select(0.7, -0.7, k > 6));
+            weight = 0.08;
+        } else if (k > 0) {
+            at = select(vec2<f32>(0.0, along), vec2<f32>(along, 0.0), k < 3);
+            weight = 0.12;
+        }
+        acc += local_tap(uv + step * at, lod, weight, own);
+    }
     return acc.x / acc.y / own;
 }
 
@@ -1053,11 +1001,14 @@ fn axial_defringe(color: vec3<f32>, uv: vec2<f32>, footprint: f32, texels: vec2<
     }
     let lod = max(log2(max(footprint, 1.0)), 0.0);
     let step = vec2<f32>(1.5 * max(footprint, 1.0)) / texels;
-    let e = sqrt(rough_luma(raw_at(uv + vec2<f32>(step.x, 0.0), lod)));
-    let w = sqrt(rough_luma(raw_at(uv - vec2<f32>(step.x, 0.0), lod)));
-    let n = sqrt(rough_luma(raw_at(uv - vec2<f32>(0.0, step.y), lod)));
-    let s = sqrt(rough_luma(raw_at(uv + vec2<f32>(0.0, step.y), lod)));
-    let edge = smoothstep(0.03, 0.12, max(abs(e - w), abs(n - s)));
+    // Right minus left, and below minus above.
+    var across = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let along = select(1.0, -1.0, (k & 1) == 1);
+        let side = select(vec2<f32>(0.0, along), vec2<f32>(along, 0.0), k < 2);
+        across += side * sqrt(rough_luma(raw_at(uv + side * step, lod)));
+    }
+    let edge = smoothstep(0.03, 0.12, max(abs(across.x), abs(across.y)));
     let hsv = rgb_to_hsv(color);
     let purple = params.fringe.x * hue_match(hsv.x, mix(4.3, 5.6, params.fringe.y));
     let green = params.fringe.z * hue_match(hsv.x, mix(1.4, 2.6, params.fringe.w));
@@ -1153,8 +1104,12 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
             // Haze removal, strongest where the dark channel is high (bright, washed-out
             // areas such as sky) and nearly nothing in darker, clear parts of the scene.
             // Darkening the darker areas as the plain model does is too strong there.
-            let base = work_at(uv, min(shown, 3.5));
-            let low = work_at(uv, 3.5);
+            var base = vec3<f32>(0.0);
+            var low = vec3<f32>(0.0);
+            for (var k = 0; k < 2; k++) {
+                base = low;
+                low = work_at(uv, select(3.5, min(shown, 3.5), k == 0));
+            }
             let dark = clamp(min(low.r / airlight.r, min(low.g / airlight.g, low.b / airlight.b)), 0.0, 1.0);
             // Remove more haze when the photo's brightest areas are near-neutral (high
             // darkest channel on screen) and much less when they are strongly coloured.
@@ -1188,14 +1143,24 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
         }
     }
 
+    // Clarity's surroundings: a wide look for the lift, then a closer one for the contrast.
+    // `here` is the pixel at the level of detail of the last one.
+    var wide = 0.0;
+    var close = 0.0;
+    var here = 0.0;
+    for (var k = select(1, 0, p.y > 0.0); k < 2 && p.y != 0.0; k++) {
+        here = perceived(work_at(uv, select(min(shown, CLARITY_LOD), 0.0, k == 0)));
+        wide = close;
+        close = edge_aware_surroundings(uv, here, select(CLARITY_LOD - 1.0, CLARITY_LIFT_LOD, k == 0));
+    }
+
     // Positive Clarity also lifts everything that sits in darker
     // surroundings: on a backlit scene the foreground brightens a lot, the sky not at all.
     if (p.y > 0.0) {
-        let surroundings = edge_aware_surroundings(uv, perceived(work_at(uv, 0.0)), CLARITY_LIFT_LOD);
         // Both the surroundings and the pixel itself must be dark: sky next to a dark roof is
         // not lifted, so no bright halo forms around silhouettes.
         let own = perceived(color);
-        let shade = (1.0 - smoothstep(CLARITY_SHADE.x, CLARITY_SHADE.y, surroundings)) * (1.0 - smoothstep(CLARITY_OWN.x, CLARITY_OWN.y, own));
+        let shade = (1.0 - smoothstep(CLARITY_SHADE.x, CLARITY_SHADE.y, wide)) * (1.0 - smoothstep(CLARITY_OWN.x, CLARITY_OWN.y, own));
         // Only on low-key photos (dark median on screen); brighter ones are left alone.
         let low_key = clamp((CLARITY_LIFT_MEDIAN - params.scene.z) / 0.08, 0.0, 1.0);
         color *= exp2(CLARITY_LIFT * low_key * pow(p.y, 0.85) * shade);
@@ -1206,21 +1171,39 @@ fn presence(color_in: vec3<f32>, uv: vec2<f32>, footprint: f32, p: vec3<f32>) ->
     if (p.y != 0.0) {
         // The base is edge-aware: across a strong edge (dark roof against the sky) the other side
         // barely counts, so the dark side is not pushed into a black band.
-        let here = perceived(work_at(uv, min(shown, CLARITY_LOD)));
-        let detail = here - edge_aware_surroundings(uv, here, CLARITY_LOD - 1.0);
+        let detail = here - close;
         let mid_tones = smoothstep(0.05, 0.25, lp) * (1.0 - smoothstep(0.75, 0.98, lp));
         target_lp += CLARITY_STRENGTH * p.y * detail * mid_tones;
     }
     // Texture: fine detail, softened where it is already strong (edges, noise spikes).
     if (p.x != 0.0) {
         // The band between mip levels 1 and 3: finer than Clarity, coarser than Sharpening.
-        let detail = perceived(work_at(uv, clamp(shown, TEXTURE_FINE, TEXTURE_LOD))) - perceived(work_at(uv, TEXTURE_LOD));
+        var detail = 0.0;
+        for (var k = 0; k < 2; k++) {
+            let level = perceived(work_at(uv, select(TEXTURE_LOD, clamp(shown, TEXTURE_FINE, TEXTURE_LOD), k == 0)));
+            detail = select(detail - level, level, k == 0);
+        }
         // Much of the detail goes already at -50: the negative side ramps up faster.
         let amount = select(-TEXTURE_SOFTEN * pow(-p.x, 0.6), TEXTURE_STRENGTH * p.x, p.x > 0.0);
         target_lp += amount * detail / (1.0 + 6.0 * abs(detail));
     }
     let gain = clamp(max(target_lp, 0.0) / max(lp, 1.0e-3), 0.0, 3.0);
     return color * gain * gain;
+}
+
+// The stored picture where the lens put each colour.
+fn raw_at_places(lens: LensUv, lod: f32) -> vec3<f32> {
+    let together = all(lens.r == lens.g) && all(lens.b == lens.g);
+    var cam = vec3<f32>(0.0);
+    for (var k = 0; k < 3; k++) {
+        let place = select(select(lens.b, lens.r, k == 1), lens.g, k == 0);
+        let c = raw_at(place, lod);
+        if (together) {
+            return c;
+        }
+        cam = select(cam, c, vec3<bool>(k == 1, k == 0, k == 2));
+    }
+    return cam;
 }
 
 @fragment
@@ -1249,11 +1232,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let texels = picture_size();
     let footprint = max(length(dpdx(uv * texels)), length(dpdy(uv * texels)));
     let base_lod = max(log2(footprint), 0.0);
-    var cam = vec3<f32>(
-        raw_at(lens.r, base_lod).r,
-        raw_at(uv, base_lod).g,
-        raw_at(lens.b, base_lod).b,
-    );
+    // Read once, unless the lens correction puts the colours in different places.
+    var cam = raw_at_places(lens, base_lod);
     if (behind || d.x < 0.0 || d.y < 0.0 || d.x > 1.0 || d.y > 1.0) {
         discard;
     }

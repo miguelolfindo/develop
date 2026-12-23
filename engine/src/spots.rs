@@ -10,8 +10,8 @@
 //! photo.
 //!
 //! Healing needs to know how the surroundings of the target differ from those of the source.
-//! The shader measures that itself (`heal_gain` in shader.wgsl), at full resolution. Here, a
-//! small copy of the photo is used to choose a source automatically when a spot is placed.
+//! That is worked out here, on a small copy of the photo (see `HealGrid`), and so is the source
+//! chosen automatically when a spot is placed.
 
 pub use develop_core::spots::*;
 
@@ -453,7 +453,7 @@ impl Preview {
 
 /// Put `spots` into the shader's settings (as many as fit, oldest first). `aspect` is the
 /// picture's width / height; `grids` are the Heal spots' gains, in atlas slot `i` for spot
-/// `i` (a Heal spot without one falls back to the shader's own estimate).
+/// `i` (a Heal spot without one is copied as it is).
 pub fn fill_uniforms(spots: &[Spot], grids: &[Option<&HealGrid>], aspect: f32, u: &mut crate::pipeline::Uniforms) {
     let mut n = 0;
     let mut used = 0;

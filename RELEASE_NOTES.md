@@ -8,6 +8,10 @@ below.
 ### Changed
 - **Quicker sliders in the next phone apps.** The part of Develop they draw with now follows a slider
   with half the waiting. The phone apps are not released yet.
+- **Less work for the graphics card.** Drawing a photo while you edit takes less of the graphics card's
+  time, most of all with noise reduction or retouching.
+- **Retouching follows your hand.** While you drag or paint a heal spot, it is matched to its
+  surroundings at once; before, the match was a rough guess until you stopped.
 
 
 ### Fixed
@@ -21,6 +25,10 @@ below.
   pixels wide, couldn't be opened.
 - **Right colours in more DNGs.** Some three-colour DNGs, such as stitched panoramas, store their colours
   along a curve. Develop now follows it; before, they looked pale and pink.
+- **Develop starts on Windows PCs without Vulkan.** Where the graphics card's driver offers only DirectX 12
+  (the top bar shows **DX12 Active**), starting could take many minutes and look frozen. It now takes
+  seconds. If the first photo you open has retouching, it can take about ten seconds more, or longer on
+  an older PC.
 
 
 ### Good to know
