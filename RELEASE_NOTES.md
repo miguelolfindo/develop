@@ -10,6 +10,9 @@ below.
   with half the waiting. The phone apps are not released yet.
 - **Less work for the graphics card.** Drawing a photo while you edit takes less of the graphics card's
   time, most of all with noise reduction or retouching.
+- **Heal from an area you already healed.** Each spot now builds on the photo as the spots before it left
+  it, however many there are. Before, a spot that copied from a healed area brought back what you had
+  removed there. Automatic sources are chosen on the retouched photo too.
 - **Retouching follows your hand.** While you drag or paint a heal spot, it is matched to its
   surroundings at once; before, the match was a rough guess until you stopped.
 
@@ -27,14 +30,16 @@ below.
   along a curve. Develop now follows it; before, they looked pale and pink.
 - **Develop starts on Windows PCs without Vulkan.** Where the graphics card's driver offers only DirectX 12
   (the top bar shows **DX12 Active**), starting could take many minutes and look frozen. It now takes
-  seconds. If the first photo you open has retouching, it can take about ten seconds more, or longer on
-  an older PC.
+  seconds. If the first photo you open has retouching, the photo shows at once and the retouching about
+  half a minute later, or longer on an older PC.
 
 
 ### Good to know
 - **Update Develop server to 0.6.5** too: the first two fixes are mostly in the server. An older server
   keeps working with this version, without them.
-- Apart from the DNGs above, your photos and edits look the same as in 0.6.3.
+- Photos where one spot copies from, or lies over, another can look different now, as each spot sees the
+  ones before it. Look over your heavily retouched photos before exporting them again.
+- Apart from those and the DNGs above, your photos and edits look the same as in 0.6.3.
 
 
 ### Installing

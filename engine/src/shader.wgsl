@@ -710,70 +710,100 @@ fn noise_at(l: f32, lod: f32) -> f32 {
     return sqrt(v) / exp2(lod);
 }
 
-// Each spot covering `uv` copies from its source, where the Clone spots before it are applied
-// first: cloning out an awkward edge and healing over it afterwards works, as the heal sees the
-// cloned edge, not the original. (Earlier Heal spots are not seen by later spots.)
-// Written as one pass that turns aside to a spot's source and comes back, not as a loop inside a
-// loop: this is copied into every place that reads the picture, and the compiler Windows uses for
-// DirectX took minutes over the nested form.
+// The picture with every spot applied in order: each copies from, and is healed into, the picture
+// as the spots before it left it, so a heal can take from an area that was itself healed.
+//
+// Worked out backwards, from the last spot to the first, following the colour to the places of the
+// stored picture it is made of: a spot covering a place hands its share on to its source, as the
+// spots before it left that, and what the spot lets through stays. Only soft edges and spots that
+// are not fully opaque split the colour; the source then waits its turn.
+// `Preview::retouched` in spots.rs does the same on the processor: change both together.
+// It is one plain loop as it is copied into every place that reads the picture, and the compiler
+// Windows uses for DirectX takes minutes over nested ones.
+const SPOTS_WAITING: i32 = 3; // as WAITING in spots.rs
+const SPOTS_SPLITS: i32 = 48; // as SPLITS in spots.rs
 fn raw_at(uv: vec2<f32>, lod: f32) -> vec3<f32> {
     let level = lod - params.straighten.w;
-    var c = textureSampleLevel(raw_texture, texture_sampler, uv, level).rgb;
     let n = i32(params.spot_info.x);
     if (!WITH_SPOTS || n == 0) {
-        return c;
+        return textureSampleLevel(raw_texture, texture_sampler, uv, level).rgb;
     }
     let size = picture_size();
     let aspect = size.x / size.y;
-    // The spot whose source is being worked out (-1: none), how strongly it covers `uv`, and its
-    // source so far.
-    var copying = -1;
-    var cover = 0.0;
-    var s = vec3<f32>(0.0);
-    var at = uv;
-    var i = 0;
+    var c = vec3<f32>(0.0);
+    // The place being followed, before which spot, and its share of the colour.
+    var at = vec3<f32>(uv, f32(n));
+    var share = vec3<f32>(1.0);
+    // Those waiting, the latest first. Not an array: graphics cards are several times slower with
+    // one. And only three: each more takes DirectX's compiler seconds.
+    var at_1 = vec3<f32>(0.0);
+    var at_2 = at_1;
+    var at_3 = at_1;
+    var share_1 = at_1;
+    var share_2 = at_1;
+    var share_3 = at_1;
+    var waiting = 0;
+    var splits = 0;
     loop {
-        if (copying >= 0 && i >= copying) {
-            // The source is complete: heal it, blend it in, and carry on with the next spot.
-            if (params.spot_b[copying].w < 0.5 && params.spot_c[copying].z > 0.5) {
-                // Worked out across the whole shape on the processor (spots::HealGrid).
-                let g = params.spot_g[copying];
-                let t = params.spot_t[copying];
-                let node = clamp((uv - g.xy) * g.zw, vec2<f32>(0.0), t.zw);
-                let atlas = vec2<f32>(textureDimensions(heal_atlas, 0));
-                s *= exp(textureSampleLevel(heal_atlas, texture_sampler, t.xy + node / atlas, 0.0).rgb);
+        if (at.z < 0.5) {
+            c += share * textureSampleLevel(raw_texture, texture_sampler, at.xy, level).rgb;
+            if (waiting == 0) {
+                break;
             }
-            c = mix(c, s, cover);
-            at = uv;
-            i = copying + 1;
-            copying = -1;
-        }
-        if (i >= n) {
-            break;
-        }
-        let spot = i;
-        i++;
-        let box = params.spot_box[spot];
-        let b = params.spot_b[spot];
-        if ((copying >= 0 && b.w < 0.5) || at.x < box.x || at.y < box.y || at.x > box.z || at.y > box.w) {
+            waiting--;
+            at = at_1;
+            at_1 = at_2;
+            at_2 = at_3;
+            share = share_1;
+            share_1 = share_2;
+            share_2 = share_3;
             continue;
         }
-        let dist = spot_distance(spot, at, aspect) / b.x;
+        at.z -= 1.0;
+        let spot = i32(at.z);
+        let box = params.spot_box[spot];
+        if (at.x < box.x || at.y < box.y || at.x > box.z || at.y > box.w) {
+            continue;
+        }
+        let b = params.spot_b[spot];
+        let dist = spot_distance(spot, at.xy, aspect) / b.x;
         if (dist >= 1.0) {
             continue;
         }
-        let mask = (1.0 - smoothstep(1.0 - max(b.y, 0.02), 1.0, dist)) * b.z;
+        var mask = (1.0 - smoothstep(1.0 - max(b.y, 0.02), 1.0, dist)) * b.z;
+        // With more splits than fit (several soft edges or see-through spots on one place), only the stronger part goes on.
+        if (waiting == SPOTS_WAITING || splits == SPOTS_SPLITS) {
+            mask = step(0.5, mask);
+        }
+        if (mask == 0.0) {
+            continue;
+        }
+        var part = share * mask;
+        if (b.w < 0.5 && params.spot_c[spot].z > 0.5) {
+            // Worked out across the whole shape on the processor (spots::HealGrid).
+            let g = params.spot_g[spot];
+            let t = params.spot_t[spot];
+            let node = clamp((at.xy - g.xy) * g.zw, vec2<f32>(0.0), t.zw);
+            let atlas = vec2<f32>(textureDimensions(heal_atlas, 0));
+            part *= exp(textureSampleLevel(heal_atlas, texture_sampler, t.xy + node / atlas, 0.0).rgb);
+        }
         let a = params.spot_a[spot];
-        let source = at + (a.zw - a.xy);
-        let there = textureSampleLevel(raw_texture, texture_sampler, source, level).rgb;
-        if (copying >= 0) {
-            s = mix(s, there, mask);
+        let source = vec3<f32>(at.xy + (a.zw - a.xy), at.z);
+        if (mask < 0.9995) {
+            // The source waits while what the spot lets through is followed: that is mostly done at
+            // once, so a chain of spots, each taking from the one before, needs one place at most.
+            at_3 = at_2;
+            at_2 = at_1;
+            at_1 = source;
+            share_3 = share_2;
+            share_2 = share_1;
+            share_1 = part;
+            waiting++;
+            splits++;
+            share *= 1.0 - mask;
         } else {
-            copying = spot;
-            cover = mask;
-            s = there;
             at = source;
-            i = 0;
+            share = part;
         }
     }
     return c;

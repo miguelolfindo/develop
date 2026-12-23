@@ -945,8 +945,9 @@ Remove dust spots, blemishes and small distractions. Click **Remove Spots** (or 
 - **H** hides the outlines; **Space**+drag (or the middle mouse button) pans; **Esc** deselects,
   then leaves the tool.
 
-Spots are layered in order: a Heal painted after a Clone copies from, and blends into, the cloned
-result, so you can clone out an awkward edge first and heal over it. Healing is worked out across
+Spots are layered in order: each copies from, and a Heal blends into, the photo as the spots before it
+left it. So you can heal from an area you already healed, or clone out an awkward edge first and heal
+over it. Healing is worked out across
 the whole painted shape, so wide patches blend smoothly. A photo can have up to 64 spots.
 
 ---
@@ -1256,9 +1257,10 @@ Other `--name value` options set sliders for testing.
 - **Graphics problems.** The top bar shows which graphics system Develop uses; updating the
   graphics driver usually helps. If the AI tools cause trouble, choose **The processor** under
   Settings, Graphics.
-- **A retouched photo is slow to appear right after starting.** Where the top bar shows
-  **DX12 Active**, Develop starts with what most photos need and gets the retouching ready in the
-  background. After that, photos open at their usual speed.
+- **Retouching is missing right after starting.** Where the top bar shows **DX12 Active**, Develop
+  starts with what most photos need and gets the retouching ready in the background, which can take
+  half a minute or more. Until then the photo says **Preparing retouching…** and shows without it; an
+  export waits for it.
 - **Dragging a slider feels slow.** In Settings, Speed, choose **Always faster**.
 - **macOS says the app is damaged or will not open.** See the README's
   [Installing on macOS](../README.md#installing-on-macos).

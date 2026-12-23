@@ -159,7 +159,7 @@ impl Preview {
     }
 
     /// Average colour of the band just outside a circle, in each of the `RING` directions.
-    fn ring(&self, cx: f32, cy: f32, radius: f32) -> [[f32; 3]; RING] {
+    fn ring(&self, cx: f32, cy: f32, radius: f32, layers: &[Layer]) -> [[f32; 3]; RING] {
         let aspect = self.aspect();
         let mut out = [[0.0f32; 3]; RING];
         for (k, slot) in out.iter_mut().enumerate() {
@@ -169,7 +169,7 @@ impl Preview {
             for dr in [1.1f32, 1.25, 1.4] {
                 for da in [-0.2f32, 0.0, 0.2] {
                     let a = (k as f32 + da) * std::f32::consts::TAU / RING as f32;
-                    let p = self.sample(cx + a.cos() * radius * dr / aspect, cy + a.sin() * radius * dr);
+                    let p = self.retouched([cx + a.cos() * radius * dr / aspect, cy + a.sin() * radius * dr], layers);
                     for ch in 0..3 {
                         sum[ch] += p[ch];
                     }
@@ -187,7 +187,8 @@ impl Preview {
     /// explain (healing carries the surroundings' brightness across, but whatever else is
     /// inside the source, such as a cloud, an edge or a speck, comes along), and with
     /// surroundings like the target's. A stroke is judged at up to eight points along it.
-    pub fn find_offset(&self, points: &[[f32; 2]], radius: f32) -> [f32; 2] {
+    /// All on the photo with `layers`, the spots there already (see `layers`).
+    pub fn find_offset(&self, points: &[[f32; 2]], radius: f32, layers: &[Layer]) -> [f32; 2] {
         let aspect = self.aspect();
         let log = |v: f32| (v + 0.002).ln();
         let luma = |ring: &[[f32; 3]; RING]| ring.map(|c| log(c[0] + c[1] + c[2]));
@@ -196,7 +197,7 @@ impl Preview {
         } else {
             (0..8).map(|i| points[i * (points.len() - 1) / 7]).collect()
         };
-        let targets: Vec<_> = picks.iter().map(|p| self.ring(p[0], p[1], radius)).collect();
+        let targets: Vec<_> = picks.iter().map(|p| self.ring(p[0], p[1], radius, layers)).collect();
         // Points inside a circle: centre, then rings at 0.3, 0.55 and 0.8 of the radius.
         let inside: Vec<(f32, f32)> = std::iter::once((0.0, 0.0))
             .chain([0.3f32, 0.55, 0.8].into_iter().flat_map(|rho| (0..12).map(move |k| (rho, k as f32 * std::f32::consts::TAU / 12.0))))
@@ -213,7 +214,7 @@ impl Preview {
                     predicted += w * l;
                     weights += w;
                 }
-                let p = self.sample(cx + theta.cos() * rho * radius / aspect, cy + theta.sin() * rho * radius);
+                let p = self.retouched([cx + theta.cos() * rho * radius / aspect, cy + theta.sin() * rho * radius], layers);
                 let d = log(p[0] + p[1] + p[2]) - predicted / weights;
                 sum += d * d;
             }
@@ -252,7 +253,7 @@ impl Preview {
                 let mut score = 0.0005 * distance;
                 for (p, target) in picks.iter().zip(&targets) {
                     let [cx, cy] = shifted(*p);
-                    let ring = self.ring(cx, cy, radius);
+                    let ring = self.ring(cx, cy, radius, layers);
                     let mut alike = 0.0;
                     for k in 0..RING {
                         for ch in 0..3 {
@@ -294,7 +295,7 @@ pub const HEAL_ATLAS: usize = HEAL_CELL * HEAL_SLOTS_X;
 /// the patch meets its surroundings at every point of its edge, however wide it is.
 #[derive(Clone)]
 pub struct HealGrid {
-    /// What it was worked out for (the spot and every Clone spot before it).
+    /// What it was worked out for (the spot and the spots before it that show in it).
     pub key: u64,
     pub nx: usize,
     pub ny: usize,
@@ -305,31 +306,127 @@ pub struct HealGrid {
     pub log: Vec<[f32; 3]>,
 }
 
-/// What a spot's healing depends on: its own shape, source and size, and the shape and source
-/// of every Clone spot before it (which a later Heal sees).
+/// As `SPOTS_WAITING` and `SPOTS_SPLITS` in the shader.
+const WAITING: usize = 3;
+const SPLITS: usize = 48;
+
+/// A box in texture coordinates (x0, y0, x1, y1).
+type Area = [f32; 4];
+
+fn bounds(spot: &Spot) -> Area {
+    spot.points().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+}
+
+fn grown(b: Area, by: f32, aspect: f32) -> Area {
+    [b[0] - by / aspect, b[1] - by, b[2] + by / aspect, b[3] + by]
+}
+
+/// The spacing of a Heal spot's grid nodes, in picture heights: a quarter of the radius, coarser
+/// if the shape is too big for one atlas slot.
+fn heal_step(spot: &Spot, b: Area, aspect: f32) -> f32 {
+    let extent = ((b[2] - b[0]) * aspect).max(b[3] - b[1]) + 2.0 * spot.radius;
+    (spot.radius / 4.0).max(extent / (HEAL_CELL - 5) as f32)
+}
+
+/// The spots before spot `i` that can show in it or in the surroundings it is healed into, itself
+/// or through each other, in order.
+fn seen_by(spots: &[Spot], i: usize, aspect: f32) -> Vec<usize> {
+    let mut areas: Vec<Area> = Vec::new();
+    // A spot reads its source, and its own place; a Heal also what surrounds both.
+    let reads = |s: &Spot, areas: &mut Vec<Area>| {
+        let b = bounds(s);
+        let around = if s.clone { s.radius } else { s.radius + 4.0 * heal_step(s, b, aspect) };
+        let b = grown(b, around, aspect);
+        let [dx, dy] = s.offset();
+        areas.push(b);
+        areas.push([b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy]);
+    };
+    reads(&spots[i], &mut areas);
+    let mut seen = Vec::new();
+    for j in (0..i).rev() {
+        let b = grown(bounds(&spots[j]), spots[j].radius, aspect);
+        if areas.iter().any(|a| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]) {
+            seen.push(j);
+            reads(&spots[j], &mut areas);
+        }
+    }
+    seen.reverse();
+    seen
+}
+
+/// What a spot's healing depends on: its own shape, source and size, and those of the spots
+/// before it that show in it.
 pub fn heal_key(spots: &[Spot], i: usize, preview: &Preview) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (preview.width, preview.height, preview.rgb.len()).hash(&mut h);
-    let mut add = |s: &Spot| {
+    for j in seen_by(spots, i, preview.aspect()).into_iter().chain([i]) {
+        let s = &spots[j];
         for p in s.points() {
             (p[0].to_bits(), p[1].to_bits()).hash(&mut h);
         }
         (s.sx.to_bits(), s.sy.to_bits(), s.radius.to_bits(), s.feather.to_bits(), s.opacity.to_bits(), s.clone).hash(&mut h);
-    };
-    for s in spots[..i].iter().filter(|s| s.clone) {
-        add(s);
     }
-    add(&spots[i]);
     h.finish()
 }
 
+/// A spot ready to be applied to the small copy of the photo.
+pub struct Layer<'a> {
+    spot: &'a Spot,
+    points: Vec<[f32; 2]>,
+    area: Area,
+    grid: Option<&'a HealGrid>,
+}
+
+impl<'a> Layer<'a> {
+    fn new(spot: &'a Spot, grid: Option<&'a HealGrid>, aspect: f32) -> Self {
+        Self { spot, points: spot.points().collect(), area: grown(bounds(spot), spot.radius, aspect), grid: grid.filter(|_| !spot.clone) }
+    }
+}
+
+impl HealGrid {
+    /// What the copied source is multiplied by at `t` (as the shader reads it from the atlas).
+    fn gain(&self, t: [f32; 2]) -> [f32; 3] {
+        let x = ((t[0] - self.origin[0]) / self.step[0]).clamp(0.0, (self.nx - 1) as f32);
+        let y = ((t[1] - self.origin[1]) / self.step[1]).clamp(0.0, (self.ny - 1) as f32);
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(self.nx - 1), (y0 + 1).min(self.ny - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let at = |x: usize, y: usize| self.log[y * self.nx + x];
+        let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        std::array::from_fn(|ch| ((a[ch] * (1.0 - fx) + b[ch] * fx) * (1.0 - fy) + (c[ch] * (1.0 - fx) + d[ch] * fx) * fy).exp())
+    }
+}
+
 impl Preview {
-    /// The photo at `t` with the given Clone spots applied, as the shader's `cloned_at` does.
-    fn layered(&self, t: [f32; 2], clones: &[(&Spot, Vec<[f32; 2]>, [f32; 4])]) -> [f32; 3] {
+    /// `spots` ready for `retouched`; `grids` are their healing gains, by spot.
+    pub fn layers<'a>(&self, spots: &'a [Spot], grids: &'a [Option<HealGrid>]) -> Vec<Layer<'a>> {
+        spots.iter().enumerate().map(|(i, s)| Layer::new(s, grids.get(i).and_then(Option::as_ref), self.aspect())).collect()
+    }
+
+    /// The photo at `t` with `layers` applied in order, each on top of those before it. The
+    /// shader's `raw_at` explains how: change both together.
+    pub fn retouched(&self, t: [f32; 2], layers: &[Layer]) -> [f32; 3] {
         let aspect = self.aspect();
-        let mut c = self.sample(t[0], t[1]);
-        for (s, points, b) in clones {
+        let mut c = [0.0f32; 3];
+        let (mut t, mut before, mut share) = (t, layers.len(), [1.0f32; 3]);
+        let mut waiting = [([0.0f32; 2], 0usize, [0.0f32; 3]); WAITING];
+        let (mut count, mut splits) = (0, 0);
+        loop {
+            if before == 0 {
+                let stored = self.sample(t[0], t[1]);
+                for ch in 0..3 {
+                    c[ch] += share[ch] * stored[ch];
+                }
+                if count == 0 {
+                    return c;
+                }
+                count -= 1;
+                (t, before, share) = waiting[count];
+                continue;
+            }
+            before -= 1;
+            let Layer { spot: s, points, area: b, grid } = &layers[before];
             if t[0] < b[0] || t[1] < b[1] || t[0] > b[2] || t[1] > b[3] {
                 continue;
             }
@@ -339,49 +436,40 @@ impl Preview {
             }
             let soft = s.feather.max(0.02);
             let x = ((dist - (1.0 - soft)) / soft).clamp(0.0, 1.0);
-            let mask = (1.0 - x * x * (3.0 - 2.0 * x)) * s.opacity;
+            let mut mask = (1.0 - x * x * (3.0 - 2.0 * x)) * s.opacity;
+            if count == WAITING || splits == SPLITS {
+                mask = if mask >= 0.5 { 1.0 } else { 0.0 };
+            }
+            if mask == 0.0 {
+                continue;
+            }
+            let gain = grid.map_or([1.0; 3], |g| g.gain(t));
             let [dx, dy] = s.offset();
-            let src = self.sample(t[0] + dx, t[1] + dy);
-            for ch in 0..3 {
-                c[ch] += (src[ch] - c[ch]) * mask;
+            let source = [t[0] + dx, t[1] + dy];
+            let part = std::array::from_fn(|ch| share[ch] * mask * gain[ch]);
+            if mask < 0.9995 {
+                waiting[count] = (source, before, part);
+                count += 1;
+                splits += 1;
+                share = share.map(|v| v * (1.0 - mask));
+            } else {
+                (t, share) = (source, part);
             }
         }
-        c
     }
 
-    /// Work out spot `i`'s healing gains (see `HealGrid`).
-    pub fn heal_grid(&self, spots: &[Spot], i: usize) -> HealGrid {
+    /// Work out spot `i`'s healing gains (see `HealGrid`). `grids`: those of the spots before it,
+    /// which it is healed on top of.
+    pub fn heal_grid(&self, spots: &[Spot], i: usize, grids: &[Option<HealGrid>]) -> HealGrid {
         let aspect = self.aspect();
         let spot = &spots[i];
         let r = spot.radius;
         let points: Vec<[f32; 2]> = spot.points().collect();
-        let clones: Vec<(&Spot, Vec<[f32; 2]>, [f32; 4])> = spots[..i]
-            .iter()
-            .filter(|s| s.clone)
-            .map(|s| {
-                let pts: Vec<[f32; 2]> = s.points().collect();
-                let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-                for p in &pts {
-                    for k in 0..2 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                    }
-                }
-                let reach = [s.radius / aspect, s.radius];
-                (s, pts, [lo[0] - reach[0], lo[1] - reach[1], hi[0] + reach[0], hi[1] + reach[1]])
-            })
-            .collect();
-        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for p in &points {
-            for k in 0..2 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        // Nodes a quarter of the radius apart (in picture heights), coarser if the shape is
-        // too big for one atlas slot; two nodes of margin outside the shape.
-        let extent = ((hi[0] - lo[0]) * aspect).max(hi[1] - lo[1]) + 2.0 * r;
-        let step = (r / 4.0).max(extent / (HEAL_CELL - 5) as f32);
+        let layers: Vec<Layer> = seen_by(spots, i, aspect).into_iter().map(|j| Layer::new(&spots[j], grids.get(j).and_then(Option::as_ref), aspect)).collect();
+        let area = bounds(spot);
+        let (lo, hi) = ([area[0], area[1]], [area[2], area[3]]);
+        // Two nodes of margin outside the shape.
+        let step = heal_step(spot, area, aspect);
         let margin = r + 2.0 * step;
         let origin = [lo[0] - margin / aspect, lo[1] - margin];
         let nx = ((((hi[0] - lo[0]) * aspect + 2.0 * margin) / step).ceil() as usize + 1).min(HEAL_CELL);
@@ -394,7 +482,7 @@ impl Preview {
             let mut sum = [0.0f32; 3];
             let d = 0.5 * step;
             for (ox, oy) in [(0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)] {
-                let p = self.layered([t[0] + ox / aspect, t[1] + oy], &clones);
+                let p = self.retouched([t[0] + ox / aspect, t[1] + oy], &layers);
                 for ch in 0..3 {
                     sum[ch] += p[ch] / 5.0;
                 }
@@ -488,4 +576,89 @@ pub fn fill_uniforms(spots: &[Spot], grids: &[Option<&HealGrid>], aspect: f32, u
         n += 1;
     }
     u.spot_info = [n as f32, 0.0, 0.0, 0.0];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spot(x: f32, sx: f32, clone: bool) -> Spot {
+        Spot { x, y: 0.5, sx, sy: 0.5, path: vec![], radius: 0.1, feather: 0.2, opacity: 1.0, clone }
+    }
+
+    /// Plain grey with a dark speck at (0.5, 0.5).
+    fn specked() -> Preview {
+        let (width, height) = (300, 100);
+        let rgb = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = ((i % width) as f32 + 0.5, (i / width) as f32 + 0.5);
+                [if (x - 150.0).hypot(y - 50.0) < 4.0 { 0.02 } else { 0.4 }; 3]
+            })
+            .collect();
+        Preview { width, height, rgb }
+    }
+
+    fn grids(p: &Preview, spots: &[Spot]) -> Vec<Option<HealGrid>> {
+        let mut grids = Vec::new();
+        for i in 0..spots.len() {
+            grids.push((!spots[i].clone).then(|| p.heal_grid(spots, i, &grids)));
+        }
+        grids
+    }
+
+    #[test]
+    fn spots_take_from_the_photo_as_the_ones_before_left_it() {
+        let p = specked();
+        for kinds in 0..8 {
+            // The speck is retouched, the next spot takes from there, and the last from that one.
+            let spots = [spot(0.5, 0.65, kinds & 1 > 0), spot(0.3, 0.5, kinds & 2 > 0), spot(0.1, 0.3, kinds & 4 > 0)];
+            let grids = grids(&p, &spots);
+            for x in [0.1, 0.3, 0.5] {
+                let c = p.retouched([x, 0.5], &p.layers(&spots, &grids));
+                assert!((c[0] - 0.4).abs() < 0.01, "kinds {kinds}, at {x}: {}", c[0]);
+            }
+            // In another order the speck is still there to be copied.
+            let spots = [spots[1].clone(), spots[0].clone()];
+            let grids = self::grids(&p, &spots);
+            assert!(p.retouched([0.3, 0.5], &p.layers(&spots, &grids))[0] < 0.1);
+        }
+    }
+
+    #[test]
+    fn healing_is_worked_out_again_only_when_a_spot_it_sees_changes() {
+        let p = specked();
+        let spots = [spot(0.5, 0.65, false), spot(0.3, 0.5, false), spot(0.1, 0.3, false), spot(0.9, 0.8, false)];
+        let key = |spots: &[Spot], i| heal_key(spots, i, &p);
+        let mut moved = spots.clone();
+        moved[0].sx = 0.7;
+        assert_ne!(key(&spots, 1), key(&moved, 1));
+        assert_ne!(key(&spots, 2), key(&moved, 2), "seen through the spot between");
+        assert_eq!(key(&spots, 3), key(&moved, 3));
+    }
+
+    #[test]
+    fn see_through_spots_down_a_chain_hide_the_speck() {
+        let p = specked();
+        let mut spots: Vec<Spot> = [(0.5, 0.65), (0.35, 0.5), (0.2, 0.35), (0.1, 0.2)].iter().map(|&(x, sx)| Spot { opacity: 0.8, ..spot(x, sx, false) }).collect();
+        let c = p.retouched([0.1, 0.5], &p.layers(&spots, &grids(&p, &spots)));
+        // The first lets a fifth of the speck through, and each after it takes four fifths of that.
+        assert!(c[0] > 0.33 && c[0] < 0.401, "{}", c[0]);
+        spots.iter_mut().for_each(|s| s.opacity = 1.0);
+        assert!((p.retouched([0.1, 0.5], &p.layers(&spots, &grids(&p, &spots)))[0] - 0.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn many_see_through_spots_end() {
+        let p = specked();
+        let spots: Vec<Spot> = (0..MAX_SPOTS).map(|i| Spot { opacity: 0.5, ..spot(0.5, 0.5 + 0.0005 * i as f32, true) }).collect();
+        let c = p.retouched([0.5, 0.4], &p.layers(&spots, &[]));
+        assert!(c.iter().all(|v| (0.0..=0.41).contains(v)));
+    }
+
+    #[test]
+    fn the_shader_has_the_same_limits() {
+        let shader = include_str!("shader.wgsl");
+        assert!(shader.contains(&format!("const SPOTS_WAITING: i32 = {WAITING};")));
+        assert!(shader.contains(&format!("const SPOTS_SPLITS: i32 = {SPLITS};")));
+    }
 }

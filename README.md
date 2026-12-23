@@ -108,8 +108,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   - **Retouch** (Q): click a dust spot or blemish to remove it, or paint over a longer
     one (a wire, a branch, a scratch). Develop picks a nearby area to copy from; **Heal**
     blends it into the surroundings, **Clone** copies it as it is. Spots are layered in
-    order: a Heal painted after a Clone copies from and blends into the cloned result, so
-    you can clone out an awkward edge first and heal over it. Drag either outline to move
+    order: each copies from the photo as the spots before it left it, so
+    you can heal from a healed area, or clone out an awkward edge first and heal over it. Drag either outline to move
     it; `[` `]` change the brush size, Shift+`[` `]` the feather, and each spot has its own
     opacity. Space+drag (or the middle button) pans, Delete removes the selected spot, H
     hides the outlines, Esc finishes. Spots are saved with the photo's other edits, can be

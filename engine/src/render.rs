@@ -257,7 +257,7 @@ impl<'a> Photo<'a> {
             if self.edit.spots[i].clone {
                 self.grids[i] = None;
             } else if self.grids[i].as_ref().map(|g| g.key) != Some(spots::heal_key(&self.edit.spots, i, &self.preview)) {
-                let grid = self.preview.heal_grid(&self.edit.spots, i);
+                let grid = self.preview.heal_grid(&self.edit.spots, i, &self.grids[..i]);
                 self.renderer.write_heal_grid(&gpu.queue, i, &grid);
                 self.grids[i] = Some(grid);
             }

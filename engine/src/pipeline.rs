@@ -166,6 +166,8 @@ struct Shared {
     whole: std::sync::OnceLock<Pipelines>,
     /// The same without spots, which compiles in a fraction of the time; only from `new_quick`.
     spotless: Option<Pipelines>,
+    /// While `new_quick` is still compiling `whole` in the background.
+    preparing: AtomicBool,
     /// For compiling `whole` later (`new_quick`).
     device: Option<std::sync::Arc<wgpu::Device>>,
     layout: wgpu::BindGroupLayout,
@@ -186,8 +188,11 @@ impl Shared {
         self.choose(has_spots(uniforms))
     }
 
+    /// The same for what is only shown and drawn again shortly: while the whole drawing code is
+    /// being compiled, the photo is drawn without its spots instead of keeping the window waiting
+    /// (see `ImageRenderer::preparing_spots`).
     fn pipelines_for(&self, spots: &AtomicBool) -> &Pipelines {
-        self.choose(spots.load(Relaxed))
+        self.choose(spots.load(Relaxed) && !self.preparing.load(Relaxed))
     }
 
     fn choose(&self, spots: bool) -> &Pipelines {
@@ -334,10 +339,24 @@ impl ImageRenderer {
     pub fn new_quick(device: &std::sync::Arc<wgpu::Device>, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
         let this = Self::prepare(device, queue, target_format, Some(device.clone()));
         let shared = this.shared.clone();
+        shared.preparing.store(true, Relaxed);
         std::thread::spawn(move || {
-            shared.whole();
+            // Also when it fails, so that the next drawing tries again.
+            struct Done(std::sync::Arc<Shared>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.preparing.store(false, Relaxed);
+                }
+            }
+            Done(shared).0.whole();
         });
         this
+    }
+
+    /// Spots are not shown yet, as the drawing code for them is still being compiled: draw again
+    /// shortly. What is read back (`render_full`, `render_view`) waits for them instead.
+    pub fn preparing_spots(&self) -> bool {
+        self.shared.preparing.load(Relaxed)
     }
 
     /// Everything but the whole drawing code; with `quick`, the version without spots.
@@ -411,7 +430,7 @@ impl ImageRenderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
-        let shared = Shared { whole: Default::default(), spotless: quick.is_some().then(|| Pipelines::new(device, &layout, target_format, false, true)), device: quick, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
+        let shared = Shared { whole: Default::default(), preparing: AtomicBool::new(false), spotless: quick.is_some().then(|| Pipelines::new(device, &layout, target_format, false, true)), device: quick, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
         Self::with(device, queue, std::sync::Arc::new(shared))
     }
 
@@ -956,6 +975,9 @@ impl ImageRenderer {
             self.offscreen = Some(Offscreen { size: (width, height), texture, view, readback, row_bytes });
         }
         self.write_uniforms(queue, uniforms);
+        if has_spots(uniforms) {
+            self.shared.whole();
+        }
         let Some(off) = &self.offscreen else { return Err("Nothing to draw on.".into()) };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
         {

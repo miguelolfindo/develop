@@ -2531,7 +2531,8 @@ impl App {
                             let mut spot = std::mem::take(&mut self.spot_brush.path);
                             spot.insert(0, [self.spot_brush.x, self.spot_brush.y]);
                             let radius = value.clamp(SPOT_MIN, SPOT_MAX);
-                            let [dx, dy] = self.spot_preview.find_offset(&spot, radius);
+                            self.sync_heal();
+                            let [dx, dy] = self.spot_preview.find_offset(&spot, radius, &self.spot_preview.layers(&self.spots, &self.heal_grids.borrow()));
                             let (x, y) = (spot[0][0], spot[0][1]);
                             self.spots.push(spots::Spot { x, y, sx: x + dx, sy: y + dy, path: spot[1..].to_vec(), radius, ..self.spot_brush.clone() });
                             self.spot_selected = Some(self.spots.len() - 1);
@@ -3056,9 +3057,15 @@ impl App {
         Some(outcome)
     }
 
+    /// The photo has spots that are not shown yet: just after starting with DirectX, while the
+    /// drawing code for them is still being compiled.
+    fn preparing_spots(&self) -> bool {
+        !self.spots.is_empty() && self.render_state.renderer.read().callback_resources.get::<ImageRenderer>().is_some_and(|r| r.preparing_spots())
+    }
+
     fn update_thumbnail(&mut self, ctx: &egui::Context) {
         let (Some(loaded), Some(defaults)) = (&self.loaded, &self.defaults) else { return };
-        if self.render.is_none() || self.loading.is_some() {
+        if self.render.is_none() || self.loading.is_some() || self.preparing_spots() {
             return;
         }
         let current = self.snapshot();
@@ -3945,6 +3952,9 @@ impl App {
         let finish = response.double_clicked() || (!ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
 
         // Draw the whole straightened picture, then the frame over it.
+        if self.preparing_spots() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         let span = span_for(self.angle);
         self.sync_heal();
         if let Some(loaded) = &self.loaded {
@@ -4899,7 +4909,7 @@ impl App {
                 continue;
             }
             let started = std::time::Instant::now();
-            let grid = grids.iter().flatten().find(|g| g.key == key).cloned().unwrap_or_else(|| self.spot_preview.heal_grid(&self.spots, i));
+            let grid = grids.iter().flatten().find(|g| g.key == key).cloned().unwrap_or_else(|| self.spot_preview.heal_grid(&self.spots, i, &fresh));
             if std::env::var_os("DEVELOP_DEBUG_HEAL").is_some() {
                 eprintln!("heal grid {i}: {} x {} in {:.1} ms", grid.nx, grid.ny, started.elapsed().as_secs_f64() * 1000.0);
             }
@@ -9341,7 +9351,7 @@ impl App {
             let map = self.spot_map(loaded, rect, view_px / (dims * zoom), cropped);
             // Space held (or the middle button) pans instead of painting.
             let pan = ui.input(|i| i.key_down(egui::Key::Space));
-            let mut io = SpotInput { spots: &mut self.spots, selected: &mut self.spot_selected, drag: &mut self.spot_drag, paint: &mut self.spot_paint };
+            let mut io = SpotInput { spots: &mut self.spots, selected: &mut self.spot_selected, drag: &mut self.spot_drag, paint: &mut self.spot_paint, grids: &self.heal_grids };
             io.handle(&self.spot_brush, &self.spot_preview, ui, &response, &map, pan);
         }
         // Guided Upright: drags draw guide lines.
@@ -9471,6 +9481,15 @@ impl App {
                 painter.rect_filled(back, 4.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
                 painter.galley(back.min + egui::vec2(6.0, 3.0), galley, theme::TEAL);
             }
+        }
+        if self.preparing_spots() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            // Below the retouch tool's own hint.
+            let painter = ui.painter().with_clip_rect(rect);
+            let galley = painter.layout_no_wrap("Preparing retouching…".to_owned(), theme::font(11.5), theme::TEXT);
+            let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 48.0 + galley.size().y * 0.5), galley.size() + egui::vec2(16.0, 8.0));
+            painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
+            painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
         }
         if self.wb_pick {
             let painter = ui.painter().with_clip_rect(rect);
@@ -10531,6 +10550,8 @@ struct SpotInput<'a> {
     /// The outline being dragged: spot, source rather than target, grab offset.
     drag: &'a mut Option<(usize, bool, [f32; 2])>,
     paint: &'a mut Option<Vec<[f32; 2]>>,
+    /// The healing of the spots there already, for choosing a new one's source.
+    grids: &'a std::cell::RefCell<Vec<Option<spots::HealGrid>>>,
 }
 
 impl SpotInput<'_> {
@@ -10613,7 +10634,7 @@ impl SpotInput<'_> {
         if points.len() > room {
             return;
         }
-        let [dx, dy] = preview.find_offset(&points, brush.radius);
+        let [dx, dy] = preview.find_offset(&points, brush.radius, &preview.layers(self.spots, &self.grids.borrow()));
         let (x, y) = (points[0][0], points[0][1]);
         self.spots.push(spots::Spot { x, y, sx: x + dx, sy: y + dy, path: points[1..].to_vec(), ..brush.clone() });
         *self.selected = Some(self.spots.len() - 1);
