@@ -119,7 +119,9 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target_format: wgpu::TextureFormat, spots: bool) -> Self {
+    /// `together`: both at once, for DirectX, which takes seconds over each. Never with OpenGL:
+    /// one thread at a time can use it, and wgpu panics in a thread kept waiting over a second.
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target_format: wgpu::TextureFormat, spots: bool, together: bool) -> Self {
         let mut source = std::borrow::Cow::Borrowed(include_str!("shader.wgsl"));
         if !spots {
             source = source.replace(WITHOUT_SPOTS[0], WITHOUT_SPOTS[1]).into();
@@ -146,7 +148,9 @@ impl Pipelines {
                 multiview: None,
             })
         };
-        // Side by side, as DirectX takes seconds over each.
+        if !together {
+            return Self { window: make(target_format), export: make(EXPORT_FORMAT) };
+        }
         std::thread::scope(|s| {
             let export = s.spawn(|| make(EXPORT_FORMAT));
             Self { window: make(target_format), export: export.join().unwrap() }
@@ -196,7 +200,7 @@ impl Shared {
     /// The whole drawing code: waits for it if it is being compiled, and compiles it here if that
     /// has not begun (or did not work out).
     fn whole(&self) -> &Pipelines {
-        self.whole.get_or_init(|| Pipelines::new(self.device.as_ref().expect("compiled in `new`"), &self.layout, self.target_format, true))
+        self.whole.get_or_init(|| Pipelines::new(self.device.as_ref().expect("compiled in `new`"), &self.layout, self.target_format, true, true))
     }
 }
 
@@ -320,12 +324,13 @@ fn wait_mapped(device: &wgpu::Device, buffer: &wgpu::Buffer) -> bool {
 impl ImageRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
         let this = Self::prepare(device, queue, target_format, None);
-        let _ = this.shared.whole.set(Pipelines::new(device, &this.shared.layout, target_format, true));
+        let _ = this.shared.whole.set(Pipelines::new(device, &this.shared.layout, target_format, true, false));
         this
     }
 
     /// Ready to draw photos without spots, with the rest compiled in the background: for DirectX,
-    /// whose compiler takes several times as long over the whole drawing code.
+    /// whose compiler takes several times as long over the whole drawing code. Only for DirectX, as
+    /// it compiles in several threads (see `Pipelines::new`).
     pub fn new_quick(device: &std::sync::Arc<wgpu::Device>, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
         let this = Self::prepare(device, queue, target_format, Some(device.clone()));
         let shared = this.shared.clone();
@@ -406,7 +411,7 @@ impl ImageRenderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
-        let shared = Shared { whole: Default::default(), spotless: quick.is_some().then(|| Pipelines::new(device, &layout, target_format, false)), device: quick, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
+        let shared = Shared { whole: Default::default(), spotless: quick.is_some().then(|| Pipelines::new(device, &layout, target_format, false, true)), device: quick, layout, sampler, table_sampler, target_format, blit_pipeline, blit_layout };
         Self::with(device, queue, std::sync::Arc::new(shared))
     }
 
