@@ -205,6 +205,16 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// What one tile of an export is drawn on and read back through.
+struct ExportTile {
+    size: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
 /// Wait until the GPU is done with `buffer` and it can be read; false when it can't be.
 fn wait_mapped(device: &wgpu::Device, buffer: &wgpu::Buffer) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -562,6 +572,103 @@ impl ImageRenderer {
         self.before_bind_group = self.make_bind_group(device, &self.before_uniform_buf);
     }
 
+    /// What `render_full` draws a `width` x `height` picture on, a tile at a time.
+    fn export_tile(&self, device: &wgpu::Device, width: u32, height: u32) -> ExportTile {
+        // Small pictures need no full tile (rows must stay a multiple of 256 bytes: 32 pixels).
+        let size = EXPORT_TILE.min(width.max(height).max(1).div_ceil(32) * 32);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("export tile"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: EXPORT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("export readback"),
+            size: (size * 8 * size) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("export uniforms"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = self.make_bind_group(device, &uniform_buf);
+        ExportTile { size, texture, view, readback, uniform_buf, bind_group }
+    }
+
+    /// Draw the tile at pixel `at` of a picture of `size` (see `render_full`) and copy it to where
+    /// `read_tile` reads it, once `encoder`'s work is submitted.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tile(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, export: &ExportTile, uniforms: &Uniforms, size: (u32, u32), region: [f32; 4], at: (u32, u32)) {
+        let ((width, height), (x0, y0), tile) = (size, at, export.size);
+        // The tile covers image pixels [x0, x0 + tile) x [y0, y0 + tile); whatever
+        // falls outside the picture is discarded by the shader and cropped in `read_tile`.
+        let mut u = *uniforms;
+        u.view = [
+            tile as f32 / width as f32 * region[2],
+            tile as f32 / height as f32 * region[3],
+            region[0] + (x0 as f32 + tile as f32 * 0.5) / width as f32 * region[2],
+            region[1] + (y0 as f32 + tile as f32 * 0.5) / height as f32 * region[3],
+        ];
+        u.basic[3] = 1.0; // the float target does not encode sRGB for us
+        queue.write_buffer(&export.uniform_buf, 0, bytemuck::bytes_of(&u));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("export pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &export.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.shared.export_pipeline);
+            pass.set_bind_group(0, &export.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture { texture: &export.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyBuffer { buffer: &export.readback, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(tile * 8), rows_per_image: Some(tile) } },
+            wgpu::Extent3d { width: tile, height: tile, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// Put the tile `draw_tile` drew at `at` in its place in `out`, the picture of `size`.
+    fn read_tile(device: &wgpu::Device, export: &ExportTile, size: (u32, u32), at: (u32, u32), out: &mut [u16]) -> Result<(), String> {
+        if !wait_mapped(device, &export.readback) {
+            return Err("The GPU could not hand the rendered image back.".into());
+        }
+        let ((width, height), (x0, y0), tile) = (size, at, export.size);
+        {
+            let data = export.readback.slice(..).get_mapped_range();
+            let texels: &[u16] = bytemuck::cast_slice(&data);
+            let copy_w = (width - x0).min(tile) as usize;
+            let copy_h = (height - y0).min(tile) as usize;
+            for ty in 0..copy_h {
+                let src = &texels[ty * tile as usize * 4..];
+                let dst = &mut out[((y0 as usize + ty) * width as usize + x0 as usize) * 3..][..copy_w * 3];
+                for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
+                    for c in 0..3 {
+                        let v = half::f16::from_bits(s[c]).to_f32();
+                        // NaN compares false both ways and so lands on 0.
+                        d[c] = if v >= 1.0 { 65535 } else if v > 0.0 { (v * 65535.0 + 0.5) as u16 } else { 0 };
+                    }
+                }
+            }
+        }
+        export.readback.unmap();
+        Ok(())
+    }
+
     /// Render `region` of the picture (x, y, width, height in the straightened frame, 0..1 =
     /// the whole picture) at `width` x `height` pixels
     /// with the given settings and read it back as sRGB-encoded 16-bit RGB, row-major.
@@ -575,107 +682,18 @@ impl ImageRenderer {
         height: u32,
         region: [f32; 4],
     ) -> Result<Vec<u16>, String> {
-        // Small pictures need no full tile (rows must stay a multiple of 256 bytes: 32 pixels).
-        let tile = EXPORT_TILE.min(width.max(height).max(1).div_ceil(32) * 32);
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("export tile"),
-            size: wgpu::Extent3d { width: tile, height: tile, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: EXPORT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let row_bytes = tile * 8;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("export readback"),
-            size: (row_bytes * tile) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("export uniforms"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = self.make_bind_group(device, &uniform_buf);
-
+        let export = self.export_tile(device, width, height);
+        let tile = export.size;
         let (w, h) = (width as usize, height as usize);
         let mut out = vec![0u16; w * h * 3];
         let mut y0 = 0u32;
         while y0 < height {
             let mut x0 = 0u32;
             while x0 < width {
-                // The tile covers image pixels [x0, x0 + tile) x [y0, y0 + tile); whatever
-                // falls outside the picture is discarded by the shader and cropped below.
-                let mut u = *uniforms;
-                u.view = [
-                    tile as f32 / width as f32 * region[2],
-                    tile as f32 / height as f32 * region[3],
-                    region[0] + (x0 as f32 + tile as f32 * 0.5) / width as f32 * region[2],
-                    region[1] + (y0 as f32 + tile as f32 * 0.5) / height as f32 * region[3],
-                ];
-                u.basic[3] = 1.0; // the float target does not encode sRGB for us
-                queue.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&u));
-
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("export") });
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("export pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &target_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    pass.set_pipeline(&self.shared.export_pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
-                    pass.draw(0..3, 0..1);
-                }
-                encoder.copy_texture_to_buffer(
-                    wgpu::ImageCopyTexture {
-                        texture: &target,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::ImageCopyBuffer {
-                        buffer: &readback,
-                        layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(tile) },
-                    },
-                    wgpu::Extent3d { width: tile, height: tile, depth_or_array_layers: 1 },
-                );
+                self.draw_tile(queue, &mut encoder, &export, uniforms, (width, height), region, (x0, y0));
                 queue.submit(Some(encoder.finish()));
-
-                let mapped = wait_mapped(device, &readback);
-                let slice = readback.slice(..);
-                if !mapped {
-                    return Err("The GPU could not hand the rendered image back.".into());
-                }
-                {
-                    let data = slice.get_mapped_range();
-                    let texels: &[u16] = bytemuck::cast_slice(&data);
-                    let copy_w = (width - x0).min(tile) as usize;
-                    let copy_h = (height - y0).min(tile) as usize;
-                    for ty in 0..copy_h {
-                        let src = &texels[ty * tile as usize * 4..];
-                        let dst = &mut out[((y0 as usize + ty) * w + x0 as usize) * 3..][..copy_w * 3];
-                        for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-                            for c in 0..3 {
-                                let v = half::f16::from_bits(s[c]).to_f32();
-                                // NaN compares false both ways and so lands on 0.
-                                d[c] = if v >= 1.0 { 65535 } else if v > 0.0 { (v * 65535.0 + 0.5) as u16 } else { 0 };
-                            }
-                        }
-                    }
-                }
-                readback.unmap();
+                Self::read_tile(device, &export, (width, height), (x0, y0), &mut out)?;
                 x0 += tile;
             }
             y0 += tile;
@@ -825,6 +843,13 @@ impl ImageRenderer {
     /// and settings as `draw`; what lies outside the picture or its crop is transparent. Needs a
     /// renderer made for `Rgba8Unorm`.
     pub fn render_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, uniforms: &Uniforms, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        self.render_view_and(device, queue, uniforms, width, height, None).map(|(view, _)| view)
+    }
+
+    /// `render_view`, and with it, in the same go, what `render_full` gives for the whole of a
+    /// `small` picture (its settings and size; no bigger than one tile): one wait for the GPU
+    /// instead of two, for following a slider.
+    pub fn render_view_and(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, uniforms: &Uniforms, width: u32, height: u32, small: Option<(&Uniforms, u32, u32)>) -> Result<(Vec<u8>, Option<Vec<u16>>), String> {
         let most = device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > most || height > most {
             return Err(format!("A picture of {width} x {height} can't be drawn."));
@@ -872,6 +897,11 @@ impl ImageRenderer {
             wgpu::ImageCopyBuffer { buffer: &off.readback, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(off.row_bytes), rows_per_image: Some(height) } },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
+        let small = small.filter(|&(_, w, h)| w > 0 && h > 0 && w.max(h) <= EXPORT_TILE).map(|(u, w, h)| {
+            let export = self.export_tile(device, w, h);
+            self.draw_tile(queue, &mut encoder, &export, u, (w, h), [0.0, 0.0, 1.0, 1.0], (0, 0));
+            (export, w, h)
+        });
         queue.submit(Some(encoder.finish()));
         if !wait_mapped(device, &off.readback) {
             return Err("The GPU could not hand the picture back.".into());
@@ -882,7 +912,15 @@ impl ImageRenderer {
             out.extend_from_slice(&line[..row]);
         }
         off.readback.unmap();
-        Ok(out)
+        let small = match small {
+            Some((export, w, h)) => {
+                let mut rgb = vec![0u16; (w * h * 3) as usize];
+                Self::read_tile(device, &export, (w, h), (0, 0), &mut rgb)?;
+                Some(rgb)
+            }
+            None => None,
+        };
+        Ok((out, small))
     }
 
     /// Stretch the picture `render_draft` drew over the canvas; false when there is none.

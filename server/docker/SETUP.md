@@ -170,7 +170,7 @@ rights beyond reading files). Optional `cpuset` and `mem_limit` lines are there 
 ## Details
 
 - The image is `ghcr.io/miguelolfindo/develop-server`, also on Docker Hub (`latest`, or a
-  version such as `0.6.4`), built for x86-64 (without AVX2, so small file-server processors run
+  version such as `0.6.5`), built for x86-64 (without AVX2, so small file-server processors run
   it) by this repository's "Server image" workflow from `server/docker/Dockerfile`.
 - Photo folders are found wherever they're mounted in the container (any mount outside the
   system's own folders and `/data`), or inside `/library`. They're shown by their folder name.

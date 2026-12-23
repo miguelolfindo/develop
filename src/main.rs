@@ -844,18 +844,18 @@ fn main() -> eframe::Result<()> {
         wgpu_options: egui_wgpu::WgpuConfiguration {
             // A 61 MP frame is 9504 px wide; wgpu's default limit is 8192. Ask for what the GPU has.
             device_descriptor: Arc::new(|adapter| {
-                let base = if adapter.get_info().backend == wgpu::Backend::Gl {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::default()
-                };
+                let required_limits = develop_engine::render::limits(adapter).unwrap_or_else(|e| {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title("Develop")
+                        .set_description(format!("Develop can't draw photos with this computer's graphics. Updating the graphics driver may help.\n\n{e}"))
+                        .show();
+                    std::process::exit(1)
+                });
                 wgpu::DeviceDescriptor {
                     label: Some("develop device"),
                     required_features: wgpu::Features::empty(),
-                    required_limits: wgpu::Limits {
-                        max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
-                        ..base
-                    },
+                    required_limits,
                 }
             }),
             ..Default::default()

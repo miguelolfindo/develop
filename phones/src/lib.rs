@@ -335,7 +335,8 @@ impl DrawnPhoto {
         PhotoInfo { as_shot_kelvin: photo.color.as_shot_kelvin, quarter_turns: self.quarter_turns, lens: photo.lens_name().map(str::to_owned), full_size: self.full_size }
     }
 
-    /// Give the photo these settings; the next `draw` shows them. Quick enough to follow a slider.
+    /// Give the photo these settings; the next `draw` shows them. While a slider is dragged, use
+    /// `draw_moving`.
     pub fn set_edits(&self, settings: Settings) -> Result<(), DrawError> {
         let saved = read(&settings)?;
         with_room(|| self.photo().set_edit(&self.gpu, Some(&saved), 0.0).map_err(failed))
@@ -347,6 +348,16 @@ impl DrawnPhoto {
     /// the picture (for the crop screen).
     pub fn draw(&self, area: Area, width: u32, height: u32, cropped: bool) -> Result<Drawn, DrawError> {
         let rgba = with_room(|| self.photo().render_view(&self.gpu, area.region(), width, height, cropped).map_err(failed))?;
+        Ok(Drawn { width, height, rgba })
+    }
+
+    /// `set_edits` and `draw` in one, for while a slider is being dragged: quicker, because the phone
+    /// waits for its graphics once instead of twice. The brightness the photo is judged by is that of
+    /// the step before, so when the slider comes to rest, call `set_edits` and `draw` for the exact
+    /// picture.
+    pub fn draw_moving(&self, settings: Settings, area: Area, width: u32, height: u32, cropped: bool) -> Result<Drawn, DrawError> {
+        let saved = read(&settings)?;
+        let rgba = with_room(|| self.photo().render_moving(&self.gpu, Some(&saved), area.region(), width, height, cropped).map_err(failed))?;
         Ok(Drawn { width, height, rgba })
     }
 
@@ -500,6 +511,20 @@ mod tests {
         assert_ne!(photo.draw_finished(None).unwrap().rgba, plain.rgba);
         let c = photo.crop();
         assert!(c.left > 0.0 && photo.crop_fits(c) && !photo.crop_fits(Area { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 }));
+        photo.set_edits(edit(&[])).unwrap();
+        assert_eq!(photo.draw_finished(None).unwrap().rgba, plain.rgba);
+        // A dragged slider: after the last step, the picture is the same as if it had never moved.
+        let whole = Area { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
+        let last = edit(&[("exposure", "0.8"), ("highlights", "-80"), ("shadows", "60")]);
+        photo.set_edits(last.clone()).unwrap();
+        let exact = photo.draw(whole, 200, 300, true).unwrap();
+        for exposure in ["-2", "0.1", "0.8"] {
+            let mut step = last.clone();
+            step.values.insert("exposure".into(), exposure.into());
+            photo.draw_moving(step, whole, 200, 300, true).unwrap();
+        }
+        photo.set_edits(last).unwrap();
+        assert_eq!(photo.draw(whole, 200, 300, true).unwrap(), exact);
         photo.set_edits(edit(&[])).unwrap();
         assert_eq!(photo.draw_finished(None).unwrap().rgba, plain.rgba);
         // A crop chosen on the frame comes back as chosen, whatever the turns.

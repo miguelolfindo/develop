@@ -8,7 +8,8 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
 - `Drawing`: the phone's graphics. Make one when the app starts and keep it.
 - `DrawnPhoto`: a photo opened from a raw's working copy (`open_working_copy`) or from the pixels of a
   JPEG, HEIC, PNG or TIFF (`open_picture`). `set_edits` takes the settings by name, `draw` gives the
-  pixels for the screen. The crop's limits and Upright are here as well.
+  pixels for the screen; `draw_moving` does both in one, faster, for a slider being dragged (finish
+  with the other two). The crop's limits and Upright are here as well.
 
 `src/lib.rs` says what each call does. AI Denoise and camera profiles installed on a computer stay on
 the computer: a phone draws such a photo without them, as a computer that hasn't got them does.
@@ -44,7 +45,8 @@ your `.cargo` folder and for this project's, with the character 0x1F between the
 `examples/draw.rs` draws photos with edits through these calls and saves them, on a computer, a phone or
 a simulator; compare the pictures it makes. Graphics chips round differently, so a few pixels at sharp
 edges differ by several levels; the overall colour must not. `examples/compare.rs` compares a raw drawn
-as the desktop does with its working copy drawn as a phone does.
+as the desktop does with its working copy drawn as a phone does. `examples/slide.rs` times a dragged
+slider.
 
 ## Lens profiles
 

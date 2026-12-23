@@ -26,7 +26,7 @@ fn gpu() -> Option<egui_wgpu::RenderState> {
         &wgpu::DeviceDescriptor {
             label: Some("develop device (no window)"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..wgpu::Limits::default() },
+            required_limits: develop_engine::render::limits(&adapter).ok()?,
         },
         None,
     ))

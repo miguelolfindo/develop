@@ -8,6 +8,22 @@ use crate::edit::{self, Adjust};
 use crate::pipeline::ImageRenderer;
 use crate::{color, crop, lens, masks, profile, raw, spots};
 
+/// What to ask of a graphics chip: the usual limits and the biggest pictures it takes; of a phone or
+/// a basic chip (OpenGL) that has less of something, what it has. An error when that is too little to
+/// draw with.
+pub fn limits(adapter: &wgpu::Adapter) -> Result<wgpu::Limits, String> {
+    let has = adapter.limits();
+    // The whole edit goes to the GPU in one block, which small graphics chips may not take.
+    let (needs, takes) = (std::mem::size_of::<crate::pipeline::Uniforms>() as u32, has.max_uniform_buffer_binding_size);
+    if takes < needs {
+        let info = adapter.get_info();
+        return Err(format!("{} ({:?}) is too limited ({takes} of {needs} bytes for the settings).", info.name, info.backend));
+    }
+    let usual = wgpu::Limits::default();
+    let limits = if usual.check_limits(&has) { usual } else { has.clone() };
+    Ok(wgpu::Limits { max_texture_dimension_2d: has.max_texture_dimension_2d, ..limits })
+}
+
 /// A GPU connection made without a window.
 pub struct Gpu {
     pub device: wgpu::Device,
@@ -37,21 +53,12 @@ impl Gpu {
         .ok_or("No graphics adapter was found.")?;
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
-        // The whole edit goes to the GPU in one block, which small graphics chips may not take.
-        let (needs, takes) = (std::mem::size_of::<crate::pipeline::Uniforms>() as u32, adapter.limits().max_uniform_buffer_binding_size);
-        if takes < needs {
-            return Err(format!("{name} is too limited ({takes} of {needs} bytes for the settings)."));
-        }
-        // The usual limits; on a phone that has less of something, what it has.
-        let mut limits = wgpu::Limits::default();
-        if !limits.check_limits(&adapter.limits()) {
-            limits = adapter.limits();
-        }
+        let limits = limits(&adapter)?;
         let (device, queue) = block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("develop engine"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..limits },
+                required_limits: limits,
             },
             None,
         ))
@@ -216,6 +223,12 @@ impl<'a> Photo<'a> {
     /// Put `saved` on the photo (None: as it opens, with no edit), for the next drawing. Only what
     /// the change touches is worked out again, so it can follow a slider.
     pub fn set_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32) -> Result<(), String> {
+        self.apply_edit(gpu, saved, exposure_shift);
+        self.measure_scene(gpu)
+    }
+
+    /// `set_edit` without measuring the photo's levels for it.
+    fn apply_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32) {
         // The photo as it opens, then its saved edit on top.
         let as_shot = self.color.as_shot_kelvin;
         self.adjust = Adjust { kelvin: as_shot, ..Adjust::default() };
@@ -272,7 +285,6 @@ impl<'a> Photo<'a> {
             let inside = self.frame().geometry().constrain(crop::to_display(self.edit.quarter_turns, self.edit.crop));
             self.edit.crop = crop::to_stored(self.edit.quarter_turns, inside);
         }
-        self.measure_scene(gpu)
     }
 
     /// Work the profile out again when it, the temperature or the shadow fade has changed.
@@ -285,22 +297,33 @@ impl<'a> Photo<'a> {
         }
     }
 
-    /// The photo's levels, measured on a small render with the tone sliders at zero.
-    fn measure_scene(&mut self, gpu: &Gpu) -> Result<(), String> {
+    /// What to draw to measure the photo's levels for the edit as it is, and at what size: a small
+    /// picture with the tone sliders at zero. None when they are measured already.
+    fn scene_wanted(&self) -> Option<(Box<crate::pipeline::Uniforms>, u32, u32)> {
         // Worked out from the edit alone, never from what was drawn before, so the same edit always
         // looks the same.
-        let (uniforms, (w, h)) = {
-            let frame = edit::Frame { scene: edit::SCENE_DEFAULT, scene2: SCENE2_DEFAULT, ..self.frame() };
-            (Box::new(frame.scene_uniforms(&self.adjust, self.edit.tint, &self.edit.lens)), frame.scene_size())
-        };
+        let frame = edit::Frame { scene: edit::SCENE_DEFAULT, scene2: SCENE2_DEFAULT, ..self.frame() };
+        let uniforms = Box::new(frame.scene_uniforms(&self.adjust, self.edit.tint, &self.edit.lens));
         if self.scene_for.as_ref().is_some_and(|(profile, u)| *profile == self.profile_choice && bytemuck::bytes_of(&**u) == bytemuck::bytes_of(&*uniforms)) {
-            return Ok(());
+            return None;
         }
-        let small = self.renderer.render_full(&gpu.device, &gpu.queue, &uniforms, w, h, [0.0, 0.0, 1.0, 1.0])?;
-        let (scene, scene2) = edit::scene_levels(&small);
+        let (w, h) = frame.scene_size();
+        Some((uniforms, w, h))
+    }
+
+    /// Take the levels from `small`, the picture `scene_wanted` asked for.
+    fn set_scene(&mut self, uniforms: Box<crate::pipeline::Uniforms>, small: &[u16]) {
+        let (scene, scene2) = edit::scene_levels(small);
         self.scene = scene.unwrap_or(edit::SCENE_DEFAULT);
         self.scene2 = scene2.unwrap_or(SCENE2_DEFAULT);
         self.scene_for = Some((self.profile_choice, uniforms));
+    }
+
+    /// Measure the photo's levels, unless they are for this edit already.
+    fn measure_scene(&mut self, gpu: &Gpu) -> Result<(), String> {
+        let Some((uniforms, w, h)) = self.scene_wanted() else { return Ok(()) };
+        let small = self.renderer.render_full(&gpu.device, &gpu.queue, &uniforms, w, h, [0.0, 0.0, 1.0, 1.0])?;
+        self.set_scene(uniforms, &small);
         Ok(())
     }
 
@@ -399,6 +422,25 @@ impl<'a> Photo<'a> {
             u.crop = EVERYTHING;
         }
         self.renderer.render_view(&gpu.device, &gpu.queue, &u, width, height)
+    }
+
+    /// `set_edit` and `render_view` in one, for a slider on the move: the picture is drawn with the
+    /// levels of the step before (hardly ever visible), while the ones for `saved` are measured in
+    /// the same go, so there is one wait for the GPU instead of two. Once the slider rests, draw
+    /// with `set_edit` and `render_view`: the levels are then ready, and the picture exact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_moving(&mut self, gpu: &Gpu, saved: Option<&Saved>, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
+        self.apply_edit(gpu, saved, 0.0);
+        let mut u = self.uniforms(Self::view(region));
+        if !cropped {
+            u.crop = EVERYTHING;
+        }
+        let wanted = self.scene_wanted();
+        let (view, small) = self.renderer.render_view_and(&gpu.device, &gpu.queue, &u, width, height, wanted.as_ref().map(|(u, w, h)| (&**u, *w, *h)))?;
+        if let (Some((uniforms, _, _)), Some(small)) = (wanted, small) {
+            self.set_scene(uniforms, &small);
+        }
+        Ok(view)
     }
 
     /// The finished picture's size at full resolution.
