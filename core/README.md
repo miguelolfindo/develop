@@ -5,9 +5,13 @@ The part of Develop that every app shares, the phone apps included:
 - the `.dvlp` edit file: reading and writing it, versions, and taking in an edit made on a phone
   (`src/dvlp.rs`, format in [docs/dvlp-v2.md](../docs/dvlp-v2.md));
 - the settings an edit holds (`edit`, `tone`, `transform`, `crop`, `lens`, `spots`, `masks`);
-- white balance (`src/color.rs`).
+- white balance (`src/color.rs`);
+- the library list and its file: searching, counting, and the copy of Develop server's list
+  that a phone or computer keeps (`src/library.rs`, `src/list_file.rs`, `src/phone_search.rs`);
+- the time as the server has it (`src/clock.rs`).
 
-It is plain Rust: nothing here opens a raw file or draws. The engine (`../engine`) builds on it.
+Nothing here opens a raw file or draws. It is plain Rust but for SQLite, which is built in and needs a C
+compiler. The engine (`../engine`) builds on it.
 
 The phone apps get these calls in one library with the drawing, `../phones`; the steps below also make
 one of `develop-core` alone. They call `src/phone.rs`. [UniFFI](https://mozilla.github.io/uniffi-rs) makes the Kotlin
@@ -21,7 +25,8 @@ Run these in the project folder. The library goes to `target/<target>/phones/`, 
 
 **Android** (64-bit ARM). Needs `rustup target add aarch64-linux-android` and an Android NDK. Set
 `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER` to the NDK's `aarch64-linux-android<API>-clang` (with
-`.cmd` on Windows), where `<API>` is the app's lowest Android version or older.
+`.cmd` on Windows), where `<API>` is the app's lowest Android version or older. Set
+`CC_aarch64_linux_android` to the same file, and `AR_aarch64_linux_android` to the NDK's `llvm-ar`.
 
 ```
 cargo rustc -p develop-core --lib --crate-type cdylib --features phones --profile phones --target aarch64-linux-android

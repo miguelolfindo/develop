@@ -1,10 +1,14 @@
 //! The library: folders the user adds, indexed in the background so photos can be found by
 //! keyword, person or file name wherever they are.
 //!
-//! The index lives in the settings folder (`library-index.tsv`) and only mirrors what is in the
+//! The index lives in the settings folder (`library.db`) and only mirrors what is in the
 //! photos and their `.dvlp` files: deleting it loses nothing, it is simply built again. Each
 //! photo's entry is kept while the photo file and its sidecar are unchanged (size and time), so
 //! a re-index after start-up only reads what changed.
+//!
+//! When the library is on Develop server, what the server's list says comes in too, every few
+//! seconds (see `ServerList`): photos and edits from other devices are found without waiting for
+//! this computer to come across them, and need not be read a second time.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use develop_engine::folders::{self, Dates};
 use develop_engine::library::{Photo, Stamp};
+use develop_engine::list_file::{Change, ListFile, Page};
 use develop_engine::search::{has_word, Asked};
 use eframe::egui;
 
@@ -144,6 +149,15 @@ struct Shared {
     pass_due: bool,
     /// It took longer than the search waited: search again.
     late: bool,
+    /// Folders where something changed here, to tell Develop server about.
+    news: std::collections::HashSet<PathBuf>,
+}
+
+impl Shared {
+    /// Something about this photo changed on this computer.
+    fn tell(&mut self, photo: &Path) {
+        self.news.extend(photo.parent().map(Path::to_path_buf));
+    }
 }
 
 /// The names and keywords of the library, counted (in the background) for the revision of the
@@ -158,6 +172,8 @@ struct Tags {
 pub struct Library {
     folders: Vec<PathBuf>,
     shared: Arc<Mutex<Shared>>,
+    /// Where the list is kept. (Locked before `shared` where both are.)
+    file: Arc<Mutex<ListFile>>,
     /// Faces and people found in the library's photos.
     pub people: Arc<Mutex<crate::people::People>>,
     /// Each photo's CLIP numbers (content search and keyword suggestions).
@@ -330,17 +346,29 @@ fn sort_groups_once(people: &mut crate::people::People) -> usize {
 /// A photo as the list has it: what is known, if the photo and its sidecar are unchanged; else
 /// read again from them (see `Photo::renewed`).
 fn entry_for(known: &Photos, photo: &Path, st: Stamp) -> Photo {
-    let mut p = Photo::renewed(known.photos.get(photo), st, || crate::settings::read_tags(photo), || crate::filmstrip::capture_date(photo));
+    let mut opened = false;
+    let mut p = Photo::renewed(known.photos().get(photo), st, || crate::settings::read_tags(photo), || {
+        opened = true;
+        crate::filmstrip::capture_date(photo)
+    });
     p.raw = develop_engine::files::is_raw(photo);
+    if opened {
+        // Camera and lens while the photo is being read anyway.
+        let i = std::panic::catch_unwind(|| develop_engine::files::tiff_info(photo)).ok().flatten().unwrap_or_default();
+        p.set_shot(i.make.as_deref().unwrap_or(""), i.model.as_deref().unwrap_or(""), i.lens_model.as_deref().unwrap_or(""));
+    }
     p
 }
 
-fn write_index(list: &Photos) {
-    if let Some(file) = index_file() {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+/// Write what changed in the list to its file.
+fn save_list(file: &Mutex<ListFile>, shared: &Mutex<Shared>) {
+    let Ok(mut file) = file.lock() else { return };
+    let changes = shared.lock().map(|mut s| s.list.changes()).unwrap_or_default();
+    if !changes.is_empty() && file.write(&changes).is_err() {
+        // (The disk is full, say: all of it another time.)
+        if let Ok(mut s) = shared.lock() {
+            s.list.touch_all();
         }
-        crate::settings::write_whole(&file, &list.write());
     }
 }
 
@@ -367,25 +395,37 @@ pub fn folder_list() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn index_file() -> Option<PathBuf> {
-    crate::settings::settings_dir().map(|d| d.join("library-index.tsv"))
+/// Open the list's file and read it. The one from before 0.6.6 is taken over.
+fn open_list() -> (ListFile, Photos) {
+    let Some(dir) = crate::settings::settings_dir() else { return (ListFile::in_memory(), Photos::default()) };
+    let _ = std::fs::create_dir_all(&dir);
+    let mut file = ListFile::open(&dir.join("library.db"));
+    let mut list: Photos = file.read().unwrap_or_default();
+    let before = dir.join("library-index.tsv");
+    if let Ok(text) = std::fs::read_to_string(&before) {
+        if list.photos().is_empty() {
+            list = Photos::read(&text);
+        }
+        if file.write(&list.changes()).is_err() {
+            list.touch_all();
+        } else if file.kept() {
+            let _ = std::fs::remove_file(before);
+        }
+    }
+    if let Some(d) = file.note("clock").and_then(|d| d.parse().ok()) {
+        develop_engine::clock::set_difference(d);
+    }
+    (file, list)
+}
+
+/// Each photo in the library's own index, with the size and time of its file.
+pub fn index_stamps() -> Vec<(PathBuf, u64, u64)> {
+    open_list().1.photos().iter().map(|(p, e)| (p.clone(), e.stamp.0, e.stamp.1)).collect()
 }
 
 /// The content key of each photo in the library's own index (see people::key), with where it was.
 pub fn index_paths() -> HashMap<String, PathBuf> {
-    let mut out = HashMap::new();
-    if let Some(text) = index_file().and_then(|f| std::fs::read_to_string(f).ok()) {
-        for line in text.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() >= 2 {
-                let path = PathBuf::from(f[0]);
-                if let Some(name) = path.file_name() {
-                    out.insert(format!("{}|{}", name.to_string_lossy(), f[1]), path.clone());
-                }
-            }
-        }
-    }
-    out
+    index_stamps().into_iter().filter_map(|(path, size, _)| Some((format!("{}|{size}", path.file_name()?.to_string_lossy()), path))).collect()
 }
 
 /// A photo found in a library folder, with what its folder's listing says about it and its
@@ -412,11 +452,16 @@ fn photos_under(start: Vec<PathBuf>, dates: &mut Dates<PathBuf>, only_new: bool,
 /// Look at the folders that changed since they were listed: photos just added are in the list at
 /// once, before the pass that finds their faces. Whether anything was different.
 fn catch_up(shared: &Mutex<Shared>) -> bool {
-    let mut dates = shared.lock().map(|s| s.dates.clone()).unwrap_or_default();
-    let changed = folders::changed(&dates, &|f: &PathBuf| f.clone());
+    let dates = shared.lock().map(|s| s.dates.clone()).unwrap_or_default();
+    look_in(shared, folders::changed(&dates, &|f: &PathBuf| f.clone()))
+}
+
+/// Look at these folders, and new ones inside them, now.
+fn look_in(shared: &Mutex<Shared>, changed: Vec<PathBuf>) -> bool {
     if changed.is_empty() {
         return false;
     }
+    let mut dates = shared.lock().map(|s| s.dates.clone()).unwrap_or_default();
     let (mut looked, before) = (changed.clone(), dates.len());
     let found = photos_under(changed, &mut dates, true, &mut Vec::new());
     if dates.len() > before {
@@ -426,23 +471,24 @@ fn catch_up(shared: &Mutex<Shared>) -> bool {
     let mut different = false;
     let mut present = std::collections::HashSet::new();
     for l in found {
-        let known = shared.lock().ok().and_then(|s| s.list.photos.get(&l.path).cloned());
+        let known = shared.lock().ok().and_then(|s| s.list.photos().get(&l.path).cloned());
         if known.as_ref().is_none_or(|k| k.stamp != l.stamp) {
-            let mut one = Photos::default();
-            one.photos.extend(known.map(|k| (l.path.clone(), k)));
+            let one = Photos::of(known.map(|k| (l.path.clone(), k)));
             let photo = entry_for(&one, &l.path, l.stamp);
             if let Ok(mut s) = shared.lock() {
-                s.list.photos.insert(l.path.clone(), photo);
+                s.list.put(l.path.clone(), photo);
                 s.noted.insert(l.path.clone());
+                s.tell(&l.path);
                 different = true;
             }
         }
         present.insert(l.path);
     }
     if let Ok(mut s) = shared.lock() {
-        let gone: Vec<PathBuf> = s.list.photos.keys().filter(|p| p.parent().is_some_and(|f| looked.contains(f)) && !present.contains(*p)).cloned().collect();
+        let gone: Vec<PathBuf> = s.list.photos().keys().filter(|p| p.parent().is_some_and(|f| looked.contains(f)) && !present.contains(*p)).cloned().collect();
         for p in gone {
-            s.list.photos.remove(&p);
+            s.list.take(&p);
+            s.tell(&p);
             s.noted.insert(p);
             different = true;
         }
@@ -450,6 +496,86 @@ fn catch_up(shared: &Mutex<Shared>) -> bool {
         s.revision += different as u64;
     }
     different
+}
+
+/// The library in the window, for what comes from Develop server and goes to it.
+#[derive(Clone)]
+pub struct ServerList {
+    shared: Arc<Mutex<Shared>>,
+    file: Arc<Mutex<ListFile>>,
+}
+
+static SERVER_LIST: Mutex<Option<ServerList>> = Mutex::new(None);
+
+
+impl ServerList {
+    pub fn current() -> Option<ServerList> {
+        SERVER_LIST.lock().ok()?.clone()
+    }
+
+    /// How far this computer is with the list of `server` (the library and the folders of it that
+    /// are here: with others it begins again).
+    pub fn at(&self, server: &str) -> String {
+        let Ok(file) = self.file.lock() else { return String::new() };
+        if file.note("server").as_deref() == Some(server) { file.note("at").unwrap_or_default() } else { String::new() }
+    }
+
+    /// Take in a page of the server's list. `here`: where a photo on the server is on this
+    /// computer. Gives the photos the server hasn't read itself yet.
+    pub fn take(&self, server: &str, page: &Page, here: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(PathBuf, String)> {
+        let clock = develop_engine::clock::server_says(page.now);
+        let mut unread = Vec::new();
+        let mut look: std::collections::HashSet<PathBuf> = Default::default();
+        // (A thousand at a time, so the window never waits long for the list.)
+        for part in page.changes.chunks(1000) {
+            let Ok(mut s) = self.shared.lock() else { return unread };
+            let mut different = false;
+            for change in part {
+                match change {
+                    Change::Photo(rel, theirs) => {
+                        let Some(path) = here(rel) else { continue };
+                        let mut theirs = theirs.clone();
+                        // Times are in seconds here.
+                        (theirs.stamp.1, theirs.stamp.2) = (theirs.stamp.1 / 1000, theirs.stamp.2 / 1000);
+                        if !theirs.shot_read {
+                            unread.push((path.clone(), rel.clone()));
+                        }
+                        // One just taken away here stays away.
+                        if !s.list.photos().contains_key(&path) && s.noted.contains(&path) {
+                            continue;
+                        }
+                        if let Some(p) = Photo::with_server(s.list.photos().get(&path), &theirs) {
+                            if s.indexing {
+                                s.noted.insert(path.clone());
+                            }
+                            s.list.put(path, p);
+                            different = true;
+                        }
+                    }
+                    // Gone, or no longer shown to phones: looked at here to know which.
+                    Change::Gone(rel) => look.extend(here(rel).filter(|p| s.list.photos().contains_key(p)).and_then(|p| p.parent().map(Path::to_path_buf))),
+                }
+            }
+            s.revision += different as u64;
+        }
+        look_in(&self.shared, look.into_iter().filter(|f| f.is_dir()).collect());
+        save_list(&self.file, &self.shared);
+        if let Ok(mut file) = self.file.lock() {
+            // (Last: a page that was only half taken in comes again.)
+            let _ = file.set_note("server", server).and_then(|()| file.set_note("at", &page.at)).and_then(|()| file.set_note("clock", &clock.to_string()));
+        }
+        unread
+    }
+
+    /// Folders where something changed on this computer since this was last asked.
+    pub fn news(&self) -> Vec<PathBuf> {
+        self.shared.lock().map(|mut s| std::mem::take(&mut s.news)).unwrap_or_default().into_iter().collect()
+    }
+
+    /// What this computer has read of a photo.
+    pub fn read_here(&self, photo: &Path) -> Option<Photo> {
+        self.shared.lock().ok()?.list.photos().get(photo).filter(|p| p.shot_read && p.stamp.1 > 0).cloned()
+    }
 }
 
 /// How long a search waits for photos just added; past that they come when they are read.
@@ -487,7 +613,7 @@ fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, qu
         // photos with all of them, without photos that merely look like the words.
         found.people_only = !hits.is_empty()
             && terms.iter().all(|t| {
-                hits.iter().filter_map(|(p, _)| s.list.photos.get(p)).any(|e| {
+                hits.iter().filter_map(|(p, _)| s.list.photos().get(p)).any(|e| {
                     e.people.iter().any(|p| {
                         let p = p.to_lowercase();
                         match t {
@@ -500,7 +626,7 @@ fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, qu
         found.photos = hits.iter().map(|(p, _)| p.clone()).collect();
         found.dates = hits.into_iter().filter(|(_, taken)| !taken.is_empty()).collect();
         if min_stars > 0 {
-            too_few_stars = s.list.photos.iter().filter(|(_, e)| e.rating < min_stars).map(|(p, _)| p.clone()).collect();
+            too_few_stars = s.list.photos().iter().filter(|(_, e)| e.rating < min_stars).map(|(p, _)| p.clone()).collect();
         }
     }
     found.by_words = found.photos.len();
@@ -521,7 +647,7 @@ fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, qu
         if let Ok(s) = crate::freeze::lock(shared, "the library index") {
             let by_content = found.photos.split_off(found.by_words);
             for p in by_content {
-                let Some(e) = s.list.photos.get(&p) else { continue };
+                let Some(e) = s.list.photos().get(&p) else { continue };
                 if !e.taken.is_empty() {
                     found.dates.insert(p.clone(), e.taken.clone());
                 }
@@ -539,7 +665,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
+        Self { folders: Vec::new(), shared: Default::default(), file: Arc::new(Mutex::new(ListFile::in_memory())), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -551,7 +677,7 @@ impl Library {
             .map(|t| t.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect())
             .unwrap_or_default();
         let t = Instant::now();
-        let list = index_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|text| Photos::read(&text)).unwrap_or_default();
+        let (file, list) = open_list();
         crate::timing("start: library index read", t);
         // (How long each part takes in a big library sets how far along each one is.)
         report(0.05, "people");
@@ -579,11 +705,18 @@ impl Library {
             }
             (!w.make.is_empty()).then_some(w)
         });
-        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), file: Arc::new(Mutex::new(file)), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders
+    }
+
+    /// This is the library in the window: what Develop server knows goes into it.
+    pub fn follow_server(&self) {
+        if let Ok(mut current) = SERVER_LIST.lock() {
+            *current = Some(ServerList { shared: self.shared.clone(), file: self.file.clone() });
+        }
     }
 
     fn save_folders(&self) {
@@ -777,7 +910,7 @@ impl Library {
     /// Capture dates the index knows for photos in `dir` (unchanged since they were indexed).
     pub fn dates_in(&self, dir: &Path) -> HashMap<PathBuf, String> {
         let Ok(s) = crate::freeze::lock(&self.shared, "the library index") else { return HashMap::new() };
-        s.list.photos.iter().filter(|(p, e)| p.parent() == Some(dir) && !e.taken.is_empty()).map(|(p, e)| (p.clone(), e.taken.clone())).collect()
+        s.list.photos().iter().filter(|(p, e)| p.parent() == Some(dir) && !e.taken.is_empty()).map(|(p, e)| (p.clone(), e.taken.clone())).collect()
     }
 
     /// A folder was moved from `from` to `to` (Move to…): faces, content and the index follow it
@@ -793,10 +926,12 @@ impl Library {
             p.save();
         }
         if let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") {
-            let moved: Vec<PathBuf> = s.list.photos.keys().filter(|p| crate::mover::relocated(p, from, to).is_some()).cloned().collect();
+            let moved: Vec<PathBuf> = s.list.photos().keys().filter(|p| crate::mover::relocated(p, from, to).is_some()).cloned().collect();
             for old in moved {
-                if let (Some(e), Some(new)) = (s.list.photos.remove(&old), crate::mover::relocated(&old, from, to)) {
-                    s.list.photos.insert(new, e);
+                if let (Some(e), Some(new)) = (s.list.take(&old), crate::mover::relocated(&old, from, to)) {
+                    s.tell(&old);
+                    s.tell(&new);
+                    s.list.put(new, e);
                 }
             }
         }
@@ -902,7 +1037,7 @@ impl Library {
 
     /// Indexing state: (running, photos looked at, photos found, photos indexed).
     pub fn status(&self) -> (bool, usize, usize, usize) {
-        let s = crate::freeze::lock(&self.shared, "the library index").map(|s| (s.indexing, s.seen, s.found, s.list.photos.len()));
+        let s = crate::freeze::lock(&self.shared, "the library index").map(|s| (s.indexing, s.seen, s.found, s.list.photos().len()));
         s.unwrap_or((false, 0, 0, 0))
     }
 
@@ -923,6 +1058,7 @@ impl Library {
             s.read = 0;
         }
         self.last_pass = Some(Instant::now());
+        let file = self.file.clone();
         let (shared, folders, ctx, people, pictures) = (self.shared.clone(), self.folders.clone(), ctx.clone(), self.people.clone(), self.pictures.clone());
         let use_clip = crate::clip::available();
         let stop = self.stop.clone();
@@ -977,7 +1113,7 @@ impl Library {
             let mut read = 0;
             let mut saved = Instant::now();
             let known: Arc<Photos> = Arc::new(shared.lock().map(|s| s.list.clone()).unwrap_or_default());
-            let mut fresh = Photos { photos: HashMap::with_capacity(photos.len()) };
+            let mut fresh: HashMap<PathBuf, Photo> = HashMap::with_capacity(photos.len());
             let mut keys = std::collections::HashSet::new();
             // In a shared library, a folder is read by one computer at a time (see store::claim).
             let places = crate::store::places();
@@ -1093,7 +1229,7 @@ impl Library {
                     }
                 }
                 let entry = entry_ahead.unwrap_or_else(|| entry_for(&known, &photo, st));
-                fresh.photos.insert(photo, entry);
+                fresh.insert(photo, entry);
                 if n % 200 == 0 {
                     if let Ok(mut s) = shared.lock() {
                         s.seen = n;
@@ -1113,15 +1249,18 @@ impl Library {
                     p.save();
                 }
                 if let Ok(mut s) = shared.lock() {
-                    s.list.photos.extend(fresh.photos);
-                    write_index(&s.list);
+                    for (path, photo) in fresh {
+                        if !s.noted.contains(&path) {
+                            s.list.put(path, photo);
+                        }
+                    }
                     s.revision += 1;
                     s.indexing = false;
                 }
+                save_list(&file, &shared);
                 ctx.request_repaint();
                 return;
             }
-            write_index(&fresh);
             // Named people found in photos whose .dvlp does not say so yet (or no longer).
             let mut due = Vec::new();
             for place in places.iter().filter(|p| p.shared()) {
@@ -1133,7 +1272,7 @@ impl Library {
             }
             // Names worked out for every photo in one pass over the faces (photo by photo it
             // would hold the people store for minutes in a big library, freezing the window).
-            let all: Vec<PathBuf> = fresh.photos.keys().cloned().collect();
+            let all: Vec<PathBuf> = fresh.keys().cloned().collect();
             let t = Instant::now();
             let names = people.lock().map(|mut p| {
                 p.prune(&keys, &unreachable);
@@ -1146,7 +1285,7 @@ impl Library {
             let names = names.map(|named| crate::people::People::names_from(named, &all));
             crate::timing("library pass end: names worked out", t);
             for (photo, names) in names.unwrap_or_default() {
-                if let Some(e) = fresh.photos.get(&photo) {
+                if let Some(e) = fresh.get(&photo) {
                     let mut have = e.people.clone();
                     have.sort();
                     have.dedup();
@@ -1156,17 +1295,20 @@ impl Library {
                 }
             }
             if let Ok(mut s) = shared.lock() {
-                let mut before = std::mem::replace(&mut s.list, fresh);
                 for p in std::mem::take(&mut s.noted) {
-                    match before.photos.remove(&p) {
-                        Some(newer) => s.list.photos.insert(p, newer),
-                        None => s.list.photos.remove(&p),
+                    match s.list.photos().get(&p) {
+                        Some(newer) => fresh.insert(p, newer.clone()),
+                        None => fresh.remove(&p),
                     };
                 }
+                s.list.replace(fresh);
+                let changed: Vec<PathBuf> = s.list.changed().iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+                s.news.extend(changed);
                 s.revision += 1;
                 s.indexing = false;
                 s.names_due = due;
             }
+            save_list(&file, &shared);
             ctx.request_repaint();
         });
     }
@@ -1230,7 +1372,7 @@ impl Library {
             return;
         }
         if let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") {
-            let entry = s.list.photos.entry(photo.to_path_buf()).or_insert_with(|| Photo {
+            let mut entry = s.list.photos().get(photo).cloned().unwrap_or_else(|| Photo {
                 taken: crate::filmstrip::capture_date(photo),
                 raw: develop_engine::files::is_raw(photo),
                 ..Default::default()
@@ -1239,7 +1381,9 @@ impl Library {
             entry.keywords = keywords.to_vec();
             entry.people = people.to_vec();
             entry.stamp = (0, 0, 0); // read it again on the next pass
+            s.list.put(photo.to_path_buf(), entry);
             s.noted.insert(photo.to_path_buf());
+            s.tell(photo);
             s.revision += 1;
         }
     }
@@ -1247,10 +1391,13 @@ impl Library {
     /// Note the names of the people in a photo in the index (its other tags as they were).
     pub fn note_people(&self, photo: &Path, people: &[String]) {
         if let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") {
-            if let Some(entry) = s.list.photos.get_mut(photo) {
+            let changed = s.list.change(&photo.to_path_buf(), |entry| {
                 entry.people = people.to_vec();
                 entry.stamp = (0, 0, 0); // read it again on the next pass
+            });
+            if changed {
                 s.noted.insert(photo.to_path_buf());
+                s.tell(photo);
                 s.revision += 1;
             }
         }
@@ -1293,7 +1440,7 @@ impl Library {
     pub fn photos_of(&self, id: u32) -> Vec<PathBuf> {
         let photos = crate::freeze::lock(&self.people, "the people data").map(|p| p.photos_of(id)).unwrap_or_default();
         let Ok(s) = crate::freeze::lock(&self.shared, "the library index") else { return photos };
-        let mut dated: Vec<(String, PathBuf)> = photos.into_iter().map(|p| (s.list.photos.get(&p).map(|e| e.taken.clone()).unwrap_or_default(), p)).collect();
+        let mut dated: Vec<(String, PathBuf)> = photos.into_iter().map(|p| (s.list.photos().get(&p).map(|e| e.taken.clone()).unwrap_or_default(), p)).collect();
         dated.sort();
         dated.into_iter().map(|(_, p)| p).collect()
     }
@@ -1356,11 +1503,14 @@ impl Library {
     /// a full pass: for the MCP server, which reads the index written by the app.
     pub fn refresh_tags(&self) {
         let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") else { return };
-        for (path, e) in &mut s.list.photos {
-            let st = stamp(path);
-            if st != e.stamp {
-                e.set_words(crate::settings::read_tags(path));
-                e.stamp = st;
+        let all: Vec<(PathBuf, Stamp)> = s.list.photos().iter().map(|(path, e)| (path.clone(), e.stamp)).collect();
+        for (path, known) in all {
+            let st = stamp(&path);
+            if st != known {
+                s.list.change(&path, |e| {
+                    e.set_words(crate::settings::read_tags(&path));
+                    e.stamp = st;
+                });
             }
         }
     }
@@ -1380,7 +1530,7 @@ mod tests {
 
     /// Whether a library with just this photo finds it.
     fn matches(query: &str, e: &(PathBuf, Photo)) -> bool {
-        let shared = Mutex::new(Shared { list: Photos { photos: HashMap::from([e.clone()]) }, ..Default::default() });
+        let shared = Mutex::new(Shared { list: Photos::of([e.clone()]), ..Default::default() });
         let s = shared.lock().unwrap();
         !s.list.find(&Asked { words: query.into(), ..Default::default() }, &HashMap::new(), &|_| true).is_empty()
     }
@@ -1397,17 +1547,63 @@ mod tests {
         std::fs::write(top.join("a/old.jpg"), b"x").unwrap();
         let mut shared = Shared::default();
         let photos = photos_under(vec![top.clone()], &mut shared.dates, false, &mut Vec::new());
-        shared.list.photos.extend(photos.iter().map(|l| (l.path.clone(), entry_for(&Photos::default(), &l.path, l.stamp))));
+        shared.list = Photos::of(photos.iter().map(|l| (l.path.clone(), entry_for(&Photos::default(), &l.path, l.stamp))));
         let shared = Mutex::new(shared);
         assert!(!catch_up(&shared), "nothing is new");
         std::fs::create_dir_all(top.join("b/c")).unwrap();
         std::fs::write(top.join("b/c/new.jpg"), b"x").unwrap();
         std::fs::rename(top.join("a/old.jpg"), top.join("a/other.jpg")).unwrap();
         assert!(catch_up(&shared));
-        let mut names: Vec<String> = shared.lock().unwrap().list.photos.keys().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = shared.lock().unwrap().list.photos().keys().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["new.jpg", "other.jpg"]);
         assert_eq!(shared.lock().unwrap().noted.len(), 3);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn what_the_server_knows_comes_into_the_library() {
+        let top = std::env::temp_dir().join(format!("develop-server-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("a")).unwrap();
+        std::fs::create_dir_all(top.join("c")).unwrap();
+        for name in ["a/kept.jpg", "c/hidden.jpg"] {
+            std::fs::write(top.join(name), b"x").unwrap();
+        }
+        let mut shared = Shared::default();
+        let photos = photos_under(vec![top.clone()], &mut shared.dates, false, &mut Vec::new());
+        shared.list = Photos::of(photos.iter().map(|l| (l.path.clone(), entry_for(&Photos::default(), &l.path, l.stamp))));
+        let (size, time, _) = photos.iter().find(|l| l.path.ends_with("kept.jpg")).unwrap().stamp;
+        shared.list.put(top.join("c/gone.jpg"), Photo::default());
+        shared.list.changes();
+        let l = ServerList { shared: Arc::new(Mutex::new(shared)), file: Arc::new(Mutex::new(ListFile::in_memory())) };
+        let here = |rel: &str| rel.strip_prefix("photos/").map(|r| r.split('/').fold(top.clone(), |p, part| p.join(part)));
+        let theirs = |stamp: Stamp, shot_read: bool| Photo { stamp, taken: "2026:01:01 10:00:00".into(), rating: 4, edited: Some(true), people: vec!["Ana".into()], shot_read, camera: "SONY A".into(), ..Default::default() };
+        let page = Page {
+            at: "x.y.5.0".into(),
+            now: develop_engine::dvlp::now_seconds(),
+            changes: vec![
+                Change::Photo("photos/a/kept.jpg".into(), theirs((size, time * 1000 + 5, 7_000_000), true)),
+                Change::Photo("photos/b/elsewhere.jpg".into(), theirs((3, 4000, 0), false)),
+                Change::Photo("other/c.jpg".into(), theirs((3, 4000, 0), true)),
+                Change::Gone("photos/c/gone.jpg".into()),
+                Change::Gone("photos/c/hidden.jpg".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(l.at("one"), "");
+        assert_eq!(l.take("one", &page, &here), [(top.join("b/elsewhere.jpg"), "photos/b/elsewhere.jpg".to_owned())]);
+        assert_eq!((l.at("one").as_str(), l.at("two").as_str()), ("x.y.5.0", ""));
+        let known = |name: &str| l.shared.lock().unwrap().list.photos().get(&top.join(name)).cloned();
+        let kept = known("a/kept.jpg").unwrap();
+        assert_eq!((kept.rating, kept.stamp, kept.camera.as_str()), (4, (size, time, 7000), "SONY A"));
+        assert!(known("b/elsewhere.jpg").is_some() && known("c/gone.jpg").is_none() && known("c/hidden.jpg").is_some(), "one no longer shown to phones is still in the library here");
+        assert_eq!(l.file.lock().unwrap().len(), 2, "only what changed was written");
+        assert_eq!(l.shared.lock().unwrap().list.photos().len(), 3);
+        // What was changed here just now is not undone by what the server still has.
+        l.shared.lock().unwrap().list.change(&top.join("a/kept.jpg"), |p| (p.rating, p.stamp) = (1, (0, 0, 0)));
+        l.take("one", &page, &here);
+        assert_eq!(known("a/kept.jpg").unwrap().rating, 1);
         std::fs::remove_dir_all(&top).unwrap();
     }
 

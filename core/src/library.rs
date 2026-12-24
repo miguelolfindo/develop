@@ -3,15 +3,16 @@
 //! its counts and its suggestions are the same everywhere (search.rs has what can be asked).
 //!
 //! Each app finds the photos its own way (folders on a disk, a phone's photo library) and says
-//! what it read; `Library` keeps it, counts it, searches it, and writes it as text between runs.
+//! what it read; `Library` keeps it, counts it and searches it. Between runs it is in a file (see
+//! list_file.rs), which can be searched the same way without having it all in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::search::{natural_cmp, plain, About, Asked};
 
 /// Separates words inside one field of the saved list (they cannot contain it).
-const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 
 /// How an app points at a photo: a path, or a phone's own name for it.
 pub trait Place: Clone + Eq + Ord + Hash {
@@ -118,8 +119,80 @@ impl Photo {
         photo
     }
 
+    /// What a computer goes by after Develop server's list says `theirs` of a photo it knows as
+    /// `known` (their stamps counted alike), or none when that changes nothing. A computer reads
+    /// the same files, so it may know better: a change just made on it (stamp all 0), a newer edit
+    /// file, the photo's date. A photo the server hasn't read is only half known: found at once,
+    /// and read on this computer next time it looks.
+    pub fn with_server(known: Option<&Photo>, theirs: &Photo) -> Option<Photo> {
+        let half = || {
+            let mut p = theirs.clone();
+            if !p.shot_read {
+                p.stamp = (0, 0, p.stamp.2.max(1));
+            }
+            p
+        };
+        let Some(k) = known else { return Some(half()) };
+        let (ours, there) = (k.stamp, theirs.stamp);
+        let same_file = (ours.0, ours.1) == (there.0, there.1);
+        let with_shot = |mut p: Photo, from: &Photo| {
+            (p.shot_read, p.camera, p.lens) = (from.shot_read, from.camera.clone(), from.lens.clone());
+            p
+        };
+        let ours_newer = ours == (0, 0, 0) || if same_file { there.2 < ours.2 } else { there.1 < ours.1 };
+        let new = if ours_newer {
+            if !same_file || k.shot_read {
+                return None;
+            }
+            with_shot(k.clone(), theirs)
+        } else if same_file {
+            let mut p = if theirs.shot_read { theirs.clone() } else { with_shot(theirs.clone(), k) };
+            if !k.taken.is_empty() {
+                p.taken = k.taken.clone();
+            }
+            p
+        } else {
+            half()
+        };
+        (new != *k).then_some(new)
+    }
+
     pub fn set_words(&mut self, w: Words) {
         (self.rating, self.edited, self.keywords, self.people) = (w.rating, Some(w.edited), w.keywords, w.people);
+    }
+
+    /// The photo as a line of text, `place` first. Up to 0.6.5 this was how lists were kept; now
+    /// it is how a list travels.
+    pub fn line(&self, place: &str) -> String {
+        let j = |w: &[String]| w.join(&SEP.to_string());
+        let more = format!("{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}", self.edited.map_or("", |e| if e { "1" } else { "0" }), self.shot_read as u8, tidy(&self.camera), tidy(&self.lens), self.raw as u8);
+        format!("{place}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{more}", self.stamp.0, self.stamp.1, self.stamp.2, tidy(&self.taken), self.rating, j(&self.keywords), j(&self.people))
+    }
+
+    pub fn read_line(line: &str) -> Option<(String, Photo)> {
+        let num = |s: &str| s.parse::<u64>().unwrap_or(0);
+        let words = |s: &str| s.split(SEP).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 9 {
+            return None;
+        }
+        // The last field was empty up to 0.6.5.
+        let more: Vec<&str> = f[8].split(SEP).collect();
+        let known = more.len() == 5;
+        let photo = Photo {
+            stamp: (num(f[1]), num(f[2]), num(f[3])),
+            taken: f[4].to_owned(),
+            rating: f[5].parse().unwrap_or(0),
+            keywords: words(f[6]),
+            people: words(f[7]),
+            // (Without an edit file it isn't edited, unless it says so.)
+            edited: if known && !more[0].is_empty() { Some(more[0] == "1") } else { (num(f[3]) == 0).then_some(false) },
+            raw: known && more[4] == "1",
+            shot_read: known && more[1] == "1",
+            camera: if known { more[2].to_owned() } else { String::new() },
+            lens: if known { more[3].to_owned() } else { String::new() },
+        };
+        Some((f[0].to_owned(), photo))
     }
 
     /// Camera and lens, as the photo's file names them.
@@ -169,155 +242,237 @@ pub struct Choices<K> {
 
 #[derive(Clone, Debug)]
 pub struct Library<K: Place> {
-    pub photos: HashMap<K, Photo>,
+    photos: HashMap<K, Photo>,
+    /// The photos that were added, changed or taken out since `changes` was last asked.
+    touched: HashSet<K>,
 }
 
 impl<K: Place> Default for Library<K> {
     fn default() -> Self {
-        Library { photos: HashMap::new() }
+        Library { photos: HashMap::new(), touched: HashSet::new() }
+    }
+}
+
+/// Photos that can be looked through: a list in memory, or one in its file.
+pub trait Photos<K: Place> {
+    fn each(&self, act: &mut dyn FnMut(&K, &Photo));
+}
+
+impl<K: Place> Photos<K> for Library<K> {
+    fn each(&self, act: &mut dyn FnMut(&K, &Photo)) {
+        self.photos.iter().for_each(|(k, p)| act(k, p));
     }
 }
 
 impl<K: Place> Library<K> {
-    /// The list as saved. Lines it can't read are left out: those photos are read again.
+    /// A list with these photos, as it is in its file already.
+    pub fn of(photos: impl IntoIterator<Item = (K, Photo)>) -> Library<K> {
+        Library { photos: photos.into_iter().collect(), touched: HashSet::new() }
+    }
+
+    pub fn photos(&self) -> &HashMap<K, Photo> {
+        &self.photos
+    }
+
+    /// Add a photo, or put it in place of what was known of it. Whether that changed anything.
+    pub fn put(&mut self, place: K, photo: Photo) -> bool {
+        if self.photos.get(&place) == Some(&photo) {
+            return false;
+        }
+        self.touched.insert(place.clone());
+        self.photos.insert(place, photo);
+        true
+    }
+
+    /// Take a photo out.
+    pub fn take(&mut self, place: &K) -> Option<Photo> {
+        let gone = self.photos.remove(place)?;
+        self.touched.insert(place.clone());
+        Some(gone)
+    }
+
+    /// Change what is known of a photo, if it is in the list.
+    pub fn change(&mut self, place: &K, act: impl FnOnce(&mut Photo)) -> bool {
+        let Some(mut photo) = self.photos.get(place).cloned() else { return false };
+        act(&mut photo);
+        self.put(place.clone(), photo)
+    }
+
+    /// Take out the photos `keep` says no to.
+    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        let gone: Vec<K> = self.photos.keys().filter(|k| !keep(k)).cloned().collect();
+        gone.iter().for_each(|k| drop(self.take(k)));
+    }
+
+    /// Have exactly these photos from now on.
+    pub fn replace(&mut self, photos: HashMap<K, Photo>) {
+        self.retain(|k| photos.contains_key(k));
+        for (k, p) in photos {
+            self.put(k, p);
+        }
+    }
+
+    /// What changed since this was last asked: each photo as it is now, or none when it is gone.
+    /// For its file (`ListFile::write`); when that fails, `touch_all`.
+    pub fn changes(&mut self) -> Vec<(K, Option<Photo>)> {
+        std::mem::take(&mut self.touched).into_iter().map(|k| (k.clone(), self.photos.get(&k).cloned())).collect()
+    }
+
+    /// The photos `changes` would give now.
+    pub fn changed(&self) -> &HashSet<K> {
+        &self.touched
+    }
+
+    /// Have `changes` give every photo.
+    pub fn touch_all(&mut self) {
+        self.touched.extend(self.photos.keys().cloned());
+    }
+
+    /// The list as versions up to 0.6.5 kept it. Lines it can't read are left out: those photos
+    /// are read again.
     pub fn read(text: &str) -> Library<K> {
-        let num = |s: &str| s.parse::<u64>().unwrap_or(0);
-        let words = |s: &str| s.split(SEP).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-        let mut photos = HashMap::new();
-        for line in text.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() != 9 {
-                continue;
-            }
-            // The last field was empty up to 0.6.5, which leaves it alone when it reads this.
-            let more: Vec<&str> = f[8].split(SEP).collect();
-            let known = more.len() == 5;
-            let photo = Photo {
-                stamp: (num(f[1]), num(f[2]), num(f[3])),
-                taken: f[4].to_owned(),
-                rating: f[5].parse().unwrap_or(0),
-                keywords: words(f[6]),
-                people: words(f[7]),
-                // (Without an edit file it isn't edited.)
-                edited: if num(f[3]) == 0 { Some(false) } else { known.then_some(more[0]).filter(|e| !e.is_empty()).map(|e| e == "1") },
-                raw: known && more[4] == "1",
-                shot_read: known && more[1] == "1",
-                camera: if known { more[2].to_owned() } else { String::new() },
-                lens: if known { more[3].to_owned() } else { String::new() },
-            };
-            photos.insert(K::from_text(f[0]), photo);
-        }
-        Library { photos }
+        let mut library = Library::of(text.lines().filter_map(Photo::read_line).map(|(place, p)| (K::from_text(&place), p)));
+        library.touch_all();
+        library
     }
 
-    pub fn write(&self) -> String {
-        let j = |w: &[String]| w.join(&SEP.to_string());
-        let mut lines: Vec<String> = self
-            .photos
-            .iter()
-            .map(|(k, p)| (k.text(), p))
-            // (A name that would break the line: read again each time instead.)
-            .filter(|(k, _)| !k.contains(['\t', '\n', '\r']))
-            .map(|(k, p)| {
-                let more = format!("{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}", p.edited.map_or("", |e| if e { "1" } else { "0" }), p.shot_read as u8, p.camera, p.lens, p.raw as u8);
-                format!("{k}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{more}\n", p.stamp.0, p.stamp.1, p.stamp.2, p.taken, p.rating, j(&p.keywords), j(&p.people))
-            })
-            .collect();
-        lines.sort();
-        lines.concat()
-    }
-
-    /// What the photos offer to choose from (`shown`: whether a photo counts; `newer`: as in
-    /// `find`). "beach" and "Beach" are one keyword, as in a search.
+    /// See `choices` below.
     pub fn choices(&self, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Choices<K> {
-        struct Count<'a, K> {
-            text: &'a str,
-            photos: usize,
-            cover: (&'a str, &'a K),
-        }
-        let mut all: [HashMap<String, Count<K>>; 4] = Default::default();
-        let (mut first, mut last): (Option<&str>, Option<&str>) = (None, None);
-        for (k, p) in self.photos.iter().filter(|(k, _)| shown(k)) {
-            let one = std::slice::from_ref::<String>;
-            let (people, keywords) = newer.get(k).map_or((&p.people, &p.keywords), |w| (&w.people, &w.keywords));
-            for (words, all) in [&people[..], keywords, one(&p.camera), one(&p.lens)].into_iter().zip(&mut all) {
-                for w in words.iter().filter(|w| !w.is_empty()) {
-                    let c = all.entry(w.to_lowercase()).or_insert(Count { text: w, photos: 0, cover: (&p.taken, k) });
-                    c.photos += 1;
-                    c.cover = c.cover.max((&p.taken, k));
-                    // Whichever way it is written, the same one each time.
-                    c.text = c.text.min(w);
-                }
-            }
-            if !p.taken.is_empty() {
-                first = Some(first.map_or(p.taken.as_str(), |f| f.min(&p.taken)));
-                last = Some(last.map_or(p.taken.as_str(), |l| l.max(&p.taken)));
-            }
-        }
-        let mut person = true;
-        let [people, keywords, cameras, lenses] = all.map(|all| {
-            let mut v: Vec<Tag<K>> = all.into_values().map(|c| Tag { text: c.text.to_owned(), photos: c.photos, person, cover: Some(c.cover.1.clone()) }).collect();
-            person = false;
-            most_first(&mut v);
-            v
-        });
-        let day = |d: Option<&str>| d.and_then(|d| d.get(..10)).map(|d| d.replace(':', "-"));
-        Choices { people, keywords, cameras, lenses, first: day(first), last: day(last) }
+        choices(self, newer, shown)
     }
 
-    /// The folders with photos, by name, each counting those in the folders inside it too.
+    /// See `folders` below.
     pub fn folders(&self, shown: &dyn Fn(&K) -> bool) -> Vec<Tag<K>> {
-        type Count<'a, K> = (usize, (&'a str, &'a K));
-        let mut own: HashMap<String, Count<K>> = HashMap::new();
-        for (k, p) in self.photos.iter().filter(|(k, _)| shown(k)) {
-            let text = k.text();
-            let Some(folder) = K::above(&text) else { continue };
-            let photo = (p.taken.as_str(), k);
-            match own.get_mut(folder) {
-                Some((n, cover)) => (*n, *cover) = (*n + 1, (*cover).max(photo)),
-                None => {
-                    own.insert(folder.to_owned(), (1, photo));
+        folders(self, shown)
+    }
+
+    /// See `find` below.
+    pub fn find(&self, asked: &Asked, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Vec<(K, String)> {
+        find(self, asked, newer, shown)
+    }
+}
+
+/// The newest of some photos, as they are looked through one by one.
+struct Newest<K> {
+    taken: String,
+    place: K,
+}
+
+impl<K: Place> Newest<K> {
+    fn of(place: &K, taken: &str) -> Newest<K> {
+        Newest { taken: taken.to_owned(), place: place.clone() }
+    }
+
+    fn see(&mut self, place: &K, taken: &str) {
+        if (taken, place) > (self.taken.as_str(), &self.place) {
+            *self = Newest::of(place, taken);
+        }
+    }
+}
+
+/// What the photos offer to choose from (`shown`: whether a photo counts; `newer`: as in
+/// `find`). "beach" and "Beach" are one keyword, as in a search.
+pub fn choices<K: Place>(list: &dyn Photos<K>, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Choices<K> {
+    struct Count<K> {
+        text: String,
+        photos: usize,
+        cover: Newest<K>,
+    }
+    let mut all: [HashMap<String, Count<K>>; 4] = Default::default();
+    let (mut first, mut last): (Option<String>, Option<String>) = (None, None);
+    list.each(&mut |k, p| {
+        if !shown(k) {
+            return;
+        }
+        let one = std::slice::from_ref::<String>;
+        let (people, keywords) = newer.get(k).map_or((&p.people, &p.keywords), |w| (&w.people, &w.keywords));
+        for (words, all) in [&people[..], keywords, one(&p.camera), one(&p.lens)].into_iter().zip(&mut all) {
+            for w in words.iter().filter(|w| !w.is_empty()) {
+                let c = all.entry(w.to_lowercase()).or_insert_with(|| Count { text: w.clone(), photos: 0, cover: Newest::of(k, &p.taken) });
+                c.photos += 1;
+                c.cover.see(k, &p.taken);
+                // Whichever way it is written, the same one each time.
+                if *w < c.text {
+                    c.text = w.clone();
                 }
             }
         }
-        let mut all: HashMap<&str, Count<K>> = HashMap::new();
-        for (folder, (n, cover)) in &own {
-            let mut at = Some(folder.as_str());
-            while let Some(f) = at {
-                let have = all.entry(f).or_insert((0, *cover));
-                *have = (have.0 + n, have.1.max(*cover));
-                at = K::above(f);
+        if !p.taken.is_empty() {
+            if first.as_ref().is_none_or(|f| p.taken < *f) {
+                first = Some(p.taken.clone());
+            }
+            if last.as_ref().is_none_or(|l| p.taken > *l) {
+                last = Some(p.taken.clone());
             }
         }
-        let mut v: Vec<Tag<K>> = all.into_iter().map(|(f, (photos, cover))| Tag { text: f.to_owned(), photos, person: false, cover: Some(cover.1.clone()) }).collect();
-        v.sort_by(|a, b| natural_cmp(&a.text, &b.text));
+    });
+    let mut person = true;
+    let [people, keywords, cameras, lenses] = all.map(|all| {
+        let mut v: Vec<Tag<K>> = all.into_values().map(|c| Tag { text: c.text, photos: c.photos, person, cover: Some(c.cover.place) }).collect();
+        person = false;
+        most_first(&mut v);
         v
-    }
+    });
+    let day = |d: Option<String>| d.as_deref().and_then(|d| d.get(..10)).map(|d| d.replace(':', "-"));
+    Choices { people, keywords, cameras, lenses, first: day(first), last: day(last) }
+}
 
-    /// The photos that fit everything asked, in the order asked, with when each was taken; none
-    /// when nothing is asked. `shown`: whether a photo may be found (its folder is looked at by
-    /// whoever searches). `newer`: what an edit says that isn't in the photo's edit file yet.
-    pub fn find(&self, asked: &Asked, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Vec<(K, String)> {
-        let Some(wanted) = asked.wanted() else { return Vec::new() };
-        let mut found: Vec<(&K, &Photo)> = self
-            .photos
-            .iter()
-            .filter(|(k, p)| {
-                let (people, keywords, rating, edited) = match newer.get(*k) {
-                    Some(w) => (&w.people, &w.keywords, w.rating, w.edited),
-                    None => (&p.people, &p.keywords, p.rating, p.edited == Some(true)),
-                };
-                let name = k.name();
-                let about = About { name: &name, people, keywords, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
-                wanted.fits(&about) && shown(k)
-            })
-            .collect();
-        found.sort_by(|a, b| {
-            let time = if asked.oldest_first { a.1.taken.cmp(&b.1.taken) } else { b.1.taken.cmp(&a.1.taken) };
-            time.then_with(|| natural_cmp(&a.0.text(), &b.0.text())).then_with(|| a.0.cmp(b.0))
-        });
-        found.into_iter().map(|(k, p)| (k.clone(), p.taken.clone())).collect()
+/// The folders with photos, by name, each counting those in the folders inside it too.
+pub fn folders<K: Place>(list: &dyn Photos<K>, shown: &dyn Fn(&K) -> bool) -> Vec<Tag<K>> {
+    let mut own: HashMap<String, (usize, Newest<K>)> = HashMap::new();
+    list.each(&mut |k, p| {
+        if !shown(k) {
+            return;
+        }
+        let text = k.text();
+        let Some(folder) = K::above(&text) else { return };
+        match own.get_mut(folder) {
+            Some((n, cover)) => {
+                *n += 1;
+                cover.see(k, &p.taken);
+            }
+            None => {
+                own.insert(folder.to_owned(), (1, Newest::of(k, &p.taken)));
+            }
+        }
+    });
+    let mut all: HashMap<&str, (usize, Newest<K>)> = HashMap::new();
+    for (folder, (n, cover)) in &own {
+        let mut at = Some(folder.as_str());
+        while let Some(f) = at {
+            let have = all.entry(f).or_insert_with(|| (0, Newest::of(&cover.place, &cover.taken)));
+            have.0 += n;
+            have.1.see(&cover.place, &cover.taken);
+            at = K::above(f);
+        }
     }
+    let mut v: Vec<Tag<K>> = all.into_iter().map(|(f, (photos, cover))| Tag { text: f.to_owned(), photos, person: false, cover: Some(cover.place) }).collect();
+    v.sort_by(|a, b| natural_cmp(&a.text, &b.text));
+    v
+}
+
+/// The photos that fit everything asked, in the order asked, with when each was taken; none
+/// when nothing is asked. `shown`: whether a photo may be found (its folder is looked at by
+/// whoever searches). `newer`: what an edit says that isn't in the photo's edit file yet.
+pub fn find<K: Place>(list: &dyn Photos<K>, asked: &Asked, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Vec<(K, String)> {
+    let Some(wanted) = asked.wanted() else { return Vec::new() };
+    let mut found: Vec<(K, String)> = Vec::new();
+    list.each(&mut |k, p| {
+        let (people, keywords, rating, edited) = match newer.get(k) {
+            Some(w) => (&w.people, &w.keywords, w.rating, w.edited),
+            None => (&p.people, &p.keywords, p.rating, p.edited == Some(true)),
+        };
+        let name = k.name();
+        let about = About { name: &name, people, keywords, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
+        if wanted.fits(&about) && shown(k) {
+            found.push((k.clone(), p.taken.clone()));
+        }
+    });
+    found.sort_by(|a, b| {
+        let time = if asked.oldest_first { a.1.cmp(&b.1) } else { b.1.cmp(&a.1) };
+        time.then_with(|| natural_cmp(&a.0.text(), &b.0.text())).then_with(|| a.0.cmp(&b.0))
+    });
+    found
 }
 
 impl<K: Clone> Choices<K> {
@@ -486,15 +641,27 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_list_comes_back_and_older_ones_are_read() {
-        let l = library();
-        let back = Library::<String>::read(&l.write());
-        assert_eq!(back.photos, l.photos);
+    fn photos_come_back_from_their_lines_and_older_lists_are_read() {
+        for (k, p) in &library().photos {
+            assert_eq!(Photo::read_line(&p.line(k)), Some((k.clone(), p.clone())));
+        }
         let old = "O:\\a b\\c.ARW\t5\t6\t7\t2026:01:02 03:04:05\t4\tbeach\u{1f}sea\tAna\t\n";
         let p = &Library::<std::path::PathBuf>::read(old).photos[std::path::Path::new("O:\\a b\\c.ARW")];
         assert_eq!((p.stamp, p.rating, p.keywords.len(), p.people.len(), p.shot_read, p.edited), ((5, 6, 7), 4, 2, 1, false, None));
-        // Older versions take a line with nine fields.
-        assert!(l.write().lines().all(|l| l.split('\t').count() == 9));
+    }
+
+    #[test]
+    fn what_changed_is_known() {
+        let mut l = library();
+        l.changes();
+        let b = l.photos["p/2026/b.jpg"].clone();
+        assert!(!l.put("p/2026/b.jpg".into(), b.clone()));
+        assert!(!l.change(&"p/2026/b.jpg".to_owned(), |p| p.rating = 0) && !l.change(&"none".to_owned(), |p| p.rating = 1));
+        assert!(l.changes().is_empty());
+        l.replace(HashMap::from([("p/2026/b.jpg".to_owned(), b), ("p/new.jpg".to_owned(), Photo::default())]));
+        let mut changes: Vec<_> = l.changes().into_iter().map(|(k, p)| (k, p.is_some())).collect();
+        changes.sort();
+        assert_eq!(changes, [("p/2025/a.ARW".to_owned(), false), ("p/2026/x/c.ARW".into(), false), ("p/2026b/d.jpg".into(), false), ("p/new.jpg".into(), true)]);
     }
 
     #[test]
@@ -506,6 +673,31 @@ mod tests {
         assert_eq!((p.rating, p.edited, p.camera.as_str(), p.people.len(), p.stamp), (2, Some(true), "SONY A", 0, (1, 2, 9)));
         let p = Photo::renewed(Some(&known), (8, 2, 3), words, || "later".into());
         assert_eq!((p.taken.as_str(), p.shot_read, p.camera.as_str()), ("later", false, ""));
+    }
+
+    #[test]
+    fn a_computer_takes_what_the_server_knows_better() {
+        let theirs = Photo { stamp: (5, 100, 200), ..photo("2026:01:01 00:00:00", "SONY A", "50mm", 4, true, &["Ana"]) };
+        let ours = |stamp: Stamp| Photo { stamp, ..photo("2026:01:01 00:00:01", "", "", 1, false, &[]) };
+        let with = |k: &Photo| Photo::with_server(Some(k), &theirs);
+        // Not known yet: as it is there, or only until it is read here.
+        assert_eq!(Photo::with_server(None, &theirs), Some(theirs.clone()));
+        let unread = Photo { shot_read: false, camera: String::new(), lens: String::new(), ..theirs.clone() };
+        let half = Photo::with_server(None, &unread).unwrap();
+        assert_eq!((half.stamp, half.rating), ((0, 0, 200), 4));
+        assert_eq!(with(&half), Some(theirs.clone()), "read there since");
+        // The same photo with a newer edit there, or a newer one here.
+        let p = with(&Photo { shot_read: false, ..ours((5, 100, 150)) }).unwrap();
+        assert_eq!((p.rating, p.taken.as_str(), p.camera.as_str(), p.stamp), (4, "2026:01:01 00:00:01", "SONY A", (5, 100, 200)));
+        let p = with(&Photo { shot_read: false, ..ours((5, 100, 250)) }).unwrap();
+        assert_eq!((p.rating, p.camera.as_str(), p.stamp.2), (1, "SONY A", 250));
+        // Just changed here, and a photo that is another file now.
+        assert_eq!(with(&ours((0, 0, 0))), None);
+        assert_eq!(with(&ours((9, 300, 0))), None);
+        assert_eq!(with(&ours((9, 50, 900))), Some(theirs.clone()));
+        assert_eq!(Photo::with_server(Some(&theirs), &theirs), None);
+        // What was read here isn't lost to a server that hasn't read it.
+        assert_eq!(Photo::with_server(Some(&theirs), &unread), None);
     }
 
     #[test]

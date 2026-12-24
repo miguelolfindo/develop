@@ -80,6 +80,10 @@ pub struct EditFile {
     /// 0 stars and this false, the file says nothing about stars and the computer keeps its own.
     #[cfg_attr(feature = "phones", uniffi(default = false))]
     pub stars_cleared: bool,
+    /// When a person gave the stars, in seconds since 1970, so the newest count when they were
+    /// changed in two places. `set_stars` keeps it; hand it back as it is. None when not known.
+    #[cfg_attr(feature = "phones", uniffi(default = None))]
+    pub rated: Option<i64>,
     /// How many of the stars Quick rating gave. Set it to 0 when someone sets the stars
     /// themselves; `counted` stays.
     pub quick_stars: i32,
@@ -196,6 +200,7 @@ pub fn read_edits(text: String) -> Result<EditFile, EditsError> {
         settings: side.saved.as_ref().map(|s| by_name(s, newer)),
         rating: side.rating.into(),
         stars_cleared: side.stars_cleared,
+        rated: side.stars_time().map(seconds),
         quick_stars: side.checks.stars.into(),
         counted: side.checks.counted,
         keywords: side.keywords,
@@ -220,6 +225,7 @@ pub fn write_edits(file: EditFile) -> Result<String, EditsError> {
     } else if file.stars_cleared {
         lines.push("rating\t0".to_owned());
     }
+    lines.extend(file.rated.map(|t| dvlp::rated_line(t.max(0) as u64, rating as u8)));
     let checks = dvlp::Checks::parse(&format!("{}\t{}", file.quick_stars.clamp(0, 5), one_line(&file.counted.join(","))));
     lines.extend(checks.line());
     for (kind, words) in [("keywords", file.keywords), ("people", file.people)] {
@@ -268,6 +274,7 @@ pub fn save_on_phone(mut file: EditFile, settings: Settings, phone: String, now:
 /// none are Quick rating's any more, while the checks it counted stay counted.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn set_stars(mut file: EditFile, stars: i32) -> EditFile {
+    file.rated = Some(seconds(dvlp::stars_changed_now(file.rated.map(|t| t.max(0) as u64))));
     file.rating = stars.clamp(0, 5);
     file.stars_cleared = file.rating == 0;
     file.quick_stars = 0;
@@ -303,9 +310,10 @@ pub struct OfflineMerge {
 /// `there` empty when there was or is no file. `now` is in seconds since 1970.
 ///
 /// What only one side changed is taken from that side. Settings changed on both are never
-/// replaced: the ones in `there` stay, and the phone's become a version beside them. Stars and the
-/// version shown can't be kept twice: those in `there` stay. Doing it again with the result, when
-/// an answer got lost on the way, changes nothing.
+/// replaced: the ones in `there` stay, and the phone's become a version beside them. Stars can't be
+/// kept twice: the newest count, or those in `there` when it isn't known which are. So do those of
+/// the version shown. Doing it again with the result, when an answer got lost on the way, changes
+/// nothing.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn merge_offline_edit(base: Option<String>, mine: String, there: String, phone: String, now: i64) -> Result<OfflineMerge, EditsError> {
     let read = |text: String| if text.trim().is_empty() { Ok(EditFile::default()) } else { read_edits(text) };
@@ -345,8 +353,10 @@ pub fn merge_offline_edit(base: Option<String>, mine: String, there: String, pho
             aside = Some(beside(&mut file, &phone, settings, now)?);
         }
     }
-    if mine.rating != base.rating && file.rating == base.rating {
-        file = set_stars(file, mine.rating);
+    let same = |a: &EditFile, b: &EditFile| (a.rating, a.rated) == (b.rating, b.rated);
+    let newer = matches!((mine.rated, file.rated), (Some(here), Some(there)) if here > there);
+    if !same(&mine, &base) && (newer || same(&file, &base) || (mine.rated.is_none() && file.rating == base.rating)) {
+        (file.rating, file.stars_cleared, file.rated, file.quick_stars) = (mine.rating, mine.rating == 0, mine.rated, 0);
     }
     for v in &mine.versions {
         let new = line(&v.settings)?;
@@ -604,6 +614,30 @@ mod tests {
         // A photo that had no file on either side.
         let m = merge_offline_edit(None, edit_on(&starting_edits(5200.0, false), "1", "Phone"), String::new(), "Phone".into(), 5).unwrap();
         assert_eq!((m.aside, exposure(&read_edits(m.text).unwrap(), "").unwrap().as_str()), (None, "1"));
+    }
+
+    #[test]
+    fn offline_the_newest_stars_count() {
+        let at = |text: &str, stars: i32, time: Option<i64>| {
+            let mut f = set_stars(read_edits(text.into()).unwrap(), stars);
+            f.rated = time;
+            write_edits(f).unwrap()
+        };
+        let plain = edit_on(&starting_edits(5200.0, false), "0.4", "Desk");
+        // Both with times, one without, and a photo nobody had given stars before.
+        for base in [at(&plain, 3, Some(100)), at(&plain, 3, None), plain] {
+            let stars = |mine: &str, there: &str| {
+                let (f, _) = offline(&base, mine, there);
+                (f.rating, f.rated)
+            };
+            assert_eq!(stars(&at(&base, 5, Some(300)), &at(&base, 1, Some(200))), (5, Some(300)));
+            assert_eq!(stars(&at(&base, 5, Some(300)), &at(&base, 1, Some(400))), (1, Some(400)));
+            assert_eq!(stars(&at(&base, 0, Some(300)), &at(&base, 1, Some(200))), (0, Some(300)));
+            assert_eq!(stars(&at(&base, 5, Some(300)), &base), (5, Some(300)), "only the phone changed them");
+            assert_eq!(stars(&base, &at(&base, 1, Some(50))), (1, Some(50)), "only the computer did");
+            assert_eq!(stars(&at(&base, 5, Some(300)), &at(&base, 1, None)), (1, None), "not known which: those there");
+            assert_eq!(stars(&at(&base, 5, None), &at(&base, 1, Some(200))), (1, Some(200)));
+        }
     }
 
     #[test]

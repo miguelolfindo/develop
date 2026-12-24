@@ -6,13 +6,15 @@
 //!
 //! It also fetches the edits made on the phone, into the settings folder's `phone-edits`.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::settings::TakenIn;
 use develop_engine::helper::{self, Controls, PhoneEdit};
+use develop_engine::list_file::Change;
 use develop_engine::workcopy;
 
 static USER_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -156,6 +158,10 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("quick rating".into()).spawn(move || take_quick_ratings(&joined, &controls, &edits_stop));
                 }
+                {
+                    let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
+                    let _ = std::thread::Builder::new().name("library list".into()).spawn(move || follow_list(&joined, &controls, &edits_stop));
+                }
                 let settings = helper::Settings {
                     folders: joined.folders,
                     server: joined.server,
@@ -286,6 +292,69 @@ fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &At
     }
 }
 
+/// Keep the library here in step with the server's list, every 20 seconds: what changed there
+/// comes in, and the server is told where something changed here and what was read here already.
+fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
+    let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
+    // How far this computer is counts for this library through these folders.
+    let mut folders: Vec<String> = joined.folders.iter().map(|(server, local)| format!("{server}={}", local.display())).collect();
+    folders.sort();
+    let server = format!("{}|{}", joined.library_id, folders.join("|"));
+    // Folders to tell about: one round later, when the edit files are surely written.
+    let mut news: Vec<PathBuf> = Vec::new();
+    // Photos the server hasn't read yet: its path of each, and where it is here.
+    let mut unread: HashMap<String, PathBuf> = HashMap::new();
+    while !stopped() {
+        if let Some(list) = crate::library::ServerList::current() {
+            loop {
+                let page = match helper::library_page(joined, &list.at(&server)) {
+                    Ok(Some(page)) => page,
+                    // An older server.
+                    Ok(None) => return,
+                    // (Not reached, or cut off: again next time.)
+                    Err(_) => break,
+                };
+                for change in &page.changes {
+                    let (Change::Photo(rel, _) | Change::Gone(rel)) = change;
+                    unread.remove(rel);
+                }
+                unread.extend(list.take(&server, &page, &|rel| safe_photo(joined, rel)).into_iter().map(|(path, rel)| (rel, path)));
+                if !page.more || stopped() {
+                    break;
+                }
+            }
+            let look: Vec<String> = news.iter().filter_map(|f| server_place(joined, f)).collect();
+            let read: Vec<(String, develop_engine::library::Photo)> = unread.iter().filter_map(|(rel, path)| Some((rel.clone(), list.read_here(path)?))).collect();
+            if !look.is_empty() {
+                // (Most of the library, after a first pass here: it looks at everything once.)
+                let told = if look.len() > MANY_FOLDERS { serde_json::json!({ "all": true }) } else { serde_json::json!({ "look": look }) };
+                if helper::library_tell(joined, &told).is_ok() {
+                    news.clear();
+                }
+            } else {
+                news.clear();
+            }
+            for part in read.chunks(2000) {
+                let rows: Vec<_> = part.iter().map(|(rel, p)| serde_json::json!({ "path": rel, "size": p.stamp.0, "changed": p.stamp.1, "taken": p.taken, "camera": p.camera, "lens": p.lens })).collect();
+                if stopped() || helper::library_tell(joined, &serde_json::json!({ "read": rows })).is_err() {
+                    break;
+                }
+                part.iter().for_each(|(rel, _)| drop(unread.remove(rel)));
+            }
+            news.extend(list.news());
+        }
+        for _ in 0..20 {
+            if stopped() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// More changed folders than this, and the server looks through the whole library instead.
+const MANY_FOLDERS: usize = 200;
+
 /// Take the Quick ratings phones ask for through the server, one at a time, and hand each to
 /// the window (quick::remote_step), which does it with its own photos and settings.
 fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
@@ -339,9 +408,41 @@ fn local_photo(joined: &helper::Joined, rel: &str) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
+/// The same, for a path in the server's list: none for one that would lead out of the library.
+fn safe_photo(joined: &helper::Joined, rel: &str) -> Option<PathBuf> {
+    if rel.split(['/', '\\']).any(|p| p == ".." || p.is_empty() || p.contains(':')) { None } else { local_photo(joined, rel) }
+}
+
+/// Where a folder on this computer is on the server: the other way round.
+fn server_place(joined: &helper::Joined, folder: &Path) -> Option<String> {
+    joined
+        .folders
+        .iter()
+        .filter_map(|(server, local)| {
+            let rest = folder.strip_prefix(local).ok()?;
+            let parts = std::iter::once(server.trim_matches('/').to_owned()).chain(rest.iter().map(|p| p.to_string_lossy().into_owned()));
+            Some((local.as_os_str().len(), parts.filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, place)| place)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_here_and_on_the_server() {
+        let top = std::env::temp_dir();
+        let j = helper::Joined { server: String::new(), key: String::new(), library_id: String::new(), folders: vec![("photos".into(), top.join("P")), ("photos/Old".into(), top.join("Q"))] };
+        for (rel, here) in [("photos/2026/x", top.join("P").join("2026").join("x")), ("photos/Old/y", top.join("Q").join("y"))] {
+            assert_eq!(safe_photo(&j, rel), Some(here.clone()));
+            assert_eq!(server_place(&j, &here).as_deref(), Some(rel));
+        }
+        assert_eq!(server_place(&j, &top.join("P")).as_deref(), Some("photos"));
+        assert_eq!((safe_photo(&j, "photos/../x"), safe_photo(&j, "photos//x"), safe_photo(&j, "elsewhere/x")), (None, None, None));
+        assert_eq!(server_place(&j, &top.join("R")), None);
+    }
 
     #[test]
     fn waiting_phone_edits_are_kept_and_replaced_by_newer_ones() {

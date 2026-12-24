@@ -643,17 +643,12 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::write(out.join("report.txt"), report);
         return Ok(());
     }
-    // `--unread-report <library-index.tsv> <out>`: the photos a library pass would read again
-    // (faces or content not known), and whether a preview of each can be made. Saves nothing.
-    if args.len() >= 4 && args[1] == "--unread-report" {
-        let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
-        let listed: Vec<(PathBuf, String)> = text
-            .lines()
-            .filter_map(|l| {
-                let mut c = l.split('\t');
-                let path = PathBuf::from(c.next()?);
-                let size: u64 = c.next()?.parse().ok()?;
-                let time: u64 = c.next()?.parse().ok()?;
+    // `--unread-report <out>`: the photos in the library a pass would read again (faces or
+    // content not known), and whether a preview of each can be made.
+    if args.len() >= 3 && args[1] == "--unread-report" {
+        let listed: Vec<(PathBuf, String)> = library::index_stamps()
+            .into_iter()
+            .filter_map(|(path, size, time)| {
                 let name = path.file_name()?.to_string_lossy().into_owned();
                 Some((path, people::key_of(&name, size, time)))
             })
@@ -677,9 +672,9 @@ fn main() -> eframe::Result<()> {
             let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let pic = filmstrip::preview(path, 1600);
             out += &format!("{}\tfaces {}\tcontent {}\t{} MB\tpreview {}\t{:.1} s\n", path.display(), if *f { "known" } else { "NEW" }, if c { "known" } else { "NEW" }, size / 1_000_000, pic.map_or("FAILED".to_owned(), |p| format!("{}x{}", p.width(), p.height())), t.elapsed().as_secs_f32());
-            let _ = std::fs::write(&args[3], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
+            let _ = std::fs::write(&args[2], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
         }
-        let _ = std::fs::write(&args[3], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
+        let _ = std::fs::write(&args[2], format!("{} listed; faces not known {nf}, content not known {nc}\n{out}", listed.len()));
         return Ok(());
     }
     // `--view-bench <name>`: how long the person view's work takes for one person (for measuring).
@@ -9645,6 +9640,7 @@ impl App {
     /// The library read again (at start, after other work, or after sharing) goes in.
     fn take_library(&mut self, library: library::Library, told: Option<(String, bool)>, ctx: &egui::Context) {
         self.library = library;
+        self.library.follow_server();
         // The window never waits on saving faces and names (hundreds of photos dragged onto a face).
         people::People::start_saver(&self.library.people);
         let sorted = std::mem::take(&mut self.library.sorted);

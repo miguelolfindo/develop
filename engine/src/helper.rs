@@ -227,6 +227,26 @@ pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<PhoneEdit>)
     Ok((now, out))
 }
 
+/// A page of the server's list of the library (see develop-core's list_file.rs): what changed
+/// since `since`. None when the server is too old to have it.
+pub fn library_page(j: &Joined, since: &str) -> Result<Option<crate::list_file::Page>, String> {
+    let mut r = agent().get(format!("{}/v1/library?since={}", j.server, percent_encode(since))).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        code => return Err(format!("server said {code}")),
+    }
+    let text = r.body_mut().with_config().limit(256 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
+    crate::list_file::Page::read(&text).map(Some).ok_or("the server's list was cut off".into())
+}
+
+/// Tell the server what changed in the library, and what was read here (see the server's
+/// search.rs).
+pub fn library_tell(j: &Joined, news: &serde_json::Value) -> Result<(), String> {
+    let r = agent().post(format!("{}/v1/library", j.server)).header("X-Develop-Key", &j.key).send(news.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    if r.status().as_u16() == 200 { Ok(()) } else { Err(format!("server said {}", r.status())) }
+}
+
 pub fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }

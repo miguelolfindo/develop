@@ -14,6 +14,7 @@ name = "develop_core"
 [dependencies]
 uniffi = { version = "0.33", optional = true }
 unicode-normalization = { version = "0.1", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 
 [features]
 # The calls for Kotlin and Swift.

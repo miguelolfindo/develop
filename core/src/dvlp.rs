@@ -312,6 +312,9 @@ pub struct Sidecar {
     /// The file says "no stars" outright (`rating` 0), as a phone does when someone takes the
     /// stars off there. A file without a `rating` line says nothing about stars.
     pub stars_cleared: bool,
+    /// When a person last changed the stars (seconds since 1970) and what they were then. A
+    /// `rated` line; it counts only while the stars are still those (see `stars_time`).
+    pub rated: Option<(u64, u8)>,
     pub versions: Vec<Version>,
     /// Keywords, in the order added.
     pub keywords: Vec<String>,
@@ -339,6 +342,38 @@ pub struct Sidecar {
     /// Imported values that Develop doesn't apply yet, by the names they came with
     /// (`Temperature`, `Texture`...), kept so they can be applied once Develop can.
     pub lr: Vec<(String, String)>,
+}
+
+impl Sidecar {
+    /// When a person gave the stars the photo has now. None when that isn't known: files from
+    /// before 0.6.6, and stars changed since by an app that doesn't write the time. 0: nobody
+    /// gave any (Quick rating may have).
+    pub fn stars_time(&self) -> Option<u64> {
+        self.rated.filter(|(_, stars)| *stars == self.rating).map(|(time, _)| time)
+    }
+
+    /// Whether the file says anything about stars.
+    fn says_stars(&self) -> bool {
+        self.rating > 0 || self.stars_cleared || self.rated.is_some()
+    }
+}
+
+/// The `rated` line: when a person gave the stars, and how many there are.
+pub fn rated_line(time: u64, stars: u8) -> String {
+    format!("rated\t{time}\t{stars}")
+}
+
+/// The time to note for stars Quick rating changed to `stars`. They are not a person's, so they
+/// never count as newer than stars someone gave: the time stays that person's, or 0 when nobody
+/// gave any. None (not known) stays so.
+pub fn quick_stars_time(before: Option<u64>, stars_before: u8) -> Option<u64> {
+    before.or((stars_before == 0).then_some(0))
+}
+
+/// The time to note for stars a person changes now, `before` being the time noted for the ones
+/// they saw: later than that in any case, also when a clock was wrong.
+pub fn stars_changed_now(before: Option<u64>) -> u64 {
+    crate::clock::now().max(before.map_or(0, |t| t.saturating_add(1)))
 }
 
 /// One `history` line: when (seconds since 1970), which app (`Develop 0.6.2 Windows`, `Develop
@@ -382,7 +417,7 @@ impl Checks {
 }
 
 /// Lines `parse_sidecar` reads itself; any other line is kept in `Sidecar::other`.
-const KNOWN_LINES: [&str; 8] = ["settings\t", "rating\t", "keywords\t", "people\t", "star\t", "phone\t", "version\t", "checks\t"];
+const KNOWN_LINES: [&str; 9] = ["settings\t", "rating\t", "rated\t", "keywords\t", "people\t", "star\t", "phone\t", "version\t", "checks\t"];
 
 /// Words for the keywords and people lines: no tabs or line breaks, at most 60 characters, no
 /// empty ones, and no repeats (ignoring case).
@@ -408,6 +443,8 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             let stars = stars.trim().parse::<u8>();
             out.stars_cleared = stars == Ok(0);
             out.rating = stars.unwrap_or(0).min(5);
+        } else if let Some(rest) = line.strip_prefix("rated\t") {
+            out.rated = rest.split_once('\t').and_then(|(time, stars)| Some((time.trim().parse().ok()?, stars.trim().parse().ok()?)));
         } else if let Some(rest) = line.strip_prefix("keywords\t") {
             out.keywords = clean_words(rest.split('\t').map(str::to_owned));
         } else if let Some(rest) = line.strip_prefix("people\t") {
@@ -445,6 +482,10 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             }
             out.other.push(line.to_owned());
         }
+    }
+    // Someone took the stars off (a computer writes no `rating 0`).
+    if out.rating == 0 && out.stars_time().is_some_and(|t| t > 0) {
+        out.stars_cleared = true;
     }
     // A `named` line stands when there is no `settings` line (a version 2 file), or when the
     // `settings` line is the one it was written with; otherwise an app that doesn't know
@@ -565,8 +606,8 @@ pub fn is_edit_file(text: &str) -> bool {
 /// A photo's edit file with an edit made on a phone taken in: the phone's settings become the
 /// photo's; every device's edit is kept as a version named after that device (`here` is this
 /// computer's name): what the photo had here before, and the phone's, each replacing that
-/// device's earlier version. Stars given or taken off on the phone are the photo's (a phone file
-/// that says nothing about stars leaves them); keywords given there are added; a `phone` line
+/// device's earlier version. Stars given or taken off on the phone are the photo's, unless they
+/// were changed here later (see `stars_of`); keywords given there are added; a `phone` line
 /// says which phone and when. None when `ours` already holds this phone edit or a newer one.
 pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64, here: &str) -> Option<String> {
     let mine = parse_sidecar(ours);
@@ -582,16 +623,7 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     if let Some(s) = &settings {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
-    let (rating, checks) = match (theirs.rating, theirs.stars_cleared) {
-        (0, false) => (mine.rating, mine.checks.clone()),
-        // No stars left, so none of them Quick rating's; its checks stay counted.
-        (0, true) => (0, Checks { stars: 0, counted: if theirs.checks.counted.is_empty() { mine.checks.counted.clone() } else { theirs.checks.counted.clone() } }),
-        (stars, _) => (stars, theirs.checks.clone()),
-    };
-    if rating > 0 {
-        lines.push(format!("rating\t{rating}"));
-    }
-    lines.extend(checks.line());
+    lines.extend(stars_of(&mine, &theirs, false));
     let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
     if !keywords.is_empty() {
         lines.push(format!("keywords\t{}", keywords.join("\t")));
@@ -635,6 +667,34 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
     Some(lines.join("\n") + "\n")
 }
 
+/// The lines about stars once a phone's file is taken in. When both sides say when their stars
+/// were given, the newest are the photo's. Otherwise the phone's are, and a phone file that says
+/// nothing about stars leaves the ones here, or clears them when `silence_clears` (phone apps
+/// from before a file could say so) and it isn't known when the ones here were given.
+fn stars_of(mine: &Sidecar, theirs: &Sidecar, silence_clears: bool) -> Vec<String> {
+    let phones = match (mine.stars_time(), theirs.stars_time()) {
+        (Some(here), Some(there)) => there >= here,
+        (Some(_), None) => theirs.says_stars(),
+        (None, _) => silence_clears || theirs.rating > 0 || theirs.stars_cleared,
+    };
+    let from = if phones { theirs } else { mine };
+    let mut checks = from.checks.clone();
+    // No stars left, so none of them Quick rating's; its checks stay counted.
+    if phones && theirs.rating == 0 && theirs.stars_cleared {
+        checks.stars = 0;
+        if checks.counted.is_empty() {
+            checks.counted = mine.checks.counted.clone();
+        }
+    }
+    let mut lines = Vec::new();
+    if from.rating > 0 {
+        lines.push(format!("rating\t{}", from.rating));
+    }
+    lines.extend(from.stars_time().map(|t| rated_line(t, from.rating)));
+    lines.extend(checks.line());
+    lines
+}
+
 /// Whether `ours` (the edit file beside the photo) already holds the phone edit `phone_text`
 /// (saved by `phone` at `saved_at`), merged by Develop and maybe changed since: taking it in
 /// again would change nothing that matters (the edit, versions, rating, keywords, star). The
@@ -655,18 +715,14 @@ pub fn holds_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64
 /// phone. The phone's list of versions is taken as it is (it started from this file), except
 /// versions here that it doesn't have and that were saved here after the phone saved (made or
 /// edited meanwhile), which stay. No version for the phone, and the photo is not marked as
-/// edited on it. Its rating is taken as it is, so taking the stars off on the phone clears them
-/// here too; keywords as for any phone edit.
+/// edited on it. Its rating is taken as it is, unless the stars were changed here later, so taking
+/// them off on the phone clears them here too; keywords as for any phone edit.
 fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
     let mut lines = vec![SIDECAR_HEADER.to_owned()];
     if let Some(s) = &mine.saved {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
-    let rating = theirs.rating;
-    if rating > 0 {
-        lines.push(format!("rating\t{rating}"));
-    }
-    lines.extend(theirs.checks.line());
+    lines.extend(stars_of(mine, theirs, true));
     let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
     if !keywords.is_empty() {
         lines.push(format!("keywords\t{}", keywords.join("\t")));
@@ -837,6 +893,41 @@ mod phone_tests {
         // Stars cleared on a photo that has nothing else is an edit file too.
         assert!(is_edit_file(&format!("{SIDECAR_HEADER}\nrating\t0\n")));
         assert!(!is_edit_file(&format!("{SIDECAR_HEADER}\n")));
+    }
+
+    #[test]
+    fn the_newest_stars_count() {
+        let file = |stars: &str| format!("{SIDECAR_HEADER}\n{stars}");
+        let settings = |ev: f32| { let mut s = starting(5200.0, false); s.values[1] = ev; format!("settings\t{}\n", saved_fields(&s)) };
+        let (old, new) = ("rating\t2\nrated\t100\t2\n", "rating\t4\nrated\t200\t4\n");
+        let cleared = "rating\t0\nrated\t300\t0\n";
+        // With an edit of the photo, and with the photo's edit as it was.
+        for (here, there) in [(0.0, 1.0), (0.0, 0.0)] {
+            let taken = |ours: &str, theirs: &str| {
+                let (ours, theirs) = (file(&(settings(here) + ours)), file(&(settings(there) + theirs)));
+                let text = with_phone_edit(&ours, &theirs, "Pixel", 1000, "PC").unwrap();
+                assert!(holds_phone_edit(&text, &theirs, "Pixel", 1000));
+                let side = parse_sidecar(&text);
+                (side.rating, side.stars_time())
+            };
+            assert_eq!(taken(old, new), (4, Some(200)));
+            assert_eq!(taken(new, old), (4, Some(200)), "changed here after the phone's");
+            assert_eq!(taken(cleared, new), (0, Some(300)), "taken off here since");
+            assert_eq!(taken(new, cleared), (0, Some(300)));
+            assert_eq!(taken(new, ""), (4, Some(200)), "the phone says nothing");
+            // One side doesn't say when: as before there were times, the phone's.
+            assert_eq!(taken(new, "rating\t1\n"), (1, None));
+            assert_eq!(taken("rating\t1\n", old), (2, Some(100)));
+            // An app that doesn't know the line changed the stars and left it: not a time for them.
+            assert_eq!(taken(new, "rating\t5\nrated\t100\t2\n"), (5, None));
+            // Quick rating's stars (nobody's: time 0) give way to a person's, whenever given.
+            assert_eq!(taken("rating\t1\nrated\t0\t1\nchecks\t1\tfocus\n", old), (2, Some(100)));
+            assert_eq!(taken(old, "rating\t1\nrated\t0\t1\nchecks\t1\tfocus\n"), (2, Some(100)));
+        }
+        assert_eq!((quick_stars_time(Some(50), 3), quick_stars_time(None, 0), quick_stars_time(None, 3)), (Some(50), Some(0), None));
+        let far = now_seconds() + 1_000_000;
+        assert_eq!(stars_changed_now(Some(far)), far + 1, "a change of stars someone saw is later than they are");
+        assert!(is_edit_file(&file("rated\t300\t0\n")), "stars taken off is something to know");
     }
 
     #[test]

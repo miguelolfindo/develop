@@ -1,13 +1,15 @@
 //! The part of Develop every app shares, the phone apps included: the `.dvlp` edit file, the
-//! settings it holds, and white balance. Plain Rust with nothing to draw or decode with, so it
+//! settings it holds, white balance, and the library list. Nothing to draw or decode with, so it
 //! builds for any phone; the engine builds on it.
 
+pub mod clock;
 pub mod color;
 pub mod crop;
 pub mod dvlp;
 pub mod edit;
 pub mod lens;
 pub mod library;
+pub mod list_file;
 pub mod masks;
 pub mod phone;
 pub mod phone_search;

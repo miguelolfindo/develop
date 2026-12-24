@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 develop-engine = { path = "../engine", default-features = false, features = ["encode", "helper"] }
+flate2 = "1"
 tiny_http = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

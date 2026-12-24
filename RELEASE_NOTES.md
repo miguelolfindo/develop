@@ -15,6 +15,16 @@
 
 ### Changed
 
+- **Your computer and Develop server share what they know about your photos.** When your library is on a
+  file server with Develop server, new photos and edits from your phone or another computer are found in
+  a search within about half a minute, without Develop looking through every folder first. What your
+  computer has already read is passed on, so the server need not read it again. Nothing to set up. It
+  needs version 0.6.6 of both.
+- **The newest stars count.** Develop now notes when you gave a photo its stars. If you rate the same
+  photo on two devices, the last change wins, also when one of them was offline or its clock is wrong.
+  Stars from Quick rating never take the place of yours.
+- **The library's list is a small database now** and only what changed is saved. Your present list is
+  taken over the first time. If you go back to an older Develop, it reads the library again.
 - **Away from home, any VPN into your home network works with Develop server**, such as the one in your
   router, UniFi Teleport or WireGuard. The server's page, the setup guide and Develop now say so;
   Tailscale is there for those who have none.

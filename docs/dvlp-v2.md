@@ -38,6 +38,14 @@ One older line has a meaning worth stating: `rating<TAB>0`, written by a phone, 
 the stars off, and the computer takes them off too. A file with no `rating` line says nothing about
 stars, and the computer keeps its own.
 
+- `rated<TAB><time><TAB><stars>`: when a person gave the photo its stars (seconds since 1970, by the
+  server's clock where the device knows it) and how many that was. It counts only while the number is
+  the same as in the `rating` line: another number there means an app that doesn't know this line
+  changed the stars since, and there is no time. When two files of one photo both have a time, the
+  newest stars count. Where one has none, the older rule stands: what the phone's edit says is taken.
+  Stars that Quick rating adds don't change the time, or have time 0 when no one had given any, so
+  they never count as newer than a person's.
+
 A file with another header, or whose own edit can't be read, is never written over: the server tells
 the phone so (409, with the reason in words), and a phone edit for it waits on the computer until the
 file can be read. An edit made on the computer itself is saved in a new file, after the old one is

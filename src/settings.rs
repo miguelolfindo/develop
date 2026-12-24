@@ -25,6 +25,8 @@ pub struct Store {
     photos: HashMap<PathBuf, Saved>,
     /// Star ratings, 1 to 5 (unrated photos are absent).
     ratings: HashMap<PathBuf, u8>,
+    /// When a person gave those stars, where known (the `rated` line, see `Sidecar::stars_time`).
+    rated: HashMap<PathBuf, u64>,
     /// Saved versions of each photo's edit (photos without any are absent).
     versions: HashMap<PathBuf, Vec<Version>>,
     /// Keywords and people's names per photo (photos without any are absent).
@@ -416,7 +418,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
+        Self { file, photos, ratings, rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -507,6 +509,7 @@ impl Store {
         let side = parse_sidecar(&text);
         let changed = self.photos.get(photo) != side.saved.as_ref()
             || self.rating(photo) != side.rating
+            || self.rated.get(photo).copied() != side.stars_time()
             || self.versions(photo) != side.versions.as_slice()
             || self.keywords(photo) != side.keywords.as_slice()
             || self.people(photo) != side.people.as_slice()
@@ -553,6 +556,10 @@ impl Store {
     /// Remember what a sidecar holds for `photo`.
     fn take_sidecar(&mut self, photo: &Path, side: Sidecar) {
         let photo = photo.to_path_buf();
+        match side.stars_time() {
+            Some(time) => self.rated.insert(photo.clone(), time),
+            None => self.rated.remove(&photo),
+        };
         match side.versions.is_empty() {
             true => self.versions.remove(&photo),
             false => self.versions.insert(photo.clone(), side.versions),
@@ -663,6 +670,7 @@ impl Store {
 
     pub fn set_rating(&mut self, photo: &Path, stars: u8) {
         self.read_folder_of(photo);
+        let seen = self.rated.get(photo).copied();
         let mut changed = self.put_rating(photo, stars);
         // Stars set by hand are the user's own: none are Quick rating's any more, while the
         // checks it counted stay counted (each check gives a star once, ever).
@@ -676,8 +684,20 @@ impl Store {
             }
         }
         if changed {
+            self.rated.insert(photo.to_path_buf(), stars_changed_now(seen));
             self.touch(photo);
         }
+    }
+
+    /// Stars changed by Quick rating: when a person last gave the photo stars stays noted, so
+    /// that person's stars are never taken for older ones.
+    fn put_quick_rating(&mut self, photo: &Path, stars: u8) {
+        let before = self.rating(photo);
+        match quick_stars_time(self.rated.get(photo).copied(), before).filter(|t| *t > 0 || stars > 0) {
+            Some(time) => self.rated.insert(photo.to_path_buf(), time),
+            None => self.rated.remove(photo),
+        };
+        self.put_rating(photo, stars);
     }
 
     fn put_rating(&mut self, photo: &Path, stars: u8) -> bool {
@@ -711,7 +731,7 @@ impl Store {
         let added = passed.min(5u8.saturating_sub(rating));
         if added > 0 {
             c.stars += added;
-            self.put_rating(photo, rating + added);
+            self.put_quick_rating(photo, rating + added);
         }
         self.checks.insert(photo.to_path_buf(), c);
         self.touch(photo);
@@ -728,7 +748,7 @@ impl Store {
         if back > 0 {
             c.stars -= back;
             let rating = self.rating(photo);
-            self.put_rating(photo, rating.saturating_sub(back));
+            self.put_quick_rating(photo, rating.saturating_sub(back));
         }
         match c.is_empty() {
             true => self.checks.remove(photo),
@@ -745,7 +765,7 @@ impl Store {
             return;
         }
         let rating = self.rating(photo);
-        self.put_rating(photo, rating.saturating_sub(c.stars));
+        self.put_quick_rating(photo, rating.saturating_sub(c.stars));
         self.checks.remove(photo);
         self.touch(photo);
     }
@@ -835,7 +855,7 @@ impl Store {
             let legacy = sidecar_with(&photo, LEGACY_SIDECAR_EXTENSION);
             let versions = self.versions(&photo);
             let (keywords, people) = (self.keywords(&photo), self.people(&photo));
-            if saved.is_none() && rating == 0 && versions.is_empty() && keywords.is_empty() && people.is_empty() && !self.checks.contains_key(&photo) && !self.other.contains_key(&photo) {
+            if saved.is_none() && rating == 0 && versions.is_empty() && keywords.is_empty() && people.is_empty() && !self.rated.contains_key(&photo) && !self.checks.contains_key(&photo) && !self.other.contains_key(&photo) {
                 // Nothing left to remember: no sidecar, no central entry.
                 self.central_changed |= self.central.remove(&photo);
                 let before = self.known.insert(photo.clone(), String::new());
@@ -856,6 +876,10 @@ impl Store {
             }
             if rating > 0 {
                 text.push_str(&format!("rating\t{rating}\n"));
+            }
+            if let Some(time) = self.rated.get(&photo) {
+                text.push_str(&rated_line(*time, rating));
+                text.push('\n');
             }
             if let Some(line) = self.checks.get(&photo).and_then(|c| c.line()) {
                 text.push_str(&line);
@@ -1281,6 +1305,38 @@ people	Jane
 
     use super::*;
 
+    #[test]
+    fn when_the_stars_were_given_is_kept() {
+        let dir = std::env::temp_dir().join(format!("develop-rated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        let mut store = Store::load();
+        store.file = None;
+        let said = |store: &mut Store| {
+            store.flush(true);
+            let side = parse_sidecar(&std::fs::read_to_string(sidecar_path(&photo)).unwrap_or_default());
+            (side.rating, side.stars_time())
+        };
+        // Quick rating's star is nobody's; a person's has its time, which a later quick star keeps.
+        store.add_quick_star(&photo, &["focus".to_owned()]);
+        assert_eq!(said(&mut store), (1, Some(0)));
+        store.set_rating(&photo, 3);
+        let (stars, time) = said(&mut store);
+        assert!(stars == 3 && time.unwrap() + 60 > now_seconds());
+        store.add_quick_star(&photo, &["eyes".to_owned()]);
+        assert_eq!(said(&mut store), (4, time));
+        // Taken off: that is remembered too, also by a Develop that reads the file afresh.
+        store.set_rating(&photo, 0);
+        assert!(said(&mut store).1 > time);
+        let mut again = Store::load();
+        again.file = None;
+        again.load_folder(&dir);
+        again.set_keywords(&photo, vec!["beach".into()]);
+        assert!(said(&mut again).1 > time);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn sample() -> Saved {
         let line = format!("photo\t{}", "5500\t0.5\t1\t0\t0\t0\t0\t0\t0\t0\tStandard");
         parse_line(&line).map(|(_, s)| s).expect("sample settings")
@@ -1361,6 +1417,7 @@ people	Talia	Miguel
             file: None,
             photos: HashMap::from([(central.clone(), sample())]),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             phone: HashMap::new(),
             star: HashMap::new(),
             checks: HashMap::new(),
@@ -1424,6 +1481,7 @@ rating	4
             other: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),
@@ -1485,6 +1543,7 @@ rating	4
             other: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),
@@ -1549,6 +1608,7 @@ rating	4
             other: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),
@@ -1603,6 +1663,7 @@ rating	4
             other: HashMap::new(),
             photos: HashMap::new(),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             versions: HashMap::new(),
             keywords: HashMap::new(),
             people: HashMap::new(),
@@ -1642,6 +1703,7 @@ rating	4
             file: None,
             photos: HashMap::new(),
             ratings: HashMap::new(),
+            rated: HashMap::new(),
             phone: HashMap::new(),
             star: HashMap::new(),
             checks: HashMap::new(),

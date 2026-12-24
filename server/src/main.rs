@@ -819,7 +819,7 @@ fn handle(s: &Server, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "search", "thumbs", "tiny"] })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "library", "search", "thumbs", "tiny"] })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {
@@ -872,6 +872,11 @@ fn handle(s: &Server, mut r: Request) {
             }))
         }
         (Method::Get, ["v1", "search"]) => found(s, &url),
+        (Method::Get, ["v1", "library"]) => {
+            let small = header(&r, "Accept-Encoding").is_some_and(|e| e.to_lowercase().contains("gzip"));
+            library_page(s, &url, small)
+        }
+        (Method::Post, ["v1", "library"]) => helper_only(library_told(s, &body)),
         (Method::Get, ["v1", "copy"]) => {
             let rel = query(&url, "path").unwrap_or_default();
             if who != Who::Helper && shown(s, &rel) {
@@ -1424,6 +1429,51 @@ fn found(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json(200, serde_json::json!({ "total": hits.len(), "photos": photos, "updating": s.search.updating() }))
 }
 
+/// A page of the library's list, for the copies phones and computers keep (see search.rs).
+fn library_page(s: &Server, url: &str, small: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    // Which photos are shown: when that changes, copies get the whole list again.
+    let view = {
+        let (mut chosen, mut hidden) = (s.photo_folders.lock().unwrap().clone(), s.hidden_folders.lock().unwrap().clone());
+        chosen.sort();
+        hidden.sort();
+        develop_engine::dvlp::fields_check(&format!("{}\n\n{}", chosen.join("\n"), hidden.join("\n")))
+    };
+    let look = query(url, "look").is_some_and(|l| l == "1");
+    let page = match s.search.page(&query(url, "since").unwrap_or_default(), &view, look, &|f| shown(s, f)) {
+        Ok(p) => p.into_bytes(),
+        Err(e) => return json(500, serde_json::json!({ "error": format!("the list of photos can't be read just now ({e})") })),
+    };
+    let kind = Header::from_bytes("Content-Type", "text/plain; charset=utf-8").unwrap();
+    if small && page.len() > 1000 {
+        use std::io::Write;
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if let Ok(bytes) = out.write_all(&page).and_then(|()| out.finish()) {
+            return Response::from_data(bytes).with_header(kind).with_header(Header::from_bytes("Content-Encoding", "gzip").unwrap());
+        }
+    }
+    Response::from_data(page).with_header(kind)
+}
+
+/// What a computer says changed in the library, and what it has read (see search.rs).
+fn library_told(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let place = |v: &serde_json::Value| v.as_str().map(|p| canonical(s, &p.trim_matches(['/', '\\']).replace('\\', "/")));
+    if v["all"] == true {
+        s.search.look_again();
+    } else {
+        s.search.told(v["look"].as_array().into_iter().flatten().filter_map(place));
+    }
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
+    let read = v["read"].as_array().into_iter().flatten().filter_map(|r| {
+        Some(search::ReadElsewhere { path: place(&r["path"])?, size: r["size"].as_u64()?, changed: r["changed"].as_u64()?, taken: text(&r["taken"]), camera: text(&r["camera"]), lens: text(&r["lens"]) })
+    });
+    let read: Vec<_> = read.collect();
+    if !read.is_empty() {
+        s.search.read_elsewhere(read);
+    }
+    json(200, serde_json::json!({}))
+}
+
 /// What a photo's edit file will say once a computer has taken in the edit a phone sent, for the
 /// photo at `path` or every one with such an edit, by path. Not those taken in already.
 fn waiting_words(s: &Server, path: Option<&str>) -> HashMap<String, develop_engine::library::Words> {
@@ -1439,24 +1489,20 @@ fn waiting_words(s: &Server, path: Option<&str>) -> HashMap<String, develop_engi
     edits.into_iter().filter_map(|rel| Some((canonical(s, &rel), words(&rel)?))).collect()
 }
 
-/// A photo's stars (0-5): from a phone's edit waiting on the server, or the edit file beside the
-/// photo in the library, whichever was saved last.
+/// A photo's stars (0-5), as they will be once a computer has put an edit a phone sent into the
+/// photo's edit file.
 fn rating_of(s: &Server, rel: &str, path: &Path, has_sidecar: bool) -> (u8, u8, Vec<String>) {
-    let sidecar = develop_engine::dvlp::sidecar_path(path);
-    let library = has_sidecar.then(|| std::fs::read_to_string(&sidecar).ok()).flatten();
-    let library_time = has_sidecar
-        .then(|| std::fs::metadata(&sidecar).and_then(|m| m.modified()).ok())
-        .flatten()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let text = match phones::load_edit_with(&s.edits, rel) {
-        Some((bytes, _, saved)) if library.is_none() || saved >= library_time => String::from_utf8(bytes).ok(),
-        _ => library,
-    };
-    text.map_or((0, 0, Vec::new()), |t| {
-        let side = develop_engine::dvlp::parse_sidecar(&t);
-        (side.rating, side.checks.stars.min(side.rating), side.checks.counted)
-    })
+    let library = has_sidecar.then(|| std::fs::read_to_string(develop_engine::dvlp::sidecar_path(path)).ok()).flatten().unwrap_or_default();
+    let phone = phones::load_edit_with(&s.edits, rel).and_then(|(bytes, by, saved)| {
+        let theirs = String::from_utf8(bytes).ok()?;
+        // (One taken in already, and the photo changed since: the photo's file is the newer.)
+        if develop_engine::dvlp::holds_phone_edit(&library, &theirs, &by, saved) {
+            return None;
+        }
+        develop_engine::dvlp::with_phone_edit(&library, &theirs, &by, saved, "")
+    });
+    let side = develop_engine::dvlp::parse_sidecar(phone.as_deref().unwrap_or(&library));
+    (side.rating, side.checks.stars.min(side.rating), side.checks.counted)
 }
 
 /// The engine's starting edit of a photo nobody has edited: Temperature at the as-shot Kelvin

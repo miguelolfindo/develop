@@ -342,6 +342,8 @@ full text.
   each).
 - Comparing names without their accents:
   [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) (MIT or Apache-2.0).
+- The library list's file: [SQLite](https://www.sqlite.org) (public domain), through
+  [rusqlite](https://github.com/rusqlite/rusqlite) (MIT).
 - Lens profiles: the [Lensfun](https://github.com/lensfun/lensfun) database, CC BY-SA
   3.0 (see `lensfun/README.md`).
 - AI noise reduction model: RawNIND (Brummer & De Vleeschouwer), GPL-3.0, as packaged

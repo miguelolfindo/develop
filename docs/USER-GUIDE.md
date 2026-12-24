@@ -177,6 +177,13 @@ thumbnails from the server, many at a time, instead of an empty card. This compu
 thumbnail takes the place of each one as soon as it is ready. This needs Develop server 0.6.3 or
 later; with an older one the cards fill in as before.
 
+**Searching with Develop server.** The server keeps its own list of what each photo can be found by:
+names, keywords, stars, dates, camera and lens. Your computer asks it every 20 seconds what changed,
+so photos and edits that came from a phone or another computer are found soon after. It also tells
+the server where you changed something, and the date, camera and lens of photos it has read already.
+Searches always use the list on your computer, so they work just as well when the server is off; it
+catches up when the server is back. This needs Develop server 0.6.6 or later.
+
 **Helping Develop server.** Computers that have joined the server help it make
 the small copies phones use. The server's own page, at its address in a browser at home, shows them;
 **Pause** there stops one computer from helping. What else the page does is in the server's
@@ -620,7 +627,7 @@ Keep several versions of one photo's edit and switch between them.
 
 Versions are kept in the photo's `.dvlp` file, so they travel with it, and appear in the
 [filmstrip](#filmstrip), where right-clicking a version's card exports it or copies and pastes its
-settings. A version edited on a phone through Develop server and the same version changed on the
+settings. When the same photo was given stars in two places, the last change counts. A version edited on a phone through Develop server and the same version changed on the
 computer are merged: for each version, the newer change wins. Stars taken off on a phone come off on the
 computer too, and a photo you edited here after that opens on the phone with your newer edit. Versions made by an AI assistant are labelled `AI · ...` and
 `Before AI · ...` (see [section 10](#10-ai-assistants)).
@@ -1078,7 +1085,7 @@ on a Mac.
 | `layout.tsv` | Panel sizes, the left panel's tab, the grid view and its thumbnail size |
 | `sections.tsv` | Which sections you closed (the others are open) |
 | `library.txt` | The library's folders |
-| `library-index.tsv` | What Develop knows about each library photo, for searching |
+| `library.db` | What Develop knows about each library photo, for searching (up to 0.6.5: `library-index.tsv`) |
 | `library/` | The faces found in library photos (where they are, and a fingerprint of each), the people they are grouped into, and what each photo shows (for searching by description and keyword suggestions): one file per photo folder and per named person |
 | `faces.tsv`, `people.tsv`, `clip.tsv` | The library as Develop 0.4 kept it, left as it was so an older Develop still works |
 | `dates/` | Capture dates of folders' photos, so folders open in order at once |
