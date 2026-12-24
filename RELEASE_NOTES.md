@@ -18,6 +18,9 @@
 - **Away from home, any VPN into your home network works with Develop server**, such as the one in your
   router, UniFi Teleport or WireGuard. The server's page, the setup guide and Develop now say so;
   Tailscale is there for those who have none.
+- **Tailscale is off in Develop server until you turn it on.** The server's page asks once, explaining what
+  it is and how to use it, and then shows the address to type on your phone. Before, it ran in the
+  background for everyone, signed out. If you had signed in, it stays on.
 
 ## Develop 0.6.5
 

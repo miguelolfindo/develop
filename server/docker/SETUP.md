@@ -129,10 +129,14 @@ server at the same address as at home. There is nothing to set up on the server.
 devices, because it comes with the server and nothing needs changing on your router. It is free
 for personal use; for business use, see its own terms.
 
-1. Press **Connect with Tailscale** on the server's page and sign in with Google, Microsoft or
-   Apple. It doesn't get in the way of a Tailscale you already run on your file server.
-2. Install the Tailscale app on your phone and sign in with the same account. Develop on your
-   phone then reaches your server from anywhere.
+Tailscale is off, and nothing of it runs, until you turn it on. The server's page asks once, the
+first time you open it; you can change your answer at any time under **Setup > Away from home**.
+
+1. Press **Turn on Tailscale** on the server's page, open the link it shows, and sign in or make a
+   free account. It doesn't get in the way of a Tailscale you already run on your file server.
+2. Install the Tailscale app on your phone and sign in with the same account.
+3. In Develop on your phone, connect to the address the server's page now shows. It works away
+   from home, and at home too while Tailscale is on.
 
 If Develop works at home but not over your VPN, the VPN may be giving your phone an address that
 your file server uses for something else, such as a Docker network. Give one of the two another

@@ -6633,7 +6633,7 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(4.0);
-                ui.label(ui::dim("With a VPN into your home network (the one in your router, for example), leave \u{201c}Away from home\u{201d} empty: the server address above works through it. No VPN? The easiest free way is Tailscale: connect it on the server's page, install it on this computer with the same account, then type the server's name shown there, with the port (8740 unless you changed it).", 11.0));
+                ui.label(ui::dim("With a VPN into your home network (the one in your router, for example), leave \u{201c}Away from home\u{201d} empty: the server address above works through it. No VPN? The easiest free way is Tailscale: turn it on on the server's page, install it on this computer with the same account, then type the address shown there.", 11.0));
                 if let Some(note) = uploads::note() {
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(note).font(theme::font(11.0)).color(theme::ACCENT));

@@ -125,6 +125,7 @@ struct Server {
     edits: PathBuf,
     phones: phones::Phones,
     tailscale: tailscale::Tailscale,
+    port: u16,
     /// The upload folder and filing rules (see uploads.rs), kept in the data folder.
     uploads: Mutex<uploads::Settings>,
     /// Photos saved by uploads, with the change number they were saved at (for /v1/changes).
@@ -162,6 +163,8 @@ fn main() {
     let keep = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["keep"].as_str().map(keep_from)).unwrap_or(KEEP_RECENT);
     // How much of the work this machine does: chosen on the page, else as started.
     let own = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["own_work"].as_str().and_then(overview::own_from)).unwrap_or(if has("--no-self") { overview::OWN_NEVER } else { overview::OWN_IDLE });
+    // Tailscale runs only for those who turned it on; none until they answered.
+    let tailscale_on = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["tailscale"].as_bool());
     lock_down();
     let roots = library_roots(&library, has("--find-mounts").then_some(data.as_path()));
     let same_as = same_folders(&roots);
@@ -198,7 +201,8 @@ fn main() {
         cache_limit: AtomicU64::new(cache_limit),
         keep: AtomicU8::new(keep),
         phones: phones::Phones::load(&data),
-        tailscale: tailscale::Tailscale::start(&data),
+        tailscale: tailscale::Tailscale::new(&data, tailscale_on),
+        port,
         data,
     });
 
@@ -1070,7 +1074,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
             if let Some(b) = o.last_batch(PAGE_RECENT) {
                 v["arrived"] = serde_json::json!({ "by": b.by, "seconds_ago": ago(b.at), "count": b.count, "at_least": b.count >= overview::SENT_KEPT, "paths": b.paths });
             }
-            v["remote"] = serde_json::json!({ "available": t.available, "running": t.running, "login_url": t.login_url, "name": t.name, "address": t.address, "problem": t.problem });
+            v["remote"] = serde_json::json!({ "available": t.available, "chosen": t.chosen, "looking": t.looking, "starting": t.starting, "port": s.port, "running": t.running, "login_url": t.login_url, "name": t.name, "address": t.address, "problem": t.problem });
             json(200, v)
         }
         (Method::Post, ["admin", "uploads", "folder"]) => {
@@ -1212,11 +1216,13 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
             ok()
         }
         (Method::Post, ["admin", "remote", "connect"]) => {
+            save_setting(s, "tailscale", serde_json::json!(true));
             s.tailscale.connect();
             ok()
         }
         (Method::Post, ["admin", "remote", "off"]) => {
-            s.tailscale.disconnect();
+            save_setting(s, "tailscale", serde_json::json!(false));
+            s.tailscale.off();
             ok()
         }
         _ => json(404, serde_json::json!({ "error": "no such page" })),
