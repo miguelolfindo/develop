@@ -1,3 +1,12 @@
+## Develop 0.6.6
+
+### Fixed
+
+- **Develop closes when it is minimised.** Closing a minimised Develop, from the taskbar for example, did
+  nothing until you brought its window back.
+- **Develop closes when you ask, also just after new photos were found.** If it was finishing reading new
+  photos at that moment, the window could stay open. It now closes as soon as it is done.
+
 ## Develop 0.6.5
 
 Develop server gets past photos that used to stop it, and very wide panoramas open. Version 0.6.4 came

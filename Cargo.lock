@@ -1362,6 +1362,7 @@ dependencies = [
  "tiff",
  "ureq",
  "windows 0.52.0",
+ "winit",
 ]
 
 [[package]]

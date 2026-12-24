@@ -860,6 +860,14 @@ fn main() -> eframe::Result<()> {
             }),
             ..Default::default()
         },
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(|msg| {
+                show_to_close(msg);
+                false
+            });
+        })),
         ..Default::default()
     };
 
@@ -868,6 +876,22 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Box::new(App::new(cc, std::env::args_os().nth(1).map(PathBuf::from)))),
     )
+}
+
+/// Asked to close while minimised (from the taskbar, for one): bring the window back first. It is
+/// not drawn while minimised, so it would neither close nor show the question it may ask.
+#[cfg(windows)]
+fn show_to_close(msg: *const std::ffi::c_void) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, MSG, SC_CLOSE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_SYSCOMMAND};
+    // SAFETY: winit hands over the message it has just taken from this thread's queue.
+    unsafe {
+        let msg = &*(msg as *const MSG);
+        // (Windows keeps the last four bits of a system command for itself.)
+        let close = msg.message == WM_CLOSE || (msg.message == WM_SYSCOMMAND && msg.wParam.0 as u32 & 0xFFF0 == SC_CLOSE);
+        if close && IsIconic(msg.hwnd).as_bool() {
+            let _ = ShowWindow(msg.hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
 }
 
 /// The window icon (also the taskbar icon while the app runs).
@@ -7315,8 +7339,10 @@ impl App {
             return;
         }
         let Some((read, total, left)) = self.library.reading() else {
-            // Finished while the question was up.
+            // Finished while the question was up: nothing left to ask, so close as asked.
             self.quit_asked = false;
+            self.quit_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
         let (mut keep, mut quit) = (false, false);
