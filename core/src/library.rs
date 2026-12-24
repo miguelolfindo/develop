@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::search::{natural_cmp, About, Asked};
+use crate::search::{natural_cmp, plain, About, Asked};
 
 /// Separates words inside one field of the saved list (they cannot contain it).
 const SEP: char = '\u{1f}';
@@ -87,6 +87,14 @@ pub struct Words {
 impl Words {
     pub fn of(side: crate::dvlp::Sidecar) -> Words {
         Words { rating: side.rating, edited: side.saved.is_some(), keywords: side.keywords, people: side.people }
+    }
+}
+
+impl Words {
+    /// What a photo will say once an edit made on `phone` is in its edit file (`ours`, empty when
+    /// it has none), as the computer takes it in; none when it is in it already.
+    pub fn with_phone_edit(ours: &str, theirs: &str, phone: &str, saved_at: u64) -> Option<Words> {
+        crate::dvlp::with_phone_edit(ours, theirs, phone, saved_at, "").map(|text| Words::of(crate::dvlp::parse_sidecar(&text)))
     }
 }
 
@@ -219,9 +227,9 @@ impl<K: Place> Library<K> {
         lines.concat()
     }
 
-    /// What the photos offer to choose from (`shown`: whether a photo counts). "beach" and "Beach"
-    /// are one keyword, as in a search.
-    pub fn choices(&self, shown: &dyn Fn(&K) -> bool) -> Choices<K> {
+    /// What the photos offer to choose from (`shown`: whether a photo counts; `newer`: as in
+    /// `find`). "beach" and "Beach" are one keyword, as in a search.
+    pub fn choices(&self, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Choices<K> {
         struct Count<'a, K> {
             text: &'a str,
             photos: usize,
@@ -231,7 +239,8 @@ impl<K: Place> Library<K> {
         let (mut first, mut last): (Option<&str>, Option<&str>) = (None, None);
         for (k, p) in self.photos.iter().filter(|(k, _)| shown(k)) {
             let one = std::slice::from_ref::<String>;
-            for (words, all) in [&p.people[..], &p.keywords, one(&p.camera), one(&p.lens)].into_iter().zip(&mut all) {
+            let (people, keywords) = newer.get(k).map_or((&p.people, &p.keywords), |w| (&w.people, &w.keywords));
+            for (words, all) in [&people[..], keywords, one(&p.camera), one(&p.lens)].into_iter().zip(&mut all) {
                 for w in words.iter().filter(|w| !w.is_empty()) {
                     let c = all.entry(w.to_lowercase()).or_insert(Count { text: w, photos: 0, cover: (&p.taken, k) });
                     c.photos += 1;
@@ -287,16 +296,19 @@ impl<K: Place> Library<K> {
 
     /// The photos that fit everything asked, in the order asked, with when each was taken; none
     /// when nothing is asked. `shown`: whether a photo may be found (its folder is looked at by
-    /// whoever searches). `newer`: stars, and whether it is edited, where the app knows better.
-    pub fn find(&self, asked: &Asked, newer: &HashMap<K, (u8, bool)>, shown: &dyn Fn(&K) -> bool) -> Vec<(K, String)> {
+    /// whoever searches). `newer`: what an edit says that isn't in the photo's edit file yet.
+    pub fn find(&self, asked: &Asked, newer: &HashMap<K, Words>, shown: &dyn Fn(&K) -> bool) -> Vec<(K, String)> {
         let Some(wanted) = asked.wanted() else { return Vec::new() };
         let mut found: Vec<(&K, &Photo)> = self
             .photos
             .iter()
             .filter(|(k, p)| {
-                let (rating, edited) = newer.get(*k).copied().unwrap_or((p.rating, p.edited == Some(true)));
+                let (people, keywords, rating, edited) = match newer.get(*k) {
+                    Some(w) => (&w.people, &w.keywords, w.rating, w.edited),
+                    None => (&p.people, &p.keywords, p.rating, p.edited == Some(true)),
+                };
                 let name = k.name();
-                let about = About { name: &name, people: &p.people, keywords: &p.keywords, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
+                let about = About { name: &name, people, keywords, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
                 wanted.fits(&about) && shown(k)
             })
             .collect();
@@ -333,16 +345,16 @@ fn most_first<K>(v: &mut [Tag<K>]) {
 /// How many suggestions show at once.
 const SUGGESTIONS: usize = 8;
 
-/// Whether a word of `text` starts with `phrase` (in small letters): "ol" fits Talia Oliver.
+/// Whether a word of `text` starts with `phrase` (written `plain`): "ol" fits Talia Oliver.
 fn starts_word(text: &str, phrase: &str) -> bool {
-    let low = text.to_lowercase();
+    let low = plain(text);
     low.starts_with(phrase) || low.contains(&format!(" {phrase}")) || low.contains(&format!("-{phrase}"))
 }
 
 /// The choices of one field (people, say, from `Choices`) fitting what is typed in it, most used
 /// first; before anything is typed, the most used. `picked` are not suggested again.
 pub fn suggest_in<'a, K>(tags: &'a [Tag<K>], typed: &str, picked: &[String]) -> Vec<&'a Tag<K>> {
-    let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let typed = plain(&typed.split_whitespace().collect::<Vec<_>>().join(" "));
     let picked: Vec<String> = picked.iter().map(|p| p.to_lowercase()).collect();
     tags.iter().filter(|t| (typed.is_empty() || starts_word(&t.text, &typed)) && !picked.contains(&t.text.to_lowercase())).take(SUGGESTIONS).collect()
 }
@@ -365,7 +377,7 @@ pub fn suggestions<K: Clone>(tags: &[Tag<K>], query: &str) -> Vec<Suggestion<K>>
     // What is being typed: after the last quote (inside an open one, everything typed in it).
     let quotes = query.matches('"').count();
     let tail = query.rsplit('"').next().unwrap_or("");
-    let words: Vec<String> = tail.split_whitespace().map(str::to_lowercase).collect();
+    let words: Vec<String> = tail.split_whitespace().map(plain).collect();
     if words.is_empty() {
         return Vec::new();
     }
@@ -428,7 +440,7 @@ mod tests {
     fn every_field_narrows_the_search() {
         let l = library();
         let mut newer = HashMap::new();
-        let find = |newer: &HashMap<String, (u8, bool)>, a: Asked| l.find(&a, newer, &|_| true).into_iter().map(|h| h.0.rsplit('/').next().unwrap().to_owned()).collect::<Vec<_>>();
+        let find = |newer: &HashMap<String, Words>, a: Asked| l.find(&a, newer, &|_| true).into_iter().map(|h| h.0.rsplit('/').next().unwrap().to_owned()).collect::<Vec<_>>();
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(find(&newer, Asked::default()).is_empty());
         assert_eq!(find(&newer, Asked { people: v(&["ana"]), ..Default::default() }), ["b.jpg", "a.ARW"]);
@@ -441,14 +453,27 @@ mod tests {
         assert_eq!(find(&newer, Asked { cameras: v(&["SONY A", "NIKON B"]), raw: Some(false), ..Default::default() }), ["b.jpg"]);
         assert_eq!(find(&newer, Asked { edited: Some(true), ..Default::default() }), ["a.ARW"]);
         assert_eq!(find(&newer, Asked { words: "ana b".into(), ..Default::default() }), ["b.jpg", "a.ARW"], "Beach, Ben");
-        newer.insert("p/2026/b.jpg".into(), (4, true));
-        newer.insert("p/2025/a.ARW".into(), (0, true));
+        let edit = |rating, keywords: &[&str]| Words { rating, edited: true, keywords: v(keywords), people: v(&["Ana"]) };
+        newer.insert("p/2026/b.jpg".into(), edit(4, &["Beach", "kite"]));
+        newer.insert("p/2025/a.ARW".into(), edit(0, &[]));
         assert_eq!(find(&newer, Asked { stars: 4, ..Default::default() }), ["c.ARW", "b.jpg"]);
+        assert_eq!(find(&newer, Asked { keywords: v(&["kite"]), ..Default::default() }), ["b.jpg"]);
+        assert!(l.choices(&newer, &|_| true).keywords.iter().any(|t| t.text == "kite"));
+    }
+
+    #[test]
+    fn a_phone_edit_counts_until_the_computer_took_it_in() {
+        let h = crate::dvlp::SIDECAR_HEADER;
+        let (ours, theirs) = (format!("{h}\nrating\t2\nkeywords\tsea\npeople\tAna\n"), format!("{h}\nkeywords\tkite\n"));
+        let w = Words::with_phone_edit(&ours, &theirs, "Phone", 100).unwrap();
+        assert_eq!((w.rating, w.keywords, w.people), (2, vec!["sea".to_owned(), "kite".into()], vec!["Ana".to_owned()]));
+        let taken_in = crate::dvlp::with_phone_edit(&ours, &theirs, "Phone", 100, "Here").unwrap();
+        assert_eq!(Words::with_phone_edit(&taken_in, &theirs, "Phone", 100), None);
     }
 
     #[test]
     fn choices_are_counted_with_their_newest_photo() {
-        let c = library().choices(&|_| true);
+        let c = library().choices(&HashMap::new(), &|_| true);
         let of = |t: &[Tag<String>]| t.iter().map(|t| (t.text.clone(), t.photos, t.cover.clone().unwrap())).collect::<Vec<_>>();
         assert_eq!(of(&c.people), [("Ana".into(), 2, "p/2026/b.jpg".into()), ("Ben".into(), 2, "p/2025/a.ARW".to_owned())]);
         assert_eq!(of(&c.cameras)[0], ("SONY A".into(), 2, "p/2026/x/c.ARW".into()));

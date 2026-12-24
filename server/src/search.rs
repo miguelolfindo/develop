@@ -24,7 +24,9 @@
 //!   and keywords come first; dates, cameras and lenses can take a while the first time.
 //!
 //! The library is looked through when the server starts and, when a phone searches, again if the
-//! last time was a while ago.
+//! last time was a while ago. Every search first looks into the folders whose own date changed, so
+//! photos that were just added are found. An edit from a phone counts from when it arrives, before
+//! a computer has put it into the photo's edit file.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use develop_engine::folders::{self, Dates, Listed};
 use develop_engine::library::{Choices, Library, Photo, Stamp, Tag, Words};
 use develop_engine::search::Asked;
 use develop_engine::{dvlp, files};
@@ -41,6 +44,8 @@ use develop_engine::{dvlp, files};
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
 /// Photos in one answer, unless fewer are asked for.
 pub const MOST_FOUND: usize = 500;
+/// How long an answer waits for photos just added to be looked at; past that it says `updating`.
+const WAIT_FOR_NEW: Duration = Duration::from_secs(1);
 /// While photos themselves are read, what is known is kept this often, for when the server stops.
 const KEEP_EVERY: Duration = Duration::from_secs(120);
 
@@ -52,12 +57,39 @@ pub struct Hit {
     pub taken: String,
 }
 
+/// What the thread that looks through the library is to do.
+#[derive(Default)]
+struct Asks {
+    /// All of it.
+    all: bool,
+    /// The folders that changed.
+    changed: bool,
+}
+
+/// What the server knows that searching needs.
+pub struct Around<'a> {
+    /// The folders to look in.
+    pub tops: &'a dyn Fn() -> Vec<String>,
+    /// Where a folder is.
+    pub real: &'a (dyn Fn(&str) -> PathBuf + Sync),
+    /// Whether phones may see a folder.
+    pub shown: &'a dyn Fn(&str) -> bool,
+    /// What a phone's edit of this photo says that isn't in its edit file yet; of every photo
+    /// that has one, without a path.
+    pub waiting: &'a dyn Fn(Option<&str>) -> HashMap<String, Words>,
+    /// Leave the photos themselves for now.
+    pub wait: &'a dyn Fn() -> bool,
+}
+
 pub struct Search {
     file: PathBuf,
     index: Mutex<Index>,
-    /// When the library was last looked through.
+    /// Edits from phones that aren't in the photos' edit files yet.
+    newer: Mutex<HashMap<String, Words>>,
+    dates: Mutex<Dates<String>>,
+    /// When the whole library was last looked through.
     looked: Mutex<Option<Instant>>,
-    wanted: Mutex<bool>,
+    asks: Mutex<Asks>,
     signal: Condvar,
     updating: AtomicBool,
 }
@@ -66,127 +98,164 @@ impl Search {
     pub fn new(data: &Path) -> Search {
         let file = data.join("search-index.tsv");
         let index = std::fs::read_to_string(&file).map(|text| Index::read(&text)).unwrap_or_default();
-        Search { file, index: Mutex::new(index), looked: Mutex::new(None), wanted: Mutex::new(true), signal: Condvar::new(), updating: AtomicBool::new(true) }
+        let asks = Asks { all: true, changed: false };
+        Search { file, index: Mutex::new(index), newer: Default::default(), dates: Default::default(), looked: Mutex::new(None), asks: Mutex::new(asks), signal: Condvar::new(), updating: AtomicBool::new(true) }
     }
 
-    /// Someone is searching: look through the library again if the last time is a while ago.
+    /// Someone is searching: have the folders that changed looked at, and the whole library if
+    /// the last time is a while ago.
     fn freshen(&self) {
-        if self.looked.lock().unwrap().is_some_and(|t| t.elapsed() > LOOK_AGAIN) {
+        // (The first time through, everything is looked at already.)
+        let Some(looked) = *self.looked.lock().unwrap() else { return };
+        if looked.elapsed() > LOOK_AGAIN {
             self.look_again();
         }
+        let mut asks = self.asks.lock().unwrap();
+        asks.changed = true;
+        self.signal.notify_all();
+        drop(self.signal.wait_timeout_while(asks, WAIT_FOR_NEW, |a| a.changed).unwrap());
     }
 
     /// Look through the library again now (the folders phones may see have changed, for one).
     pub fn look_again(&self) {
         self.updating.store(true, Ordering::Relaxed);
-        *self.wanted.lock().unwrap() = true;
+        self.asks.lock().unwrap().all = true;
         self.signal.notify_all();
     }
 
     pub fn updating(&self) -> bool {
-        self.updating.load(Ordering::Relaxed)
+        self.updating.load(Ordering::Relaxed) || self.asks.lock().unwrap().changed
     }
 
-    /// Look through the library, whenever asked, for as long as the server runs. `tops`: the
-    /// folders to look in; `real`: where a folder is; `shown`: whether phones may see it; `wait`:
-    /// leave the photos themselves for now.
-    pub fn work(&self, tops: &dyn Fn() -> Vec<String>, real: &dyn Fn(&str) -> PathBuf, shown: &dyn Fn(&str) -> bool, wait: &dyn Fn() -> bool) {
+    /// A phone's edit of a photo arrived: what the photo says with it.
+    pub fn phone_edit(&self, path: String, words: Option<Words>) {
+        let mut newer = self.newer.lock().unwrap();
+        match words {
+            Some(w) => newer.insert(path, w),
+            None => newer.remove(&path),
+        };
+    }
+
+    /// Look through the library, whenever asked, for as long as the server runs.
+    pub fn work(&self, around: &Around) {
         loop {
-            {
-                let mut wanted = self.wanted.lock().unwrap();
-                while !*wanted {
-                    wanted = self.signal.wait(wanted).unwrap();
+            let all = {
+                let mut asks = self.asks.lock().unwrap();
+                while !asks.all && !asks.changed {
+                    asks = self.signal.wait(asks).unwrap();
                 }
-                *wanted = false;
-            }
-            // A folder that goes wrong must not end searching until the server restarts.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.look(&tops(), real, shown);
-                self.read_photos(real, wait);
-            }));
-            *self.looked.lock().unwrap() = Some(Instant::now());
-            self.updating.store(*self.wanted.lock().unwrap(), Ordering::Relaxed);
-        }
-    }
-
-    fn look(&self, tops: &[String], real: &dyn Fn(&str) -> PathBuf, shown: &dyn Fn(&str) -> bool) {
-        let mut seen = HashSet::new();
-        let mut present: HashSet<String> = HashSet::new();
-        // Folders that can't be read just now (a drive that is off): what is known of them stays.
-        let mut away: Vec<String> = Vec::new();
-        let mut left: Vec<String> = tops.to_vec();
-        while let Some(rel) = left.pop() {
-            if !shown(&rel) || !seen.insert(rel.clone()) {
-                continue;
-            }
-            let dir = real(&rel);
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                away.push(rel);
-                continue;
+                std::mem::take(&mut asks.all)
             };
-            let (mut photos, mut sidecars): (Vec<(String, (u64, u64))>, HashMap<String, u64>) = Default::default();
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                // Links are not followed, so a link back up can't go round for ever.
-                let Ok(kind) = e.file_type() else { continue };
-                if name.starts_with(['.', '@', '#']) {
-                    continue;
-                }
-                if kind.is_dir() {
-                    left.push(format!("{rel}/{name}"));
-                } else if files::is_supported(&e.path()) {
-                    if let Ok(m) = e.metadata() {
-                        photos.push((name, (m.len(), time(&m))));
-                    }
-                } else if name.ends_with(".dvlp") {
-                    if let Ok(m) = e.metadata() {
-                        sidecars.insert(name, time(&m).max(1));
-                    }
-                }
+            // A folder that goes wrong must not end searching until the server restarts.
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.look(around, all);
+                self.read_photos(around);
+            }));
+            if done.is_err() {
+                self.looked_at(all);
             }
-            for (name, (size, changed)) in photos {
-                let beside = dvlp::sidecar_path(&dir.join(&name));
-                let mut stamp: Stamp = (size, changed, beside.file_name().and_then(|n| sidecars.get(&*n.to_string_lossy())).copied().unwrap_or(0));
-                let key = format!("{rel}/{name}");
-                present.insert(key.clone());
-                let known = self.index.lock().unwrap().photos.get(&key).cloned();
-                if known.as_ref().is_some_and(|k| k.stamp == stamp) {
-                    continue;
-                }
-                let words = match (stamp.2 > 0).then(|| std::fs::read_to_string(&beside)) {
-                    None => Words::default(),
-                    Some(Ok(text)) => Words::of(dvlp::parse_sidecar(&text)),
-                    // Being written, or not readable just now: as it was, and read next time.
-                    Some(Err(_)) => {
-                        stamp.2 = 1;
-                        known.clone().map(|k| Words { rating: k.rating, edited: k.edited == Some(true), keywords: k.keywords, people: k.people }).unwrap_or_default()
-                    }
-                };
-                // The file's date until the photo is read, or for good when it doesn't say.
-                let mut photo = Photo::renewed(known.as_ref(), stamp, || words, || files::date_text((changed / 1000) as i64));
-                photo.raw = files::is_raw(Path::new(&name));
-                self.index.lock().unwrap().photos.insert(key, photo);
+            if !self.asks.lock().unwrap().all {
+                self.updating.store(false, Ordering::Relaxed);
             }
         }
-        let shown = once_each(shown);
-        self.index.lock().unwrap().photos.retain(|k, _| {
-            let folder = folder_of(k);
-            shown(folder) && (present.contains(k) || away.iter().any(|a| inside(folder, a)))
-        });
-        self.keep();
     }
 
-    /// Date, camera and lens of the photos not read yet.
-    fn read_photos(&self, real: &dyn Fn(&str) -> PathBuf, wait: &dyn Fn() -> bool) {
+    fn looked_at(&self, all: bool) {
+        if all {
+            *self.looked.lock().unwrap() = Some(Instant::now());
+        }
+        self.asks.lock().unwrap().changed = false;
+        self.signal.notify_all();
+    }
+
+    /// Look at the folders and edit files: `all`, or only the folders that changed.
+    fn look(&self, around: &Around, all: bool) {
+        let hidden = |name: &str| name.starts_with(['.', '@', '#']);
+        let real = |f: &String| (around.real)(f);
+        let inside_of = |f: &String, name: &str| Some(format!("{f}/{name}")).filter(|f| !hidden(name) && (around.shown)(f));
+        let mut dates = if all { Dates::new() } else { self.dates.lock().unwrap().clone() };
+        let start = if all {
+            *self.newer.lock().unwrap() = (around.waiting)(None);
+            (around.tops)().into_iter().filter(|f| (around.shown)(f)).collect()
+        } else {
+            folders::changed(&dates, &real)
+        };
+        let (mut listed, mut present): (HashSet<String>, HashSet<String>) = Default::default();
+        // Folders that can't be read just now (a drive that is off): what is known of them stays.
+        let away = folders::walk(start, &real, &inside_of, &mut dates, !all, &mut |folder, photos| {
+            listed.insert(folder.clone());
+            for photo in photos.into_iter().filter(|p| !hidden(&p.name)) {
+                let path = format!("{folder}/{}", photo.name);
+                self.look_at(around, &path, &photo);
+                present.insert(path);
+            }
+        });
+        *self.dates.lock().unwrap() = dates;
+        if all || !listed.is_empty() {
+            let shown = once_each(around.shown);
+            self.index.lock().unwrap().photos.retain(|k, _| {
+                let folder = folder_of(k);
+                if all {
+                    shown(folder) && (present.contains(k) || away.iter().any(|a| inside(folder, a)))
+                } else {
+                    !listed.contains(folder) || present.contains(k)
+                }
+            });
+            self.keep();
+        }
+        self.looked_at(all);
+    }
+
+    /// Read a photo's edit file again if something about the photo changed.
+    fn look_at(&self, around: &Around, path: &str, photo: &Listed) {
+        let mut stamp: Stamp = (photo.size, photo.changed, photo.beside);
+        let known = self.index.lock().unwrap().photos.get(path).cloned();
+        if known.as_ref().is_some_and(|k| k.stamp == stamp) {
+            return;
+        }
+        let beside = dvlp::sidecar_path(&(around.real)(folder_of(path)).join(&photo.name));
+        let words = match (stamp.2 > 0).then(|| std::fs::read_to_string(&beside)) {
+            None => Words::default(),
+            Some(Ok(text)) => Words::of(dvlp::parse_sidecar(&text)),
+            // Being written, or not readable just now: as it was, and read next time.
+            Some(Err(_)) => {
+                stamp.2 = 1;
+                known.clone().map(|k| Words { rating: k.rating, edited: k.edited == Some(true), keywords: k.keywords, people: k.people }).unwrap_or_default()
+            }
+        };
+        // The file's date until the photo is read, or for good when it doesn't say.
+        let mut now = Photo::renewed(known.as_ref(), stamp, || words, || files::date_text((photo.changed / 1000) as i64));
+        now.raw = files::is_raw(Path::new(&photo.name));
+        self.index.lock().unwrap().photos.insert(path.to_owned(), now);
+        // Perhaps a computer has taken a phone's edit in.
+        if self.newer.lock().unwrap().contains_key(path) {
+            self.phone_edit(path.to_owned(), (around.waiting)(Some(path)).remove(path));
+        }
+    }
+
+    /// Date, camera and lens of the photos not read yet. Stops when the whole library is to be
+    /// looked through again: the rest is read after that.
+    fn read_photos(&self, around: &Around) {
         let mut left: Vec<String> = self.index.lock().unwrap().photos.iter().filter(|(_, p)| !p.shot_read).map(|(k, _)| k.clone()).collect();
         // The last folders by name first: often the newest.
         left.sort_by(|a, b| folder_of(b).cmp(folder_of(a)).then_with(|| a.cmp(b)));
         let mut kept = Instant::now();
         for key in &left {
-            while wait() {
-                std::thread::sleep(Duration::from_secs(2));
+            loop {
+                // This can take hours the first time; searches go on meanwhile.
+                let (all, changed) = { let a = self.asks.lock().unwrap(); (a.all, a.changed) };
+                if all {
+                    return self.keep();
+                }
+                if changed {
+                    self.look(around, false);
+                }
+                if !(around.wait)() {
+                    break;
+                }
+                drop(self.signal.wait_timeout(self.asks.lock().unwrap(), Duration::from_secs(2)).unwrap());
             }
-            let path = real(folder_of(key)).join(name_of(key));
+            let path = (around.real)(folder_of(key)).join(name_of(key));
             // A photo that crashes the reader is one without details, not the end of the rest.
             let info = std::panic::catch_unwind(|| files::tiff_info(&path)).unwrap_or(None);
             if info.is_none() && std::fs::File::open(&path).is_err() {
@@ -222,17 +291,16 @@ impl Search {
         self.freshen();
         let shown = once_each(shown);
         let index = self.index.lock().unwrap();
-        (index.choices(&|k| shown(folder_of(k))), index.folders(&|k| shown(folder_of(k))))
+        (index.choices(&self.newer.lock().unwrap(), &|k| shown(folder_of(k))), index.folders(&|k| shown(folder_of(k))))
     }
 
-    /// The photos that fit everything asked; none when nothing is. `newer`: the stars of a photo,
-    /// and whether it is edited, from a phone's edit that waits on the server, by its path.
-    pub fn find(&self, asked: &Asked, newer: &HashMap<String, (u8, bool)>, shown: &dyn Fn(&str) -> bool) -> Vec<Hit> {
+    /// The photos that fit everything asked; none when nothing is.
+    pub fn find(&self, asked: &Asked, shown: &dyn Fn(&str) -> bool) -> Vec<Hit> {
         self.freshen();
         let folder_only = asked.folder.trim_matches('/');
         let shown = once_each(shown);
         let here = |k: &String| (folder_only.is_empty() || inside(folder_of(k), folder_only)) && shown(folder_of(k));
-        self.index.lock().unwrap().find(asked, newer, &here).into_iter().map(|(path, taken)| Hit { path, taken }).collect()
+        self.index.lock().unwrap().find(asked, &self.newer.lock().unwrap(), &here).into_iter().map(|(path, taken)| Hit { path, taken }).collect()
     }
 }
 
@@ -262,11 +330,6 @@ fn inside(f: &str, top: &str) -> bool {
     f.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// When a file was last changed, in thousandths of a second since 1970.
-fn time(m: &std::fs::Metadata) -> u64 {
-    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,7 +342,10 @@ mod tests {
         let put = |file: &str, text: &str| {
             let f = library.join(file);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, text).unwrap();
+            // As Develop writes: another file first, put in its place.
+            let part = f.with_extension("tmp");
+            std::fs::write(&part, text).unwrap();
+            std::fs::rename(part, f).unwrap();
         };
         let tags = |people: &str, keywords: &str| format!("{}\nrating\t2\nkeywords\t{keywords}\npeople\t{people}\n", dvlp::SIDECAR_HEADER);
         for (photo, side) in [("Trip 9/a.ARW", tags("Ana Maria\tBen", "beach")), ("Trip 10/b.jpg", tags("Ana Maria", "Beach\tsunset")), ("Private/c.jpg", tags("Ana Maria\tSecret", "beach"))] {
@@ -291,19 +357,24 @@ mod tests {
         let real = |rel: &str| library.join(rel.strip_prefix("p").unwrap().trim_start_matches('/'));
         let shown = |rel: &str| rel != "p/Private";
         let s = Search::new(&data);
-        let look = |s: &Search| {
-            s.look(&["p".into()], &real, &shown);
-            s.read_photos(&real, &|| false);
+        let phone: RefCell<HashMap<String, Words>> = Default::default();
+        let waiting = |path: Option<&str>| phone.borrow().iter().filter(|(k, _)| path.is_none_or(|p| p == *k)).map(|(k, w)| (k.clone(), w.clone())).collect();
+        let around = Around { tops: &|| vec!["p".into()], real: &real, shown: &shown, waiting: &waiting, wait: &|| false };
+        let look = |s: &Search, all: bool| {
+            s.asks.lock().unwrap().all = false;
+            s.look(&around, all);
+            s.read_photos(&around);
+            // Nobody looks at what is asked for here, so nothing to wait for.
+            *s.looked.lock().unwrap() = None;
         };
-        look(&s);
+        look(&s, true);
         let names = |found: Vec<Hit>| {
             let mut v: Vec<String> = found.into_iter().map(|h| h.path).collect();
             v.sort_by(|a, b| files::natural_cmp(a, b));
             v
         };
         let words = |q: &str| Asked { words: q.into(), ..Default::default() };
-        let none = HashMap::new();
-        let find = |s: &Search, q: &str| names(s.find(&words(q), &none, &shown));
+        let find = |s: &Search, q: &str| names(s.find(&words(q), &shown));
         assert_eq!(find(&s, "\"ana maria\""), ["p/Trip 9/a.ARW", "p/Trip 10/b.jpg"]);
         assert_eq!(find(&s, "ana sun"), ["p/Trip 10/b.jpg"]);
         assert_eq!(find(&s, "ben beach"), ["p/Trip 9/a.ARW"]);
@@ -314,21 +385,43 @@ mod tests {
         assert_eq!(people.iter().map(|t| (t.text.as_str(), t.photos)).collect::<Vec<_>>(), [("Ana Maria", 2), ("Ben", 1)]);
         assert_eq!(keywords.iter().map(|t| (t.text.to_lowercase(), t.photos)).collect::<Vec<_>>(), [("beach".into(), 2), ("sunset".into(), 1)]);
         assert_eq!(people[1].cover.as_deref(), Some("p/Trip 9/a.ARW"));
-        assert_eq!(names(s.find(&Asked { stars: 1, folder: "p/Trip 1".into(), ..Default::default() }, &none, &shown)), Vec::<String>::new());
-        assert_eq!(names(s.find(&Asked { stars: 1, folder: "p/Trip 10".into(), ..Default::default() }, &none, &shown)), ["p/Trip 10/b.jpg"]);
+        assert_eq!(names(s.find(&Asked { stars: 1, folder: "p/Trip 1".into(), ..Default::default() }, &shown)), Vec::<String>::new());
+        assert_eq!(names(s.find(&Asked { stars: 1, folder: "p/Trip 10".into(), ..Default::default() }, &shown)), ["p/Trip 10/b.jpg"]);
         // Hidden after it was read: gone at once, before the next look.
-        assert_eq!(names(s.find(&words("ana"), &none, &|r| r != "p/Trip 9")), ["p/Trip 10/b.jpg"]);
+        assert_eq!(names(s.find(&words("ana"), &|r| r != "p/Trip 9")), ["p/Trip 10/b.jpg"]);
 
         // A name taken off, a photo gone, and what was kept is there after a restart.
         put("Trip 9/a.ARW.dvlp", &tags("Ben", "beach"));
         std::fs::remove_file(library.join("Trip 10/plain.jpg")).unwrap();
-        look(&s);
+        look(&s, true);
         let s = Search::new(&data);
         assert_eq!(find(&s, "ana"), ["p/Trip 10/b.jpg"]);
         assert!(find(&s, "plain").is_empty());
 
+        // Photos just added are found by a look at the folders that changed.
+        look(&s, true);
+        put("Trip 10/new.jpg", "x");
+        put("Trip 11/deep/newer.jpg", "x");
+        look(&s, false);
+        assert_eq!(find(&s, "new"), ["p/Trip 10/new.jpg", "p/Trip 11/deep/newer.jpg"]);
+
+        // A phone's keyword counts at once, and until the computer has written it.
+        let words = Words { keywords: vec!["Café".into()], people: vec!["Ben".into()], ..Default::default() };
+        phone.borrow_mut().insert("p/Trip 9/a.ARW".into(), words.clone());
+        s.phone_edit("p/Trip 9/a.ARW".into(), Some(words));
+        assert_eq!(find(&s, "cafe ben"), ["p/Trip 9/a.ARW"]);
+        assert!(s.tags(&shown).0.keywords.iter().any(|t| t.text == "Café"));
+        phone.borrow_mut().clear();
+        // (The disk's clock must have moved on since the edit file was last written.)
+        std::thread::sleep(Duration::from_millis(50));
+        put("Trip 9/a.ARW.dvlp", &tags("Ben", "Café\tharbour"));
+        look(&s, false);
+        assert_eq!(find(&s, "cafe harbour"), ["p/Trip 9/a.ARW"]);
+        assert!(s.newer.lock().unwrap().is_empty());
+
         // The drive is off: what is known stays until it is back.
-        s.look(&["p".into()], &|_| dir.join("gone"), &shown);
+        let off = |_: &str| dir.join("gone");
+        s.look(&Around { real: &off, ..around }, true);
         assert_eq!(find(&s, "ben"), ["p/Trip 9/a.ARW"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -238,7 +238,13 @@ fn main() {
                 // Everything, with a folder given twice looked in where it is listed.
                 s.roots.iter().map(|r| r.0.clone()).filter(|r| canonical(s, r) == *r).collect()
             };
-            s.search.work(&tops, &|rel| s.real(rel), &|rel| shown(s, rel), &|| s.paused.load(Ordering::Relaxed))
+            s.search.work(&search::Around {
+                tops: &tops,
+                real: &|rel| s.real(rel),
+                shown: &|rel| shown(s, rel),
+                waiting: &|path| waiting_words(s, path),
+                wait: &|| s.paused.load(Ordering::Relaxed),
+            })
         });
     }
     {
@@ -988,7 +994,12 @@ fn handle(s: &Server, mut r: Request) {
             match resolve(s, &rel).and_then(|p| if p.is_file() { Ok(()) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
                 Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by) {
-                    Ok(saved) => json(200, serde_json::json!({ "saved": saved })),
+                    Ok(saved) => {
+                        let path = canonical(s, &rel);
+                        let words = waiting_words(s, Some(&path)).remove(&path);
+                        s.search.phone_edit(path, words);
+                        json(200, serde_json::json!({ "saved": saved }))
+                    }
                     Err(e) => json(400, serde_json::json!({ "error": e })),
                 },
             }
@@ -1388,8 +1399,7 @@ fn found(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         folder: text("folder").map(|f| canonical(s, &f.trim_matches(['/', '\\']).replace('\\', "/"))).unwrap_or_default(),
         oldest_first: oldest == Some(true),
     };
-    let newer = if asked.stars > 0 || asked.edited.is_some() { waiting_edits(s) } else { HashMap::new() };
-    let hits = s.search.find(&asked, &newer, &|f| shown(s, f));
+    let hits = s.search.find(&asked, &|f| shown(s, f));
     let limit = number("limit").unwrap_or(search::MOST_FOUND).min(search::MOST_FOUND);
     let photos: Vec<_> = hits
         .iter()
@@ -1408,24 +1418,19 @@ fn found(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json(200, serde_json::json!({ "total": hits.len(), "photos": photos, "updating": s.search.updating() }))
 }
 
-/// Stars, and whether it is edited, of each photo with a phone's edit on the server that is newer
-/// than the edit file beside the photo.
-fn waiting_edits(s: &Server) -> HashMap<String, (u8, bool)> {
-    let mut out = HashMap::new();
-    for v in phones::changed_since(&s.edits, 0) {
-        let Some(rel) = v["photo"].as_str() else { continue };
-        let Ok(path) = resolve(s, rel) else { continue };
-        if let Some(side) = waiting_edit(s, rel, &path) {
-            out.insert(canonical(s, rel), (side.rating, side.saved.is_some()));
-        }
-    }
-    out
-}
-
-fn waiting_edit(s: &Server, rel: &str, path: &Path) -> Option<develop_engine::dvlp::Sidecar> {
-    let (bytes, _, saved) = phones::load_edit_with(&s.edits, rel)?;
-    let beside = std::fs::metadata(develop_engine::dvlp::sidecar_path(path)).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    (saved >= beside).then(|| develop_engine::dvlp::parse_sidecar(&String::from_utf8_lossy(&bytes)))
+/// What a photo's edit file will say once a computer has taken in the edit a phone sent, for the
+/// photo at `path` or every one with such an edit, by path. Not those taken in already.
+fn waiting_words(s: &Server, path: Option<&str>) -> HashMap<String, develop_engine::library::Words> {
+    let edits = match path {
+        Some(p) => vec![p.to_owned()],
+        None => phones::changed_since(&s.edits, 0).iter().filter_map(|v| v["photo"].as_str().map(str::to_owned)).collect(),
+    };
+    let words = |rel: &str| {
+        let (bytes, by, saved) = phones::load_edit_with(&s.edits, rel)?;
+        let beside = develop_engine::dvlp::read_file(&develop_engine::dvlp::sidecar_path(&resolve(s, rel).ok()?)).ok()?;
+        develop_engine::library::Words::with_phone_edit(&beside.unwrap_or_default(), std::str::from_utf8(&bytes).ok()?, &by, saved)
+    };
+    edits.into_iter().filter_map(|rel| Some((canonical(s, &rel), words(&rel)?))).collect()
 }
 
 /// A photo's stars (0-5): from a phone's edit waiting on the server, or the edit file beside the

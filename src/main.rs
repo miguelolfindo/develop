@@ -9991,7 +9991,7 @@ impl App {
         if self.remember {
             self.library.tick(ctx);
             let indexing = self.library.status().0;
-            if self.library_was_indexing && !indexing {
+            if self.library_was_indexing && !indexing || self.library.take_late() {
                 self.filmstrip.requery();
             }
             self.library_was_indexing = indexing;

@@ -244,7 +244,7 @@ pub fn read_tags(photo: &Path) -> develop_engine::library::Words {
 
 /// Write a file by writing a temporary one and swapping it in, so a crash mid-write cannot
 /// leave half a file.
-fn write_whole(file: &Path, text: &str) -> bool {
+pub fn write_whole(file: &Path, text: &str) -> bool {
     let mut temp_name = file.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     temp_name.push(".tmp");
     let temp = file.with_file_name(temp_name);

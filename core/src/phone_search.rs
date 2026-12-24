@@ -125,7 +125,7 @@ impl PhoneLibrary {
     }
 
     pub fn choices(&self) -> PhoneChoices {
-        let c = self.list.lock().unwrap().choices(&|_| true);
+        let c = self.list.lock().unwrap().choices(&HashMap::new(), &|_| true);
         let list = |t: Vec<Tag<String>>| t.into_iter().map(|t| Choice { name: t.text, photos: t.photos as u32, cover: t.cover.map(|c| id_of(&c).to_owned()).unwrap_or_default() }).collect();
         PhoneChoices { people: list(c.people), keywords: list(c.keywords), cameras: list(c.cameras), lenses: list(c.lenses), first: c.first, last: c.last }
     }

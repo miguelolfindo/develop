@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use develop_engine::folders::{self, Dates};
 use develop_engine::library::{Photo, Stamp};
-use develop_engine::search::Asked;
+use develop_engine::search::{has_word, Asked};
 use eframe::egui;
 
 /// Set while a folder is being moved: finding faces and reading content wait, so the move
@@ -132,6 +133,17 @@ struct Shared {
     names_due: Vec<(PathBuf, Vec<String>)>,
     /// Counts changes to the entries' people and keywords (for the search suggestions).
     revision: u64,
+    /// The library's folders with their dates when they were listed.
+    dates: Dates<PathBuf>,
+    /// Photos noted, added or gone since the current pass listed the folders: what the list says of
+    /// them is newer than what the pass read.
+    noted: std::collections::HashSet<PathBuf>,
+    /// Folders that changed are being looked at for a search.
+    catching_up: bool,
+    /// That found something: a pass is due, for the faces.
+    pass_due: bool,
+    /// It took longer than the search waited: search again.
+    late: bool,
 }
 
 /// The names and keywords of the library, counted (in the background) for the revision of the
@@ -328,7 +340,7 @@ fn write_index(list: &Photos) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, list.write());
+        crate::settings::write_whole(&file, &list.write());
     }
 }
 
@@ -384,66 +396,64 @@ struct Listed {
     stamp: Stamp,
 }
 
-/// Whether a subfolder called `name` is left out of the library: hidden ones, and the recycle
-/// bins, snapshots and thumbnails that computers and file servers keep among the photos. Only
-/// these names, not everything starting with # or @, which can be someone's own folder.
-fn left_out(name: &str) -> bool {
-    const NAMES: [&str; 11] = [
-        "#recycle",
-        "#snapshot",
-        "@eaDir",
-        "@tmp",
-        "@Recycle",
-        "@Recently-Snapshot",
-        "$RECYCLE.BIN",
-        "RECYCLER",
-        "System Volume Information",
-        "Network Trash Folder",
-        "lost+found",
-    ];
-    name.starts_with('.') || NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+/// Every photo in `start` and the folders inside (see develop-engine's folders.rs), with the
+/// folders' dates; the folders that could not be read go into `failed`.
+fn photos_under(start: Vec<PathBuf>, dates: &mut Dates<PathBuf>, only_new: bool, failed: &mut Vec<PathBuf>) -> Vec<Listed> {
+    let mut out = Vec::new();
+    failed.extend(folders::walk(start, &|f: &PathBuf| f.clone(), &|f, name| Some(f.join(name)), dates, only_new, &mut |folder, photos| {
+        out.extend(photos.into_iter().map(|p| {
+            let time = p.changed / 1000;
+            Listed { key: crate::people::key_of(&p.name, p.size, time), stamp: (p.size, time, p.beside / 1000), path: folder.join(&p.name) }
+        }));
+    }));
+    out
 }
 
-/// Every photo under `dir` (subfolders too, but see `left_out`); folders that could not be read go into `failed`.
-///
-/// Sizes and times come with the folder's listing (on Windows at no cost; asking each file
-/// separately meant three trips to a network drive per photo, 600,000 for a library of
-/// 200,000 photos, on every pass).
-fn photos_under(dir: &Path, out: &mut Vec<Listed>, failed: &mut Vec<PathBuf>) {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        failed.push(dir.to_path_buf());
-        return;
-    };
-    let mut photos: Vec<(PathBuf, u64, u64)> = Vec::new();
-    let mut sidecars: HashMap<std::ffi::OsString, u64> = HashMap::new();
-    for entry in read.flatten() {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() => {
-                if !left_out(&entry.file_name().to_string_lossy()) {
-                    photos_under(&path, out, failed);
-                }
+/// Look at the folders that changed since they were listed: photos just added are in the list at
+/// once, before the pass that finds their faces. Whether anything was different.
+fn catch_up(shared: &Mutex<Shared>) -> bool {
+    let mut dates = shared.lock().map(|s| s.dates.clone()).unwrap_or_default();
+    let changed = folders::changed(&dates, &|f: &PathBuf| f.clone());
+    if changed.is_empty() {
+        return false;
+    }
+    let (mut looked, before) = (changed.clone(), dates.len());
+    let found = photos_under(changed, &mut dates, true, &mut Vec::new());
+    if dates.len() > before {
+        looked.extend(found.iter().filter_map(|l| l.path.parent().map(Path::to_path_buf)));
+    }
+    let looked: std::collections::HashSet<PathBuf> = looked.into_iter().filter(|f| dates.contains_key(f)).collect();
+    let mut different = false;
+    let mut present = std::collections::HashSet::new();
+    for l in found {
+        let known = shared.lock().ok().and_then(|s| s.list.photos.get(&l.path).cloned());
+        if known.as_ref().is_none_or(|k| k.stamp != l.stamp) {
+            let mut one = Photos::default();
+            one.photos.extend(known.map(|k| (l.path.clone(), k)));
+            let photo = entry_for(&one, &l.path, l.stamp);
+            if let Ok(mut s) = shared.lock() {
+                s.list.photos.insert(l.path.clone(), photo);
+                s.noted.insert(l.path.clone());
+                different = true;
             }
-            Ok(t) if t.is_file() => {
-                let meta = entry.metadata().ok();
-                let (size, time) = meta.map(|m| (m.len(), seconds(m.modified()))).unwrap_or((0, 0));
-                if crate::filmstrip::is_supported(&path) {
-                    photos.push((path, size, time));
-                } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case(crate::settings::SIDECAR_EXTENSION)) {
-                    if let Some(name) = path.file_name() {
-                        sidecars.insert(name.to_os_string(), time);
-                    }
-                }
-            }
-            _ => {}
         }
+        present.insert(l.path);
     }
-    for (path, size, time) in photos {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let side = crate::settings::sidecar_path(&path).file_name().and_then(|n| sidecars.get(n)).copied().unwrap_or(0);
-        out.push(Listed { key: crate::people::key_of(&name, size, time), stamp: (size, time, side), path });
+    if let Ok(mut s) = shared.lock() {
+        let gone: Vec<PathBuf> = s.list.photos.keys().filter(|p| p.parent().is_some_and(|f| looked.contains(f)) && !present.contains(*p)).cloned().collect();
+        for p in gone {
+            s.list.photos.remove(&p);
+            s.noted.insert(p);
+            different = true;
+        }
+        s.dates.extend(dates);
+        s.revision += different as u64;
     }
+    different
 }
+
+/// How long a search waits for photos just added; past that they come when they are read.
+const WAIT_FOR_NEW: Duration = Duration::from_secs(1);
 
 pub use develop_engine::library::pick;
 pub use develop_engine::search::{has_all, terms, Term};
@@ -482,7 +492,7 @@ fn search_in(shared: &Mutex<Shared>, pictures: &Mutex<crate::clip::Pictures>, qu
                         let p = p.to_lowercase();
                         match t {
                             Term::Exact(phrase) => p == *phrase,
-                            Term::Word(w) => p.split_whitespace().any(|part| part.starts_with(w.as_str())),
+                            Term::Word(w) => has_word(&p, w),
                         }
                     })
                 })
@@ -917,13 +927,17 @@ impl Library {
         let use_clip = crate::clip::available();
         let stop = self.stop.clone();
         std::thread::spawn(move || {
-            let mut photos = Vec::new();
             // Folders that could not be read (a network drive asleep, a disk unplugged): their
             // photos are kept as they are, not forgotten.
             let mut unreachable = Vec::new();
             let t = Instant::now();
-            for folder in &folders {
-                photos_under(folder, &mut photos, &mut unreachable);
+            if let Ok(mut s) = shared.lock() {
+                s.noted.clear();
+            }
+            let mut dates = Dates::new();
+            let photos = photos_under(folders, &mut dates, false, &mut unreachable);
+            if let Ok(mut s) = shared.lock() {
+                s.dates = dates;
             }
             crate::timing(&format!("library pass: {} photos listed", photos.len()), t);
             // Which photos are new (faces or content not read yet): counted first, for progress.
@@ -1142,7 +1156,13 @@ impl Library {
                 }
             }
             if let Ok(mut s) = shared.lock() {
-                s.list = fresh;
+                let mut before = std::mem::replace(&mut s.list, fresh);
+                for p in std::mem::take(&mut s.noted) {
+                    match before.photos.remove(&p) {
+                        Some(newer) => s.list.photos.insert(p, newer),
+                        None => s.list.photos.remove(&p),
+                    };
+                }
                 s.revision += 1;
                 s.indexing = false;
                 s.names_due = due;
@@ -1194,6 +1214,9 @@ impl Library {
             self.changed_elsewhere = Some(Instant::now());
             ctx.request_repaint();
         }
+        if !self.status().0 && self.shared.lock().is_ok_and(|mut s| std::mem::take(&mut s.pass_due)) {
+            self.last_pass = None;
+        }
         if self.work.is_none() && self.last_pass.map_or(true, |t| t.elapsed() >= RECHECK) {
             self.reindex(ctx);
         }
@@ -1216,6 +1239,7 @@ impl Library {
             entry.keywords = keywords.to_vec();
             entry.people = people.to_vec();
             entry.stamp = (0, 0, 0); // read it again on the next pass
+            s.noted.insert(photo.to_path_buf());
             s.revision += 1;
         }
     }
@@ -1226,6 +1250,7 @@ impl Library {
             if let Some(entry) = s.list.photos.get_mut(photo) {
                 entry.people = people.to_vec();
                 entry.stamp = (0, 0, 0); // read it again on the next pass
+                s.noted.insert(photo.to_path_buf());
                 s.revision += 1;
             }
         }
@@ -1287,10 +1312,32 @@ impl Library {
         let (tx, rx) = std::sync::mpsc::channel();
         let (shared, pictures, ctx) = (self.shared.clone(), self.pictures.clone(), ctx.clone());
         std::thread::spawn(move || {
+            // Photos just added are looked at first, but a drive that sleeps, or many new photos,
+            // must not hold the answer up.
+            if shared.lock().is_ok_and(|mut s| !std::mem::replace(&mut s.catching_up, true)) {
+                let (done, wait) = std::sync::mpsc::channel::<()>();
+                let (shared, ctx) = (shared.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let different = catch_up(&shared);
+                    if let Ok(mut s) = shared.lock() {
+                        s.catching_up = false;
+                        s.pass_due |= different;
+                        // Nobody waits any more (told and noted together, so none is missed).
+                        s.late |= done.send(()).is_err() && different;
+                    }
+                    ctx.request_repaint();
+                });
+                let _ = wait.recv_timeout(WAIT_FOR_NEW);
+            }
             let _ = tx.send(search_in(&shared, &pictures, &query, min_stars));
             ctx.request_repaint();
         });
         rx
+    }
+
+    /// Whether photos were found too late for the last search, so it is to be done again.
+    pub fn take_late(&self) -> bool {
+        self.shared.lock().is_ok_and(|mut s| std::mem::take(&mut s.late))
     }
 
     /// Suggested keywords for a photo (from the cached CLIP numbers, or worked out now), without
@@ -1322,7 +1369,7 @@ impl Library {
 /// Every name and keyword in the index, with its number of photos (most first).
 fn count_tags(shared: &Mutex<Shared>) -> (u64, Vec<Tag>) {
     let Ok(s) = shared.lock() else { return (0, Vec::new()) };
-    let (revision, choices) = (s.revision, s.list.choices(&|_| true));
+    let (revision, choices) = (s.revision, s.list.choices(&HashMap::new(), &|_| true));
     drop(s);
     (revision, choices.names())
 }
@@ -1343,22 +1390,25 @@ mod tests {
     }
 
     #[test]
-    fn recycle_bins_are_left_out() {
-        let top = std::env::temp_dir().join(format!("develop-bins-{}", std::process::id()));
+    fn photos_just_added_are_in_the_list() {
+        let top = std::env::temp_dir().join(format!("develop-catch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&top);
-        for dir in ["2023/02", "#recycle/2023", "2023/@eaDir/a.jpg", "$RECYCLE.BIN", ".hidden", "#best", "@home"] {
-            std::fs::create_dir_all(top.join(dir)).unwrap();
-            std::fs::write(top.join(dir).join("a.jpg"), b"x").unwrap();
-        }
-        let (mut out, mut failed) = (Vec::new(), Vec::new());
-        photos_under(&top, &mut out, &mut failed);
-        let mut found: Vec<PathBuf> = out.iter().map(|l| l.path.strip_prefix(&top).unwrap().to_path_buf()).collect();
-        found.sort();
+        std::fs::create_dir_all(top.join("a")).unwrap();
+        std::fs::write(top.join("a/old.jpg"), b"x").unwrap();
+        let mut shared = Shared::default();
+        let photos = photos_under(vec![top.clone()], &mut shared.dates, false, &mut Vec::new());
+        shared.list.photos.extend(photos.iter().map(|l| (l.path.clone(), entry_for(&Photos::default(), &l.path, l.stamp))));
+        let shared = Mutex::new(shared);
+        assert!(!catch_up(&shared), "nothing is new");
+        std::fs::create_dir_all(top.join("b/c")).unwrap();
+        std::fs::write(top.join("b/c/new.jpg"), b"x").unwrap();
+        std::fs::rename(top.join("a/old.jpg"), top.join("a/other.jpg")).unwrap();
+        assert!(catch_up(&shared));
+        let mut names: Vec<String> = shared.lock().unwrap().list.photos.keys().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["new.jpg", "other.jpg"]);
+        assert_eq!(shared.lock().unwrap().noted.len(), 3);
         std::fs::remove_dir_all(&top).unwrap();
-        let mut want: Vec<PathBuf> = ["2023/02", "#best", "@home"].iter().map(|d| Path::new(d).join("a.jpg")).collect();
-        want.sort();
-        assert_eq!(found, want);
-        assert!(failed.is_empty());
     }
 
     #[test]

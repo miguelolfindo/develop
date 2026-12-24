@@ -13,6 +13,7 @@ name = "develop_core"
 
 [dependencies]
 uniffi = { version = "0.33", optional = true }
+unicode-normalization = { version = "0.1", default-features = false }
 
 [features]
 # The calls for Kotlin and Swift.

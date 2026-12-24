@@ -11,6 +11,7 @@ pub mod denoise;
 pub mod denoise;
 pub mod edit;
 pub mod files;
+pub mod folders;
 #[cfg(feature = "helper")]
 pub mod helper;
 pub mod heic;
