@@ -13,6 +13,12 @@
 - **The library's list is saved more safely**, so a crash at that moment no longer means reading all your
   photos again.
 
+### Changed
+
+- **Away from home, any VPN into your home network works with Develop server**, such as the one in your
+  router, UniFi Teleport or WireGuard. The server's page, the setup guide and Develop now say so;
+  Tailscale is there for those who have none.
+
 ## Develop 0.6.5
 
 Develop server gets past photos that used to stop it, and very wide panoramas open. Version 0.6.4 came

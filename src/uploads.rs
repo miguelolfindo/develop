@@ -5,7 +5,7 @@
 //!
 //! The link to the server is either the one this computer already has as a helper (its library
 //! is on the file server), or a pairing made with a code from the server's page, like a phone,
-//! with an optional second address for away from home (for example the server's Tailscale name).
+//! with an optional second address for away from home (for example the server's name on Tailscale; a VPN into the home network needs none).
 //!
 //! Which photos were sent is kept in the settings folder (`sent-to-server.txt`), so each card
 //! can show where the photo is: only on this computer, on the server, or both.

@@ -194,11 +194,11 @@ function devices(seen){
   :'<div style="font-size:14px;color:var(--soft)">Make a code here, then type it in Develop on the phone. Computers need no code.</div><div class="row"><button class="main" data-do="code">Make a code</button></div>')+'</div>');
 }
 function remote(r){
- const steps='<ol><li>Connect this server below</li><li>Install Tailscale on your phone and sign in with the same account</li><li>Develop on your phone then reaches the server from anywhere</li></ol>',state=(ok,t)=>'<div class="state"><span class="dot'+(ok?'':' warn')+'"></span>'+t+'</div>';
- put('remote','<p class="dim">Reach your library from anywhere with Tailscale, a free private network for your own devices.</p>'
- +(!r.available?state(false,'Tailscale isn\'t installed with this server'):r.running?state(true,'On'+(r.name?' as '+esc(r.name):''))+'<p class="dim">On your phone, install Tailscale and sign in with the same account.</p><div class="row"><button data-do="remote-off">Turn off</button></div>'
+ const steps='<p class="dim">No VPN yet? The easiest free way is Tailscale, which comes with this server (free for personal use):</p><ol><li>Connect this server below</li><li>Install Tailscale on your phone and sign in with the same account</li><li>Develop on your phone then reaches the server from anywhere</li></ol>',state=(ok,t)=>'<div class="state"><span class="dot'+(ok?'':' warn')+'"></span>'+t+'</div>';
+ put('remote','<p class="dim">Any VPN into your home network works, such as the one in your router, UniFi Teleport or WireGuard. With it on, Develop on your phone reaches this server as it does at home. There is nothing to set up here.</p>'
+ +(!r.available?state(false,'Tailscale, a free way for those without a VPN, isn\'t installed with this server'):r.running?state(true,'Tailscale is on'+(r.name?' as '+esc(r.name):''))+'<p class="dim">Without another VPN, install Tailscale on your phone and sign in with the same account.</p><div class="row"><button data-do="remote-off">Turn off</button></div>'
  :r.login_url?state(false,'Sign in to finish')+'<p style="overflow-wrap:anywhere"><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p><p class="dim">Use the same account in Tailscale on your phone.</p>'
- :steps+state(false,'Not set up yet')+'<div class="row"><button data-do="remote-on">Connect for remote access</button></div>')+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':''));
+ :steps+state(false,'Not set up yet')+'<div class="row"><button data-do="remote-on">Connect with Tailscale</button></div>')+(r.problem?'<p class="warn">'+esc(r.problem)+'</p>':''));
 }
 
 // ---- folders: ticks are kept here until saved
@@ -271,7 +271,7 @@ document.addEventListener('click',e=>{
  else if(name==='computer-pause'||name==='computer-resume')post('/admin/computers/'+name.slice(9),s.computers[v].name);
  else if(name==='restart-preparing')post('/admin/restart-preparing');
  else if(name==='remote-on')post('/admin/remote/connect');
- else if(name==='remote-off'){if(confirm('Turn off remote access?'))post('/admin/remote/off');}
+ else if(name==='remote-off'){if(confirm('Turn off Tailscale on this server? Another VPN into your home network keeps working.'))post('/admin/remote/off');}
  else if(name==='upload-folder')post('/admin/uploads/folder',JSON.stringify({folder:$('upfolder').value||null}));
  else if(name==='open'){open[v]=!open[v];drawFolders();}
 });

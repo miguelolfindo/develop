@@ -791,8 +791,8 @@ enum Who {
     Nobody,
 }
 
-/// The setup page answers only on the home network (and through Tailscale, which reaches the
-/// server as if from the same machine).
+/// The setup page answers only on the home network (and through a VPN into it: those give
+/// private addresses, or Tailscale's own 100.64-127).
 fn from_home(r: &Request) -> bool {
     match r.remote_addr().map(|a| a.ip()) {
         Some(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])),

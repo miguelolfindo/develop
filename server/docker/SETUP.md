@@ -121,11 +121,22 @@ line without `:ro`, for example `- /volume1/photo/Uploads:/uploads`, and run
 
 ## Remote access
 
-Press **Connect for remote access** on the server's page and sign in with Google, Microsoft or
-Apple. This uses Tailscale, a free service for connecting your own devices; nothing needs
-changing on your router, and it doesn't get in the way of a Tailscale you already run on your
-file server. Then install the Tailscale app on your phone and sign in with the same account.
-Develop on your phone then reaches your server from anywhere.
+**You already have a VPN into your home network**, such as the one in your router, UniFi Teleport,
+WireGuard or your own Tailscale: with it on, Develop on your phone or computer reaches the
+server at the same address as at home. There is nothing to set up on the server.
+
+**You don't have one:** the easiest free way is Tailscale, a service for connecting your own
+devices, because it comes with the server and nothing needs changing on your router. It is free
+for personal use; for business use, see its own terms.
+
+1. Press **Connect with Tailscale** on the server's page and sign in with Google, Microsoft or
+   Apple. It doesn't get in the way of a Tailscale you already run on your file server.
+2. Install the Tailscale app on your phone and sign in with the same account. Develop on your
+   phone then reaches your server from anywhere.
+
+If Develop works at home but not over your VPN, the VPN may be giving your phone an address that
+your file server uses for something else, such as a Docker network. Give one of the two another
+range of addresses.
 
 ## What it works out for itself, and what you can change
 
@@ -153,7 +164,7 @@ Develop on your phone then reaches your server from anywhere.
   except reading and writing files, so it can read your photo folders whatever their
   permissions. Your photo folders are mounted read-only, and the server never writes to them,
   except the one upload folder you choose (see Uploads).
-- The server's page only opens on your home network (and through your own Tailscale).
+- The server's page only opens on your home network (and through a VPN into it).
 
 ## With Docker Compose (other file servers, or for the technically minded)
 

@@ -1,7 +1,7 @@
 //! Remote access through Tailscale, when the container has it: the server runs its own
 //! Tailscale (userspace networking on a free port, so it needs no special permissions and
 //! sits beside any Tailscale the file server already runs)
-//! and the setup page's "Connect for remote access" button signs it in. The user's phone, with
+//! and the setup page's "Connect with Tailscale" button signs it in. The user's phone, with
 //! the Tailscale app signed in to the same account, then reaches the server from anywhere.
 
 use std::io::{BufRead, BufReader};
@@ -84,7 +84,7 @@ impl Tailscale {
         }
     }
 
-    /// The "Connect for remote access" button: start signing in. The sign-in page's address
+    /// The "Connect with Tailscale" button: start signing in. The sign-in page's address
     /// appears in `state.login_url` a moment later.
     pub fn connect(&self) {
         if !self.state.lock().unwrap().available {
