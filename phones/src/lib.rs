@@ -19,6 +19,9 @@ use develop_engine::pipeline::ImageRenderer;
 use develop_engine::render::{Gpu, Photo};
 use develop_engine::{crop, lens, raw, transform, wgpu};
 
+mod details;
+pub use details::{read_photo_details, PhotoDetails, PhotoFile};
+
 uniffi::setup_scaffolding!("develop_phones");
 // The edit file's calls (develop-core) are in this library too.
 develop_core::uniffi_reexport_scaffolding!();

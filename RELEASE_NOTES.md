@@ -10,6 +10,9 @@
   suggestions still finds only that exact name.
 - **A search of the library finds photos you just added** by their file name, keywords and date. Their
   faces and content are read after that, as before.
+- **HEIC photos go by when they were taken,** and are found by their camera and lens. Before, Develop went
+  by the date of the file. One already in your computer's list
+  keeps the old date until the photo changes.
 - **A phone can no longer save an edit into a folder you hid from phones.** It couldn't see or open those
   photos before either.
 - **The library's list is saved more safely**, so a crash at that moment no longer means reading all your

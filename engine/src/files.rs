@@ -279,8 +279,16 @@ pub fn exif_of_jpeg(bytes: &[u8]) -> Option<TiffInfo> {
     Some(info)
 }
 
+/// The first `len` bytes, or all there are.
+fn read_head<R: Read + Seek>(file: &mut R, len: usize) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.by_ref().take(len as u64).read_to_end(&mut head).ok()?;
+    Some(head)
+}
+
 /// Read `len` bytes of `file` at `offset`.
-pub fn read_range(file: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
+pub fn read_range<R: Read + Seek>(file: &mut R, offset: u64, len: usize) -> Option<Vec<u8>> {
     let mut bytes = vec![0u8; len];
     file.seek(SeekFrom::Start(offset)).ok()?;
     file.read_exact(&mut bytes).ok()?;
@@ -288,7 +296,7 @@ pub fn read_range(file: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
 }
 
 /// Fujifilm RAF: a fixed header points to an embedded JPEG, which carries the EXIF.
-pub fn raf_info(file: &mut File) -> Option<TiffInfo> {
+pub fn raf_info<R: Read + Seek>(file: &mut R) -> Option<TiffInfo> {
     let head = read_range(file, 0, 100)?;
     if !head.starts_with(b"FUJIFILMCCD-RAW") {
         return None;
@@ -328,11 +336,8 @@ pub fn raf_info(file: &mut File) -> Option<TiffInfo> {
 
 /// Canon CR3 (an ISO media file): the CMT1 box holds IFD0 (camera, orientation), CMT2 the
 /// EXIF directory (date, lens, focal length), and the PRVW box a preview JPEG.
-pub fn cr3_info(file: &mut File) -> Option<TiffInfo> {
-    let mut head = vec![0u8; 4 << 20];
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let n = file.read(&mut head).ok()?;
-    head.truncate(n);
+pub fn cr3_info<R: Read + Seek>(file: &mut R) -> Option<TiffInfo> {
+    let head = read_head(file, 4 << 20)?;
     if head.get(4..8) != Some(b"ftyp") {
         return None;
     }
@@ -354,36 +359,154 @@ pub fn cr3_info(file: &mut File) -> Option<TiffInfo> {
     Some(info)
 }
 
+/// The EXIF of a HEIC (an ISO media file): its `meta` box lists what is in the file (`iinf`) and
+/// where (`iloc`), the EXIF among it.
+fn heic_info<R: Read + Seek>(file: &mut R) -> Option<TiffInfo> {
+    fn number(b: &[u8], at: &mut usize, bytes: usize) -> Option<u64> {
+        let v = b.get(*at..at.checked_add(bytes)?)?.iter().fold(0u64, |v, b| v << 8 | *b as u64);
+        *at += bytes;
+        Some(v)
+    }
+    /// The boxes in `b`: their kind and what is in them.
+    fn boxes(b: &[u8]) -> Vec<(&[u8], &[u8])> {
+        let (mut all, mut at) = (Vec::new(), 0);
+        while let Some(head) = b.get(at..at + 8) {
+            let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            let Some(inside) = len.checked_add(at).and_then(|end| b.get(at + 8..end)) else { break };
+            all.push((&b[at + 4..at + 8], inside));
+            at += len;
+        }
+        all
+    }
+    // The boxes of the file itself, up to `meta`, which comes near its start.
+    let mut at = 0u64;
+    let mut meta = None;
+    for _ in 0..16 {
+        let head = read_range(file, at, 16)?;
+        let mut len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        if at == 0 && &head[4..8] != b"ftyp" {
+            return None;
+        }
+        if len == 1 {
+            len = u64::from_be_bytes(head[8..16].try_into().ok()?);
+        }
+        if &head[4..8] == b"meta" {
+            if !(12..8 << 20).contains(&len) {
+                return None;
+            }
+            // (Four bytes of version come before the boxes in it.)
+            meta = Some(read_range(file, at + 12, len as usize - 12)?);
+            break;
+        }
+        if len < 8 {
+            return None;
+        }
+        at = at.checked_add(len)?;
+    }
+    let meta = meta?;
+    let inside = boxes(&meta);
+    let part = |kind: &[u8]| inside.iter().find(|(k, _)| *k == kind).map(|(_, b)| *b);
+
+    let iinf = part(b"iinf")?;
+    let first = if *iinf.first()? == 0 { 6 } else { 8 };
+    let exif = boxes(iinf.get(first..)?).into_iter().find_map(|(kind, b)| {
+        let id = match *b.first()? {
+            2 => 2,
+            3 => 4,
+            _ => return None,
+        };
+        let mut p = 4;
+        let item = number(b, &mut p, id)?;
+        (kind == b"infe" && b.get(p + 2..p + 6)? == b"Exif").then_some(item)
+    })?;
+
+    let iloc = part(b"iloc")?;
+    let version = *iloc.first()?;
+    let id_size = if version < 2 { 2 } else { 4 };
+    let mut p = 4;
+    let sizes = number(iloc, &mut p, 2)?;
+    let size = |shift: u32| (sizes >> shift & 15) as usize;
+    let (offset_size, length_size, base_size) = (size(12), size(8), size(4));
+    let index_size = if version == 0 { 0 } else { size(0) };
+    let items = number(iloc, &mut p, id_size)?;
+    for _ in 0..items {
+        let id = number(iloc, &mut p, id_size)?;
+        // How it is kept: 0 is in the file, by its place there.
+        let kept = if version == 0 { 0 } else { number(iloc, &mut p, 2)? & 15 };
+        number(iloc, &mut p, 2)?;
+        let base = number(iloc, &mut p, base_size)?;
+        for n in 0..number(iloc, &mut p, 2)? {
+            number(iloc, &mut p, index_size)?;
+            let offset = number(iloc, &mut p, offset_size)?;
+            number(iloc, &mut p, length_size)?;
+            if id == exif && n == 0 {
+                if kept != 0 {
+                    return None;
+                }
+                // It begins with how far on the EXIF itself starts.
+                let start = base.checked_add(offset)?;
+                let skip = u32::from_be_bytes(read_range(file, start, 4)?.try_into().ok()?) as u64;
+                let mut info = scan_tiff(file, start.checked_add(4 + skip)?)?;
+                info.jpegs.clear();
+                return Some(info);
+            }
+        }
+    }
+    None
+}
+
+/// Camera, lens and when it was taken, of a photo of any kind (`ext`: its file name's extension,
+/// in small letters). As `tiff_info`, and for HEIC too. Not for how a HEIC is turned: what reads
+/// its picture has turned it already.
+pub fn shot_of<R: Read + Seek>(file: &mut R, ext: &str) -> Option<TiffInfo> {
+    match ext {
+        "heic" | "heif" => heic_info(file),
+        _ => info_of(file, ext),
+    }
+}
+
+/// `shot_of` for a file.
+pub fn shot_info(path: &Path) -> Option<TiffInfo> {
+    shot_of(&mut File::open(path).ok()?, &extension_of(path))
+}
+
+/// A capture date as "YYYY:MM:DD HH:MM:SS", or none when the camera's clock wasn't set.
+pub fn real_date(date: String) -> Option<String> {
+    let day = date.get(..19)?;
+    (day.starts_with(|c: char| c.is_ascii_digit()) && !day.starts_with("0000")).then(|| day.to_owned())
+}
+
 /// Read a file's TIFF / EXIF information: directly for ARW, NEF, CR2, RW2, DNG and TIFF,
 /// from the embedded JPEG for RAF, from the metadata boxes for CR3, and from the EXIF block
 /// for JPEG. `None` for files without any (PNG, or a JPEG with no EXIF).
 pub fn tiff_info(path: &Path) -> Option<TiffInfo> {
-    let mut file = File::open(path).ok()?;
-    match extension_of(path).as_str() {
-        "raf" => raf_info(&mut file),
-        "cr3" => cr3_info(&mut file),
+    info_of(&mut File::open(path).ok()?, &extension_of(path))
+}
+
+fn info_of<R: Read + Seek>(file: &mut R, ext: &str) -> Option<TiffInfo> {
+    match ext {
+        "raf" => raf_info(file),
+        "cr3" => cr3_info(file),
         "rw2" => {
             // Some of the EXIF (the lens, for one) is only in the embedded JPEG preview.
-            let mut info = scan_tiff(&mut file, 0)?;
+            let mut info = scan_tiff(file, 0)?;
             if info.lens_model.is_none() {
                 let largest = info.jpegs.iter().copied().max_by_key(|&(_, len)| len);
-                if let Some(exif) = largest.and_then(|(o, l)| read_range(&mut file, o, l as usize)).and_then(|j| exif_of_jpeg(&j)) {
+                if let Some(exif) = largest.and_then(|(o, l)| read_range(file, o, l as usize)).and_then(|j| exif_of_jpeg(&j)) {
                     fill_missing(&mut info, exif);
                 }
             }
             Some(info)
         }
         "jpg" | "jpeg" => {
-            let mut head = vec![0u8; 256 * 1024];
-            let n = file.read(&mut head).ok()?;
-            head.truncate(n);
+            let head = read_head(file, 256 * 1024)?;
             let at = head.windows(6).position(|w| w == b"Exif\0\0")? + 6;
             let mut info = scan_tiff(&mut std::io::Cursor::new(&head), at as u64)?;
             info.jpegs.clear(); // offsets would be relative to the EXIF block; not needed
             Some(info)
         }
         "png" | "heic" | "heif" => None,
-        _ => scan_tiff(&mut file, 0),
+        _ => scan_tiff(file, 0),
     }
 }
 
@@ -479,7 +602,7 @@ pub fn taken_text_of(date: &str) -> Option<String> {
 /// When the picture was taken, as sortable text: the EXIF capture date, or else the
 /// file's modified time in the same form.
 pub fn capture_date(path: &Path) -> String {
-    if let Some(date) = date_from_head(path).or_else(|| tiff_info(path).and_then(|info| info.date)).filter(|d| d.len() >= 19 && !d.starts_with("0000")) {
+    if let Some(date) = date_from_head(path).or_else(|| shot_info(path).and_then(|info| info.date)).filter(|d| d.len() >= 19 && !d.starts_with("0000")) {
         return date;
     }
     let seconds = std::fs::metadata(path)
@@ -671,6 +794,62 @@ mod name_tests {
             assert!(picture.get_pixel(5, 40)[0] > 200 && picture.get_pixel(size.0 - 5, 40)[2] > 200);
         }
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A TIFF structure with a camera, a lens and a date.
+    fn exif() -> Vec<u8> {
+        let text: [(u16, &[u8]); 2] = [(0x9003, b"2026:12:24 18:30:00\0"), (0xA434, b"24mm F2.8\0")];
+        let mut t = b"II*\0\x08\0\0\0".to_vec();
+        let entry = |t: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+            t.extend(tag.to_le_bytes());
+            t.extend(kind.to_le_bytes());
+            t.extend(count.to_le_bytes());
+            t.extend(value.to_le_bytes());
+        };
+        // Make and model, then the EXIF directory at 50, then the texts at 80.
+        t.extend(3u16.to_le_bytes());
+        entry(&mut t, 0x010F, 2, 5, 80);
+        entry(&mut t, 0x0110, 2, 4, u32::from_le_bytes(*b"One\0"));
+        entry(&mut t, 0x8769, 4, 1, 50);
+        t.extend([0; 4]);
+        t.extend(2u16.to_le_bytes());
+        entry(&mut t, text[0].0, 2, text[0].1.len() as u32, 86);
+        entry(&mut t, text[1].0, 2, text[1].1.len() as u32, 106);
+        t.extend([0; 4]);
+        t.extend(b"Acme\0\0");
+        t.extend(text[0].1);
+        t.extend(text[1].1);
+        t
+    }
+
+    #[test]
+    fn a_heic_says_camera_lens_and_date() {
+        let boxed = |kind: &[u8], inside: &[u8]| [&(inside.len() as u32 + 8).to_be_bytes()[..], kind, inside].concat();
+        let infe = |id: u8, kind: &[u8]| boxed(b"infe", &[&[2, 0, 0, 0, 0, id, 0, 0], kind, b"\0"].concat());
+        let heic = |at: u32| {
+            let iinf = boxed(b"iinf", &[&[0, 0, 0, 0, 0, 2][..], &infe(1, b"hvc1"), &infe(7, b"Exif")].concat());
+            // Offsets and lengths of four bytes; the picture first, then the EXIF.
+            let place = |id: u8, at: u32| [&[0, id, 0, 0, 0, 0, 0, 1][..], &at.to_be_bytes(), &[0, 0, 0, 9]].concat();
+            let iloc = boxed(b"iloc", &[&[1, 0, 0, 0, 0x44, 0, 0, 2][..], &place(1, 5), &place(7, at)].concat());
+            let meta = boxed(b"meta", &[&[0; 4][..], &iinf, &iloc].concat());
+            [boxed(b"ftyp", b"heic\0\0\0\0"), meta, boxed(b"mdat", b"")].concat()
+        };
+        let at = heic(0).len() as u32;
+        let whole = [heic(at), vec![0, 0, 0, 6], b"Exif\0\0".to_vec(), exif()].concat();
+        let read = |b: &[u8], ext: &str| shot_of(&mut std::io::Cursor::new(b), ext);
+        let i = read(&whole, "heic").unwrap();
+        assert_eq!((i.make.as_deref(), i.model.as_deref(), i.lens_model.as_deref(), i.date.as_deref()), (Some("Acme"), Some("One"), Some("24mm F2.8"), Some("2026:12:24 18:30:00")));
+        // Cut off anywhere, or something else: nothing, and no crash.
+        for n in 0..whole.len() {
+            let _ = read(&whole[..n], "heic");
+        }
+        for n in 0..at as usize {
+            let mut b = whole.clone();
+            b[n] = 0xFF;
+            let _ = read(&b, "heic");
+        }
+        assert!(read(&exif(), "heic").is_none());
+        assert_eq!((real_date("2026:12:24 18:30:00.12".into()).as_deref(), real_date("0000:00:00 00:00:00".into()), real_date("    :  :     :  :  ".into())), (Some("2026:12:24 18:30:00"), None, None));
     }
 
     #[test]

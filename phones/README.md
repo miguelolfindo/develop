@@ -11,6 +11,9 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
   pixels for the screen; `draw_moving` does both in one, faster, for a slider being dragged (finish
   with the other two). The crop's limits and Upright are here as well.
 
+- `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
+  search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
+
 `src/lib.rs` says what each call does. AI Denoise and camera profiles installed on a computer stay on
 the computer: a phone draws such a photo without them, as a computer that hasn't got them does.
 

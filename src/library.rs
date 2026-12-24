@@ -354,7 +354,7 @@ fn entry_for(known: &Photos, photo: &Path, st: Stamp) -> Photo {
     p.raw = develop_engine::files::is_raw(photo);
     if opened {
         // Camera and lens while the photo is being read anyway.
-        let i = std::panic::catch_unwind(|| develop_engine::files::tiff_info(photo)).ok().flatten().unwrap_or_default();
+        let i = std::panic::catch_unwind(|| develop_engine::files::shot_info(photo)).ok().flatten().unwrap_or_default();
         p.set_shot(i.make.as_deref().unwrap_or(""), i.model.as_deref().unwrap_or(""), i.lens_model.as_deref().unwrap_or(""));
     }
     p

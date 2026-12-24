@@ -353,7 +353,7 @@ impl Search {
             }
             let path = (around.real)(folder_of(key)).join(name_of(key));
             // A photo that crashes the reader is one without details, not the end of the rest.
-            let info = std::panic::catch_unwind(|| files::tiff_info(&path)).unwrap_or(None);
+            let info = std::panic::catch_unwind(|| files::shot_info(&path)).unwrap_or(None);
             if info.is_none() && std::fs::File::open(&path).is_err() {
                 continue; // Not there just now; another time.
             }
