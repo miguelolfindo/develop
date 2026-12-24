@@ -6,6 +6,12 @@
   nothing until you brought its window back.
 - **Develop closes when you ask, also just after new photos were found.** If it was finishing reading new
   photos at that moment, the window could stay open. It now closes as soon as it is done.
+- **Searching finds names with or without accents.** Typing *jose* finds José. A name you pick from the
+  suggestions still finds only that exact name.
+- **A search of the library finds photos you just added** by their file name, keywords and date. Their
+  faces and content are read after that, as before.
+- **The library's list is saved more safely**, so a crash at that moment no longer means reading all your
+  photos again.
 
 ## Develop 0.6.5
 

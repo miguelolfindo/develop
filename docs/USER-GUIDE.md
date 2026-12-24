@@ -253,7 +253,7 @@ number in its corner; their own cards appear in the filmstrip.
 ### Search
 
 Type in the box at the top of the filmstrip. Every word must appear in a photo's keywords, the
-names of the people in it, or its file name.
+names of the people in it, or its file name. Accents need not be typed: *jose* also finds José.
 
 - **This folder** searches the photos of the open folder.
 - Click it to switch to **Library**: every [library](#the-library) folder at once. Photos whose

@@ -340,6 +340,8 @@ full text.
 - `patches/objc2` and `patches/objc2-0.3`: modified copies of
   [objc2](https://github.com/madsmtm/objc2), MIT license (see the `LICENSE-MIT` file in
   each).
+- Comparing names without their accents:
+  [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) (MIT or Apache-2.0).
 - Lens profiles: the [Lensfun](https://github.com/lensfun/lensfun) database, CC BY-SA
   3.0 (see `lensfun/README.md`).
 - AI noise reduction model: RawNIND (Brummer & De Vleeschouwer), GPL-3.0, as packaged
