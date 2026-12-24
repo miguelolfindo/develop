@@ -10,6 +10,8 @@
   suggestions still finds only that exact name.
 - **A search of the library finds photos you just added** by their file name, keywords and date. Their
   faces and content are read after that, as before.
+- **A phone can no longer save an edit into a folder you hid from phones.** It couldn't see or open those
+  photos before either.
 - **The library's list is saved more safely**, so a crash at that moment no longer means reading all your
   photos again.
 
@@ -31,6 +33,8 @@
 - **Tailscale is off in Develop server until you turn it on.** The server's page asks once, explaining what
   it is and how to use it, and then shows the address to type on your phone. Before, it ran in the
   background for everyone, signed out. If you had signed in, it stays on.
+- **Ready for search in the next phone apps:** one list of the phone's own photos and your server's, and
+  edits that wait on the phone until your server can be reached. The phone apps are not released yet.
 
 ## Develop 0.6.5
 

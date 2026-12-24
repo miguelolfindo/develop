@@ -18,6 +18,7 @@ pub mod spots;
 pub mod thumbs;
 pub mod tone;
 pub mod transform;
+pub mod waiting;
 
 #[cfg(feature = "phones")]
 uniffi::setup_scaffolding!("develop_core");

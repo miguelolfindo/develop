@@ -47,10 +47,12 @@ pub struct Choice {
     pub photos: u32,
     /// One of the photos, to show: an id from the phone, or a path on the server.
     pub cover: String,
+    /// `cover` is one of the phone's own photos.
+    pub cover_on_phone: bool,
 }
 
-/// What the phone's own photos offer to choose from, most photos first.
-#[derive(Clone, Debug)]
+/// What the photos offer to choose from, most photos first.
+#[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "phones", derive(uniffi::Record))]
 pub struct PhoneChoices {
     pub people: Vec<Choice>,
@@ -62,11 +64,25 @@ pub struct PhoneChoices {
     pub last: Option<String>,
 }
 
+/// A photo that was found.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "phones", derive(uniffi::Record))]
-pub struct PhoneFound {
-    pub id: String,
+pub struct Found {
+    /// The phone's own name for it, or its path on the server, as everywhere the server is asked
+    /// about a photo.
+    pub place: String,
+    /// One of the phone's own photos, as opposed to one on the server.
+    pub on_phone: bool,
     pub taken: String,
+    pub rating: u8,
+    pub edited: bool,
+    pub raw: bool,
+}
+
+impl Found {
+    fn of(place: &str, on_phone: bool, taken: String, p: &Photo) -> Found {
+        Found { place: place.to_owned(), on_phone, taken, rating: p.rating, edited: p.edited == Some(true), raw: p.raw }
+    }
 }
 
 /// The list of the phone's own photos, kept in a file.
@@ -76,15 +92,39 @@ pub struct PhoneLibrary {
 }
 
 impl PhoneChoices {
-    fn of(c: Choices<String>, cover: fn(&str) -> &str) -> PhoneChoices {
-        let list = |t: Vec<Tag<String>>| t.into_iter().map(|t| Choice::of(t, cover)).collect();
+    fn of(c: Choices<String>, on_phone: bool) -> PhoneChoices {
+        let list = |t: Vec<Tag<String>>| t.into_iter().map(|t| Choice::of(t, on_phone)).collect();
         PhoneChoices { people: list(c.people), keywords: list(c.keywords), cameras: list(c.cameras), lenses: list(c.lenses), first: c.first, last: c.last }
     }
 }
 
 impl Choice {
-    fn of(t: Tag<String>, cover: fn(&str) -> &str) -> Choice {
-        Choice { name: t.text, photos: t.photos as u32, cover: t.cover.map(|c| cover(&c).to_owned()).unwrap_or_default() }
+    fn of(t: Tag<String>, on_phone: bool) -> Choice {
+        let cover = t.cover.map(|c| if on_phone { id_of(&c).to_owned() } else { c }).unwrap_or_default();
+        Choice { name: t.text, photos: t.photos as u32, cover, cover_on_phone: on_phone }
+    }
+
+    /// Two lists of choices as one, the same way written once.
+    fn together(phone: Vec<Choice>, server: Vec<Choice>) -> Vec<Choice> {
+        let mut all: HashMap<String, Choice> = phone.into_iter().map(|c| (c.name.to_lowercase(), c)).collect();
+        for c in server {
+            match all.entry(c.name.to_lowercase()) {
+                // (The phone's own photo is shown for it: that one is there at once.)
+                std::collections::hash_map::Entry::Occupied(mut have) => {
+                    let have = have.get_mut();
+                    have.photos += c.photos;
+                    if c.name < have.name {
+                        have.name = c.name;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(c);
+                }
+            }
+        }
+        let mut all: Vec<Choice> = all.into_values().collect();
+        all.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.name.cmp(&b.name)));
+        all
     }
 }
 
@@ -146,18 +186,22 @@ impl PhoneLibrary {
         let gone: Vec<(String, Option<Photo>)> = ids.iter().flat_map(|id| at_id(&list, id)).map(|k| (k, None)).collect();
         let _ = list.write(&gone);
     }
+}
 
+impl PhoneLibrary {
     pub fn choices(&self) -> PhoneChoices {
-        PhoneChoices::of(library::choices(&*self.list.lock().unwrap(), &HashMap::new(), &|_| true), id_of)
+        PhoneChoices::of(library::choices(&*self.list.lock().unwrap(), &HashMap::new(), &|_| true), true)
     }
 
     /// The phone's photos that fit everything asked, in the order asked. None with a folder: that
     /// is one of the server's.
-    pub fn find(&self, asked: Asked) -> Vec<PhoneFound> {
+    pub fn find(&self, asked: &Asked) -> Vec<Found> {
         if !asked.folder.trim_matches('/').is_empty() {
             return Vec::new();
         }
-        library::find(&*self.list.lock().unwrap(), &asked, &HashMap::new(), &|_| true).into_iter().map(|(k, taken)| PhoneFound { id: id_of(&k).to_owned(), taken }).collect()
+        let list = self.list.lock().unwrap();
+        let found = library::find(&*list, asked, &HashMap::new(), &|_| true);
+        found.into_iter().filter_map(|(k, taken)| Some(Found::of(id_of(&k), true, taken, &list.get(&k)?))).collect()
     }
 }
 
@@ -165,17 +209,6 @@ fn at_id(list: &ListFile, id: &str) -> Vec<String> {
     list.beginning(&format!("{id}/")).into_iter().filter(|k| id_of(k) == id).collect()
 }
 
-/// A photo on the server that was found in the phone's copy of the list.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "phones", derive(uniffi::Record))]
-pub struct ServerFound {
-    /// Its path on the server, as everywhere the server is asked about a photo.
-    pub path: String,
-    pub taken: String,
-    pub rating: u8,
-    pub edited: bool,
-    pub raw: bool,
-}
 
 /// What an answer from the server did.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,33 +298,9 @@ impl ServerCopy {
         let _ = self.list.lock().unwrap().mine_sent(&path);
     }
 
-    pub fn choices(&self) -> PhoneChoices {
-        let list = self.list.lock().unwrap();
-        PhoneChoices::of(library::choices(&*list, &list.mine(), &|_| true), |path| path)
-    }
-
     /// The folders with photos, by name, each counting those in the folders inside it too.
     pub fn folders(&self) -> Vec<Choice> {
-        library::folders(&*self.list.lock().unwrap(), &|_| true).into_iter().map(|t| Choice::of(t, |path| path)).collect()
-    }
-
-    /// The photos that fit everything asked, in the order asked: the same ones the server finds.
-    pub fn find(&self, asked: Asked) -> Vec<ServerFound> {
-        let list = self.list.lock().unwrap();
-        let mine = list.mine();
-        let folder = asked.folder.trim_matches('/').to_owned();
-        let here = |k: &String| folder.is_empty() || k.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('/'));
-        let found = library::find(&*list, &asked, &mine, &here);
-        found
-            .into_iter()
-            .filter_map(|(path, taken)| {
-                let mut p = list.get(&path)?;
-                if let Some(w) = mine.get(&path) {
-                    p.set_words(w.clone());
-                }
-                Some(ServerFound { path, taken, rating: p.rating, edited: p.edited == Some(true), raw: p.raw })
-            })
-            .collect()
+        library::folders(&*self.list.lock().unwrap(), &|_| true).into_iter().map(|t| Choice::of(t, false)).collect()
     }
 
     /// What to say about the server and the list, if anything (see `server_status`).
@@ -304,6 +313,64 @@ impl ServerCopy {
     pub fn forget(&self) {
         let _ = self.list.lock().unwrap().clear();
         crate::clock::set_difference(0);
+    }
+}
+
+impl ServerCopy {
+    pub fn choices(&self) -> PhoneChoices {
+        let list = self.list.lock().unwrap();
+        PhoneChoices::of(library::choices(&*list, &list.mine(), &|_| true), false)
+    }
+
+    /// The photos that fit everything asked, in the order asked: the same ones the server finds.
+    pub fn find(&self, asked: &Asked) -> Vec<Found> {
+        let list = self.list.lock().unwrap();
+        let mine = list.mine();
+        let folder = asked.folder.trim_matches('/').to_owned();
+        let here = |k: &String| folder.is_empty() || k.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('/'));
+        let found = library::find(&*list, asked, &mine, &here);
+        found
+            .into_iter()
+            .filter_map(|(path, taken)| {
+                let mut p = list.get(&path)?;
+                if let Some(w) = mine.get(&path) {
+                    p.set_words(w.clone());
+                }
+                Some(Found::of(&path, false, taken, &p))
+            })
+            .collect()
+    }
+}
+
+/// The photos that fit everything asked, the phone's own and the server's as one list in the order
+/// asked. Leave one out to search only the other, or when there is none.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn find_photos(asked: Asked, phone: Option<Arc<PhoneLibrary>>, server: Option<Arc<ServerCopy>>) -> Vec<Found> {
+    let own = phone.map(|p| p.find(&asked)).unwrap_or_default();
+    let theirs = server.map(|s| s.find(&asked)).unwrap_or_default();
+    let mut all = Vec::with_capacity(own.len() + theirs.len());
+    let (mut own, mut theirs) = (own.into_iter().peekable(), theirs.into_iter().peekable());
+    while let (Some(a), Some(b)) = (own.peek(), theirs.peek()) {
+        let own_first = if asked.oldest_first { a.taken <= b.taken } else { a.taken >= b.taken };
+        all.extend(if own_first { own.next() } else { theirs.next() });
+    }
+    all.extend(own);
+    all.extend(theirs);
+    all
+}
+
+/// What there is to choose from in the search's fields, for the same photos as `find_photos`.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn search_choices(phone: Option<Arc<PhoneLibrary>>, server: Option<Arc<ServerCopy>>) -> PhoneChoices {
+    let a = phone.map(|p| p.choices()).unwrap_or_default();
+    let b = server.map(|s| s.choices()).unwrap_or_default();
+    PhoneChoices {
+        people: Choice::together(a.people, b.people),
+        keywords: Choice::together(a.keywords, b.keywords),
+        cameras: Choice::together(a.cameras, b.cameras),
+        lenses: Choice::together(a.lenses, b.lenses),
+        first: a.first.into_iter().chain(b.first).min(),
+        last: a.last.into_iter().chain(b.last).max(),
     }
 }
 
@@ -341,8 +408,8 @@ fn ago(seconds: i64) -> String {
 /// typed, the most used. `picked` are not suggested again.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn suggest_choices(choices: Vec<Choice>, typed: String, picked: Vec<String>) -> Vec<Choice> {
-    let tags: Vec<Tag<String>> = choices.into_iter().map(|c| Tag { text: c.name, photos: c.photos as usize, person: false, cover: Some(c.cover) }).collect();
-    suggest_in(&tags, &typed, &picked).into_iter().map(|t| Choice { name: t.text.clone(), photos: t.photos as u32, cover: t.cover.clone().unwrap_or_default() }).collect()
+    let tags: Vec<Tag<Choice>> = choices.into_iter().map(|c| Tag { text: c.name.clone(), photos: c.photos as usize, person: false, cover: Some(c) }).collect();
+    suggest_in(&tags, &typed, &picked).into_iter().filter_map(|t| t.cover.clone()).collect()
 }
 
 /// What to ask Develop server for (`GET` this), or none when nothing is asked: a part of the
@@ -404,13 +471,13 @@ mod tests {
         drop(l);
         let l = PhoneLibrary::new(file.to_string_lossy().into_owned());
         assert_eq!(l.known(), HashMap::from([("A/L0/001".to_owned(), 5), ("7".to_owned(), 5)]));
-        let find = |a: Asked| l.find(a).into_iter().map(|f| f.id).collect::<Vec<_>>();
+        let find = |a: Asked| l.find(&a).into_iter().map(|f| f.place).collect::<Vec<_>>();
         assert_eq!(find(Asked { from: Some("2026-01-01".into()), ..Default::default() }), ["7", "A/L0/001"]);
         assert_eq!(find(Asked { raw: Some(true), ..Default::default() }), ["7"]);
         assert_eq!(find(Asked { words: "trip".into(), ..Default::default() }), ["A/L0/001"]);
         assert_eq!(find(Asked { cameras: vec!["acme one".into()], ..Default::default() }), ["A/L0/001"]);
         assert!(find(Asked { raw: Some(true), folder: "p".into(), ..Default::default() }).is_empty());
-        assert_eq!(l.choices().cameras, [Choice { name: "Acme One".into(), photos: 1, cover: "A/L0/001".into() }]);
+        assert_eq!(l.choices().cameras, [Choice { name: "Acme One".into(), photos: 1, cover: "A/L0/001".into(), cover_on_phone: true }]);
         l.remove(vec!["7".into(), "A/L0".into()]);
         assert_eq!(l.known().len(), 1);
         drop(l);
@@ -429,7 +496,7 @@ mod tests {
         assert_eq!(c.take(answer[..answer.len() - 9].into()), Err(ListError::NotAList));
         assert_eq!(c.take(answer), Ok(ListTaken { more: false, changed: true, updating: false }));
         assert_eq!(c.take(ask(&c)), Ok(ListTaken { more: false, changed: false, updating: false }));
-        let find = |a: Asked| c.find(a).into_iter().map(|f| (f.path, f.rating)).collect::<Vec<_>>();
+        let find = |a: Asked| c.find(&a).into_iter().map(|f| (f.place, f.rating)).collect::<Vec<_>>();
         assert_eq!(find(Asked { words: "ana".into(), ..Default::default() }).len(), 2);
         assert_eq!(find(Asked { words: "ana".into(), folder: "p/x".into(), ..Default::default() }), [("p/x/a.jpg".to_owned(), 1)]);
         // Its own change shows at once.
@@ -439,6 +506,34 @@ mod tests {
         assert_eq!(c.folders().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["p", "p/x", "p/xy"]);
         c.forget();
         assert_eq!((c.photos(), find(Asked { stars: 1, ..Default::default() }).len()), (0, 0));
+    }
+
+    #[test]
+    fn the_phones_and_the_servers_as_one() {
+        let edits = |words: &str| Some(format!("{}\nrating\t4\nkeywords\t{words}\n", crate::dvlp::SIDECAR_HEADER));
+        let own = |id: &str, taken: &str, words: &str| PhonePhoto { id: id.into(), name: "x.jpg".into(), taken: taken.into(), edits: edits(words), ..Default::default() };
+        let phone = Arc::new(PhoneLibrary { list: Mutex::new(ListFile::in_memory()) });
+        phone.put(vec![own("1", "2026:01:01 10:00:00", "Sea"), own("2", "2026:01:03 10:00:00", "sea"), own("3", "", "sea")]);
+        let server = Arc::new(ServerCopy { list: Mutex::new(ListFile::in_memory()) });
+        let theirs = |taken: &str, word: &str| Some(Photo { taken: taken.into(), keywords: vec![word.into()], ..Default::default() });
+        server.list.lock().unwrap().write(&[("p/a.jpg".to_owned(), theirs("2026:01:02 10:00:00", "SEA")), ("p/b.jpg".into(), theirs("2026:01:04 10:00:00", "boat")), ("p/c.jpg".into(), theirs("2026:01:05 10:00:00", "sea"))]).unwrap();
+        let sea = |oldest_first| Asked { keywords: vec!["sea".into()], oldest_first, ..Default::default() };
+        let both = || (Some(phone.clone()), Some(server.clone()));
+        let places = |f: Vec<Found>| f.into_iter().map(|f| (f.place, f.on_phone)).collect::<Vec<_>>();
+        let order = |o: &[(&str, bool)]| o.iter().map(|(p, on)| (p.to_string(), *on)).collect::<Vec<_>>();
+        let (p, s) = both();
+        assert_eq!(places(find_photos(sea(false), p, s)), order(&[("p/c.jpg", false), ("2", true), ("p/a.jpg", false), ("1", true), ("3", true)]));
+        let (p, s) = both();
+        assert_eq!(places(find_photos(sea(true), p, s)), order(&[("3", true), ("1", true), ("p/a.jpg", false), ("2", true), ("p/c.jpg", false)]));
+        assert_eq!(places(find_photos(sea(false), None, both().1)), order(&[("p/c.jpg", false), ("p/a.jpg", false)]));
+        assert_eq!(find_photos(sea(false), both().0, None)[0].rating, 4);
+        let (p, s) = both();
+        assert_eq!(places(find_photos(Asked { folder: "p".into(), ..sea(false) }, p, s)).len(), 2);
+        let (p, s) = both();
+        let c = search_choices(p, s);
+        assert_eq!(c.keywords.iter().map(|c| (c.name.as_str(), c.photos, c.cover_on_phone)).collect::<Vec<_>>(), [("SEA", 5, true), ("boat", 1, false)]);
+        assert_eq!((c.first.as_deref(), c.last.as_deref()), (Some("2026-01-01"), Some("2026-01-05")));
+        assert_eq!(suggest_choices(c.keywords, "bo".into(), vec![])[0].cover, "p/b.jpg");
     }
 
     #[test]

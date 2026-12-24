@@ -1000,7 +1000,7 @@ fn handle(s: &Server, mut r: Request) {
                 Who::Phone(n) => n.clone(),
                 _ => helper_name.clone(),
             };
-            match resolve(s, &rel).and_then(|p| if p.is_file() { Ok(()) } else { Err((404, "no such photo".into())) }) {
+            match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel)) { Ok(()) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
                 Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by) {
                     Ok(saved) => {

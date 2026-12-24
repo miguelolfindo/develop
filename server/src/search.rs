@@ -547,7 +547,7 @@ mod tests {
         let copy = develop_engine::phone_search::ServerCopy::new(String::new());
         let words = |q: &str| Asked { words: q.into(), ..Default::default() };
         let ask = |shown: &dyn Fn(&str) -> bool, view: &str| copy.take(s.page(copy.request(false).split_once("since=").unwrap().1, view, false, shown).unwrap()).unwrap();
-        let found = |q: &str| copy.find(words(q)).into_iter().map(|f| (f.path, f.rating)).collect::<Vec<_>>();
+        let found = |q: &str| copy.find(&words(q)).into_iter().map(|f| (f.place, f.rating)).collect::<Vec<_>>();
         assert!(ask(&shown, "a").changed && !ask(&shown, "a").changed);
         assert_eq!(found("ben"), [("p/Trip 9/a.ARW".to_owned(), 2)]);
         assert!(found("secret").is_empty());
