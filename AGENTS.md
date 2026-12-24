@@ -26,6 +26,18 @@ gives a star count a fixed meaning (such as 1 star for a reject or 4 for a keepe
 sets stars by itself uses the number of stars the user chose for it, is off until they turn it on,
 and never changes stars someone already gave. A reject is its own mark, separate from the stars.
 
+## Hard rule: shared unless the owner says otherwise
+
+Develop runs on computers, on a server and on phones. What more than one of them needs (rules,
+matching, counting, order, wording, file formats, calculations) is written once, in `core`,
+`engine` or `phones`, and used by all. Only what belongs to one platform, such as drawing its
+screens or reading its own photo library, is written for that platform.
+
+Before building or changing a function, any assistant session checks with the session that looks
+after the shared code whether it is shared or specific, and waits for the answer. That session
+objects when something that should be shared is being written in one app. When it can't be
+reached, ask the owner, who decides. Only the owner can override this rule.
+
 ## Other rules
 
 - Commit and push only when the owner asks. Ask before publishing a release, and ask which version

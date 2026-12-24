@@ -32,5 +32,5 @@ mod wide;
 pub mod workcopy;
 
 // The edit file and the colour maths the phone apps use too.
-pub use develop_core::{color, dvlp, thumbs};
+pub use develop_core::{color, dvlp, library, search, thumbs};
 pub use wgpu;

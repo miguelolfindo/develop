@@ -55,40 +55,7 @@ pub fn is_raw(path: &Path) -> bool {
     ext == "dng" || rawler::decoders::supported_extensions().iter().any(|e| e.eq_ignore_ascii_case(&ext))
 }
 
-/// Compare names the way people read them: "IMG_9" before "IMG_10".
-pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
-            let (si, sj) = (i, j);
-            while i < a.len() && a[i].is_ascii_digit() {
-                i += 1;
-            }
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            let strip = |s: &[u8]| {
-                let zeros = s.iter().take_while(|&&c| c == b'0').count();
-                s[zeros.min(s.len().saturating_sub(1))..].to_vec()
-            };
-            let (x, y) = (strip(&a[si..i]), strip(&b[sj..j]));
-            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
-            if order != Ordering::Equal {
-                return order;
-            }
-        } else {
-            let order = a[i].to_ascii_lowercase().cmp(&b[j].to_ascii_lowercase());
-            if order != Ordering::Equal {
-                return order;
-            }
-            i += 1;
-            j += 1;
-        }
-    }
-    (a.len() - i).cmp(&(b.len() - j))
-}
+pub use develop_core::search::natural_cmp;
 
 /// What a TIFF-structured file (ARW, NEF, DNG, TIFF, or the EXIF block of a JPEG) says about
 /// itself, as far as the app needs.

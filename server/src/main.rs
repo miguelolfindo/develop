@@ -18,6 +18,7 @@ mod cull;
 mod overview;
 mod phones;
 mod preparing;
+mod search;
 mod small;
 mod tailscale;
 mod uploads;
@@ -134,6 +135,8 @@ struct Server {
     small: small::Small,
     /// What else the server's page shows and sets (see overview.rs).
     overview: overview::Overview,
+    /// Photos by the people and keywords in them, for phones (see search.rs).
+    search: search::Search,
 }
 
 fn main() {
@@ -178,6 +181,7 @@ fn main() {
         culls: cull::Culls::default(),
         small: small::Small::new(&data, value("--thumb-size").and_then(|v| v.parse().ok()), value("--thumb-quality").and_then(|v| v.parse().ok())),
         overview: overview::Overview::new(&data, own, threads),
+        search: search::Search::new(&data),
         roots,
         cache_bytes: AtomicU64::new(folder_size(&cache)),
         cache,
@@ -220,6 +224,21 @@ fn main() {
         std::thread::spawn(move || {
             let s = &*server;
             s.overview.work(&|rel| s.real(rel), &|rel| shown(s, rel), &|rel| thumb(s, rel, PAGE_PICTURE).is_ok(), &|| s.paused.load(Ordering::Relaxed))
+        });
+    }
+    {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            let s = &*server;
+            let tops = || {
+                let chosen = s.photo_folders.lock().unwrap().clone();
+                if !chosen.is_empty() {
+                    return chosen.iter().map(|f| canonical(s, f)).collect();
+                }
+                // Everything, with a folder given twice looked in where it is listed.
+                s.roots.iter().map(|r| r.0.clone()).filter(|r| canonical(s, r) == *r).collect()
+            };
+            s.search.work(&tops, &|rel| s.real(rel), &|rel| shown(s, rel), &|| s.paused.load(Ordering::Relaxed))
         });
     }
     {
@@ -612,6 +631,7 @@ fn add_photo_folder(list: &mut Vec<String>, dir: &str) {
 fn save_photo_folders(s: &Server, list: Vec<String>) {
     let _ = std::fs::write(s.data.join("photo-folders.json"), serde_json::to_vec_pretty(&list).unwrap_or_default());
     *s.photo_folders.lock().unwrap() = list;
+    s.search.look_again();
 }
 
 /// Whether the phone may see `rel`: inside a photo folder (or anywhere, before any is chosen).
@@ -727,6 +747,12 @@ fn query(url: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Every value given under this name.
+fn queries(url: &str, name: &str) -> Vec<String> {
+    let q = url.split_once('?').map_or("", |u| u.1);
+    q.split('&').filter_map(|kv| kv.split_once('=')).filter(|(k, _)| *k == name).map(|(_, v)| percent_decode(v)).collect()
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -783,7 +809,7 @@ fn handle(s: &Server, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "thumbs", "tiny"] })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "search", "thumbs", "tiny"] })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {
@@ -827,6 +853,15 @@ fn handle(s: &Server, mut r: Request) {
     let response = match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "status"]) => status(s),
         (Method::Get, ["v1", "list"]) => list(s, &query(&url, "dir").unwrap_or_default(), query(&url, "tiny").and_then(|n| n.parse().ok()).unwrap_or(0)),
+        (Method::Get, ["v1", "tags"]) => {
+            let (t, folders) = s.search.tags(&|f| shown(s, f));
+            let list = |tags: Vec<develop_engine::library::Tag<String>>| tags.into_iter().map(|t| serde_json::json!({ "name": t.text, "photos": t.photos, "cover": t.cover })).collect::<Vec<_>>();
+            json(200, serde_json::json!({
+                "people": list(t.people), "keywords": list(t.keywords), "cameras": list(t.cameras), "lenses": list(t.lenses), "folders": list(folders),
+                "first": t.first, "last": t.last, "updating": s.search.updating(),
+            }))
+        }
+        (Method::Get, ["v1", "search"]) => found(s, &url),
         (Method::Get, ["v1", "copy"]) => {
             let rel = query(&url, "path").unwrap_or_default();
             if who != Who::Helper && shown(s, &rel) {
@@ -1273,17 +1308,9 @@ fn list(s: &Server, dir: &str, tiny: usize) -> Response<std::io::Cursor<Vec<u8>>
                 dirs.push(serde_json::json!(name));
             }
         } else if is_raw(&e.path()) || is_picture(&e.path()) {
-            let raw = is_raw(&e.path());
             let rel = format!("{}/{}", dir.trim_matches(['/', '\\']), name).trim_start_matches('/').to_string();
-            let ready = !raw || cache_path(s, &cache_key(&rel, &meta)).exists();
-            let kind = files::extension_of(&e.path()).to_uppercase();
-            let (rating, checks, counted) = rating_of(s, &rel, &e.path(), sidecars.contains(&format!("{name}.dvlp")));
-            // "checks": how many of the stars Quick rating gave (drawn in teal on the phone);
-            // "counted": the Quick rating checks that have counted for the photo already.
-            let mut entry = serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw, "rating": rating, "checks": checks });
-            if !counted.is_empty() {
-                entry["counted"] = serde_json::json!(counted);
-            }
+            let entry = photo_entry(s, &rel, &e.path(), &name, &meta, sidecars.contains(&format!("{name}.dvlp")));
+            let (raw, ready) = (entry["raw"] == true, entry["ready"].clone());
             photos.push(entry);
             if raw {
                 raws.push(serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready }));
@@ -1306,6 +1333,99 @@ fn list(s: &Server, dir: &str, tiny: usize) -> Response<std::io::Cursor<Vec<u8>>
     }
     // "raws" stays for phone builds from before pictures were listed.
     json(200, serde_json::json!({ "dir": dir, "dirs": dirs, "photos": photos, "raws": raws }))
+}
+
+/// What phones are told about a photo in a list.
+fn photo_entry(s: &Server, rel: &str, path: &Path, name: &str, meta: &std::fs::Metadata, has_sidecar: bool) -> serde_json::Value {
+    let raw = is_raw(path);
+    let ready = !raw || cache_path(s, &cache_key(rel, meta)).exists();
+    let kind = files::extension_of(path).to_uppercase();
+    let (rating, checks, counted) = rating_of(s, rel, path, has_sidecar);
+    // "checks": how many of the stars Quick rating gave (drawn in teal on the phone);
+    // "counted": the Quick rating checks that have counted for the photo already.
+    let mut entry = serde_json::json!({ "name": name, "bytes": meta.len(), "ready": ready, "type": kind, "raw": raw, "rating": rating, "checks": checks });
+    if !counted.is_empty() {
+        entry["counted"] = serde_json::json!(counted);
+    }
+    entry
+}
+
+/// The photos a search finds: see search.rs for what can be asked.
+fn found(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let text = |name: &str| query(url, name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let number = |name: &str| text(name).and_then(|n| n.parse::<usize>().ok());
+    // Something it doesn't understand is said, not left out: the answer would hold too much.
+    let bad = |name: &str| json(400, serde_json::json!({ "error": format!("\"{name}\" is not something to search by like this") }));
+    for name in ["from", "to"] {
+        let day = |d: &str| d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+        if text(name).is_some_and(|d| !day(&d)) {
+            return bad(name);
+        }
+    }
+    let choice = |name: &str, yes: &str, no: &str| match text(name) {
+        None => Ok(None),
+        Some(v) if v == yes => Ok(Some(true)),
+        Some(v) if v == no => Ok(Some(false)),
+        Some(_) => Err(()),
+    };
+    let (Ok(raw), Ok(edited), Ok(oldest)) = (choice("type", "raw", "picture"), choice("edited", "yes", "no"), choice("order", "oldest", "newest")) else {
+        return bad(if choice("type", "raw", "picture").is_err() { "type" } else if choice("edited", "yes", "no").is_err() { "edited" } else { "order" });
+    };
+    if text("stars").is_some_and(|n| n.parse::<u8>().is_err()) {
+        return bad("stars");
+    }
+    let asked = develop_engine::search::Asked {
+        words: text("q").unwrap_or_default(),
+        people: queries(url, "person"),
+        keywords: queries(url, "keyword"),
+        cameras: queries(url, "camera"),
+        lenses: queries(url, "lens"),
+        from: text("from"),
+        to: text("to"),
+        stars: number("stars").unwrap_or(0) as u8,
+        raw,
+        edited,
+        folder: text("folder").map(|f| canonical(s, &f.trim_matches(['/', '\\']).replace('\\', "/"))).unwrap_or_default(),
+        oldest_first: oldest == Some(true),
+    };
+    let newer = if asked.stars > 0 || asked.edited.is_some() { waiting_edits(s) } else { HashMap::new() };
+    let hits = s.search.find(&asked, &newer, &|f| shown(s, f));
+    let limit = number("limit").unwrap_or(search::MOST_FOUND).min(search::MOST_FOUND);
+    let photos: Vec<_> = hits
+        .iter()
+        .skip(number("offset").unwrap_or(0))
+        .take(limit)
+        .filter_map(|h| {
+            let rel = &h.path;
+            let path = resolve(s, rel).ok()?;
+            let meta = std::fs::metadata(&path).ok()?;
+            let mut entry = photo_entry(s, rel, &path, search::name_of(rel), &meta, develop_engine::dvlp::sidecar_path(&path).exists());
+            entry["path"] = serde_json::json!(rel);
+            entry["taken"] = serde_json::json!(h.taken);
+            Some(entry)
+        })
+        .collect();
+    json(200, serde_json::json!({ "total": hits.len(), "photos": photos, "updating": s.search.updating() }))
+}
+
+/// Stars, and whether it is edited, of each photo with a phone's edit on the server that is newer
+/// than the edit file beside the photo.
+fn waiting_edits(s: &Server) -> HashMap<String, (u8, bool)> {
+    let mut out = HashMap::new();
+    for v in phones::changed_since(&s.edits, 0) {
+        let Some(rel) = v["photo"].as_str() else { continue };
+        let Ok(path) = resolve(s, rel) else { continue };
+        if let Some(side) = waiting_edit(s, rel, &path) {
+            out.insert(canonical(s, rel), (side.rating, side.saved.is_some()));
+        }
+    }
+    out
+}
+
+fn waiting_edit(s: &Server, rel: &str, path: &Path) -> Option<develop_engine::dvlp::Sidecar> {
+    let (bytes, _, saved) = phones::load_edit_with(&s.edits, rel)?;
+    let beside = std::fs::metadata(develop_engine::dvlp::sidecar_path(path)).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    (saved >= beside).then(|| develop_engine::dvlp::parse_sidecar(&String::from_utf8_lossy(&bytes)))
 }
 
 /// A photo's stars (0-5): from a phone's edit waiting on the server, or the edit file beside the

@@ -236,13 +236,10 @@ pub fn version_thumb_file(key: &str) -> Option<PathBuf> {
     Some(store_file()?.parent()?.join("thumbs").join(format!("v{hash:016x}.jpg")))
 }
 
-/// A photo's rating, keywords and people, read directly from its sidecar (for the library
-/// index). A photo without a sidecar has none.
-pub fn read_tags(photo: &Path) -> (u8, Vec<String>, Vec<String>) {
-    std::fs::read_to_string(sidecar_path(photo)).map(|text| {
-        let s = parse_sidecar(&text);
-        (s.rating, s.keywords, s.people)
-    }).unwrap_or_default()
+/// What a photo can be found by from its sidecar, read directly (for the library index). A photo
+/// without a sidecar has none.
+pub fn read_tags(photo: &Path) -> develop_engine::library::Words {
+    std::fs::read_to_string(sidecar_path(photo)).map(|text| develop_engine::library::Words::of(parse_sidecar(&text))).unwrap_or_default()
 }
 
 /// Write a file by writing a temporary one and swapping it in, so a crash mid-write cannot
@@ -1267,7 +1264,7 @@ keywords	beach
 people	Jane
 ").unwrap();
         assert!(write_people_line(&photo, &["Talia".to_owned(), "Jane".to_owned()]));
-        let (rating, keywords, people) = read_tags(&photo);
+        let develop_engine::library::Words { rating, keywords, people, .. } = read_tags(&photo);
         assert_eq!((rating, keywords), (4, vec!["beach".to_owned()]));
         let mut people = people;
         people.sort();
@@ -1275,7 +1272,7 @@ people	Jane
         // No sidecar yet: one is made with just the names.
         let other = dir.join("DSC00002.ARW");
         assert!(write_people_line(&other, &["Talia".to_owned()]));
-        assert_eq!(read_tags(&other).2, vec!["Talia".to_owned()]);
+        assert_eq!(read_tags(&other).people, vec!["Talia".to_owned()]);
         // No names and nothing else: no sidecar.
         assert!(write_people_line(&other, &[]));
         assert!(!sidecar_path(&other).exists());
@@ -1577,14 +1574,14 @@ rating	4
             store.set_rating(&photo, stars);
             store.flush(true);
             assert_eq!(everything(), kept, "after a save");
-            assert_eq!(read_tags(&photo).0, stars);
+            assert_eq!(read_tags(&photo).rating, stars);
         }
         // Again, with one already kept.
         std::fs::write(sidecar_path(&photo), newer).unwrap();
         store.reload_sidecar(&photo);
         store.set_rating(&photo, 5);
         store.flush(true);
-        assert_eq!((everything(), read_tags(&photo).0), (2, 5));
+        assert_eq!((everything(), read_tags(&photo).rating), (2, 5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
