@@ -33,8 +33,8 @@
 - **Tailscale is off in Develop server until you turn it on.** The server's page asks once, explaining what
   it is and how to use it, and then shows the address to type on your phone. Before, it ran in the
   background for everyone, signed out. If you had signed in, it stays on.
-- **Ready for search in the next phone apps:** one list of the phone's own photos and your server's, and
-  edits that wait on the phone until your server can be reached. The phone apps are not released yet.
+- **Ready for search in the next phone apps:** one list of the phone's own photos and your server's, with
+  a photo that is in both shown once, and edits that wait on the phone until your server can be reached. The phone apps are not released yet.
 
 ## Develop 0.6.5
 

@@ -20,7 +20,8 @@ pub struct PhonePhoto {
     pub name: String,
     /// Changes when the photo does (the time it was last changed, say).
     pub changed: u64,
-    /// "2026:12:24 18:30:00".
+    /// "2026:12:24 18:30:00": the time as the camera wrote it in the photo, not moved to another
+    /// time zone, or the same photo on the server isn't known for the same.
     pub taken: String,
     /// A camera raw (as opposed to a finished picture).
     pub raw: bool,
@@ -73,6 +74,9 @@ pub struct Found {
     pub place: String,
     /// One of the phone's own photos, as opposed to one on the server.
     pub on_phone: bool,
+    /// The same photo is in the other place too, and this is what it goes by there: its path on the
+    /// server when `on_phone`, else the phone's own name for it.
+    pub also: Option<String>,
     pub taken: String,
     pub rating: u8,
     pub edited: bool,
@@ -81,7 +85,7 @@ pub struct Found {
 
 impl Found {
     fn of(place: &str, on_phone: bool, taken: String, p: &Photo) -> Found {
-        Found { place: place.to_owned(), on_phone, taken, rating: p.rating, edited: p.edited == Some(true), raw: p.raw }
+        Found { place: place.to_owned(), on_phone, also: None, taken, rating: p.rating, edited: p.edited == Some(true), raw: p.raw }
     }
 }
 
@@ -104,11 +108,14 @@ impl Choice {
         Choice { name: t.text, photos: t.photos as u32, cover, cover_on_phone: on_phone }
     }
 
-    /// Two lists of choices as one, the same way written once.
-    fn together(phone: Vec<Choice>, server: Vec<Choice>) -> Vec<Choice> {
+    /// Two lists of choices as one, the same way written once. `both`: how many photos were counted
+    /// in each list, by what they have.
+    fn together(phone: Vec<Choice>, server: Vec<Choice>, both: &HashMap<String, u32>) -> Vec<Choice> {
         let mut all: HashMap<String, Choice> = phone.into_iter().map(|c| (c.name.to_lowercase(), c)).collect();
-        for c in server {
-            match all.entry(c.name.to_lowercase()) {
+        for mut c in server {
+            let name = c.name.to_lowercase();
+            c.photos = c.photos.saturating_sub(both.get(&name).copied().unwrap_or(0));
+            match all.entry(name) {
                 // (The phone's own photo is shown for it: that one is there at once.)
                 std::collections::hash_map::Entry::Occupied(mut have) => {
                     let have = have.get_mut();
@@ -126,6 +133,13 @@ impl Choice {
         all.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.name.cmp(&b.name)));
         all
     }
+}
+
+/// What tells that a photo on the phone and one on the server are the same: the file name and the
+/// second it was taken. None when that isn't known: a name alone comes back on many cameras.
+fn same_photo(key: &str, taken: &str) -> Option<(String, String)> {
+    let taken = taken.get(..19)?;
+    Some((key.rsplit('/').next().unwrap_or(key).to_lowercase(), taken.to_owned()))
 }
 
 // In the list a photo is its id, a slash and its file name.
@@ -196,12 +210,23 @@ impl PhoneLibrary {
     /// The phone's photos that fit everything asked, in the order asked. None with a folder: that
     /// is one of the server's.
     pub fn find(&self, asked: &Asked) -> Vec<Found> {
+        self.find_named(asked).into_iter().map(|(_, f)| f).collect()
+    }
+
+    /// The same, each with its place in the list, which has the file name.
+    fn find_named(&self, asked: &Asked) -> Vec<(String, Found)> {
         if !asked.folder.trim_matches('/').is_empty() {
             return Vec::new();
         }
         let list = self.list.lock().unwrap();
         let found = library::find(&*list, asked, &HashMap::new(), &|_| true);
-        found.into_iter().filter_map(|(k, taken)| Some(Found::of(id_of(&k), true, taken, &list.get(&k)?))).collect()
+        found
+            .into_iter()
+            .filter_map(|(k, taken)| {
+                let f = Found::of(id_of(&k), true, taken, &list.get(&k)?);
+                Some((k, f))
+            })
+            .collect()
     }
 }
 
@@ -344,10 +369,36 @@ impl ServerCopy {
 
 /// The photos that fit everything asked, the phone's own and the server's as one list in the order
 /// asked. Leave one out to search only the other, or when there is none.
+///
+/// A photo found in both (the same file name, taken the same second) comes once: the phone's, which
+/// opens without the server, unless only the server's is edited.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn find_photos(asked: Asked, phone: Option<Arc<PhoneLibrary>>, server: Option<Arc<ServerCopy>>) -> Vec<Found> {
-    let own = phone.map(|p| p.find(&asked)).unwrap_or_default();
-    let theirs = server.map(|s| s.find(&asked)).unwrap_or_default();
+    let mut own = phone.map(|p| p.find_named(&asked)).unwrap_or_default();
+    let mut theirs = server.map(|s| s.find(&asked)).unwrap_or_default();
+    let mut there: HashMap<(String, String), usize> = HashMap::new();
+    if !own.is_empty() {
+        for (n, f) in theirs.iter().enumerate() {
+            if let Some(same) = same_photo(&f.place, &f.taken) {
+                there.entry(same).or_insert(n);
+            }
+        }
+    }
+    let mut left_out = std::collections::HashSet::new();
+    own.retain_mut(|(key, f)| {
+        // (Taken out: a second one on the phone stands for itself.)
+        let Some(n) = same_photo(key, &f.taken).and_then(|same| there.remove(&same)) else { return true };
+        let other = &mut theirs[n];
+        if other.edited && !f.edited {
+            other.also = Some(f.place.clone());
+            return false;
+        }
+        f.also = Some(other.place.clone());
+        left_out.insert(n);
+        true
+    });
+    let own: Vec<Found> = own.into_iter().map(|(_, f)| f).collect();
+    let theirs: Vec<Found> = theirs.into_iter().enumerate().filter(|(n, _)| !left_out.contains(n)).map(|(_, f)| f).collect();
     let mut all = Vec::with_capacity(own.len() + theirs.len());
     let (mut own, mut theirs) = (own.into_iter().peekable(), theirs.into_iter().peekable());
     while let (Some(a), Some(b)) = (own.peek(), theirs.peek()) {
@@ -359,16 +410,53 @@ pub fn find_photos(asked: Asked, phone: Option<Arc<PhoneLibrary>>, server: Optio
     all
 }
 
+/// What the photos that are on both the phone and the server have in both places, with how many:
+/// people, keywords, cameras and lenses.
+fn in_both(phone: &PhoneLibrary, server: &ServerCopy) -> [HashMap<String, u32>; 4] {
+    let words = |people: &[String], keywords: &[String], p: &Photo| {
+        [people, keywords, std::slice::from_ref(&p.camera), std::slice::from_ref(&p.lens)].map(|w| w.iter().filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect::<Vec<_>>())
+    };
+    let mut own: HashMap<(String, String), [Vec<String>; 4]> = HashMap::new();
+    library::Photos::each(&*phone.list.lock().unwrap(), &mut |k, p| {
+        if let Some(same) = same_photo(k, &p.taken) {
+            own.entry(same).or_insert_with(|| words(&p.people, &p.keywords, p));
+        }
+    });
+    let mut both: [HashMap<String, u32>; 4] = Default::default();
+    if own.is_empty() {
+        return both;
+    }
+    let list = server.list.lock().unwrap();
+    let mine = list.mine();
+    library::Photos::each(&*list, &mut |k: &String, p| {
+        let Some(ours) = same_photo(k, &p.taken).and_then(|same| own.remove(&same)) else { return };
+        let theirs = match mine.get(k) {
+            Some(w) => words(&w.people, &w.keywords, p),
+            None => words(&p.people, &p.keywords, p),
+        };
+        for ((ours, theirs), both) in ours.into_iter().zip(theirs).zip(&mut both) {
+            for w in ours.into_iter().filter(|w| theirs.contains(w)) {
+                *both.entry(w).or_insert(0) += 1;
+            }
+        }
+    });
+    both
+}
+
 /// What there is to choose from in the search's fields, for the same photos as `find_photos`.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn search_choices(phone: Option<Arc<PhoneLibrary>>, server: Option<Arc<ServerCopy>>) -> PhoneChoices {
+    let [people, keywords, cameras, lenses] = match (&phone, &server) {
+        (Some(p), Some(s)) => in_both(p, s),
+        _ => Default::default(),
+    };
     let a = phone.map(|p| p.choices()).unwrap_or_default();
     let b = server.map(|s| s.choices()).unwrap_or_default();
     PhoneChoices {
-        people: Choice::together(a.people, b.people),
-        keywords: Choice::together(a.keywords, b.keywords),
-        cameras: Choice::together(a.cameras, b.cameras),
-        lenses: Choice::together(a.lenses, b.lenses),
+        people: Choice::together(a.people, b.people, &people),
+        keywords: Choice::together(a.keywords, b.keywords, &keywords),
+        cameras: Choice::together(a.cameras, b.cameras, &cameras),
+        lenses: Choice::together(a.lenses, b.lenses, &lenses),
         first: a.first.into_iter().chain(b.first).min(),
         last: a.last.into_iter().chain(b.last).max(),
     }
@@ -534,6 +622,37 @@ mod tests {
         assert_eq!(c.keywords.iter().map(|c| (c.name.as_str(), c.photos, c.cover_on_phone)).collect::<Vec<_>>(), [("SEA", 5, true), ("boat", 1, false)]);
         assert_eq!((c.first.as_deref(), c.last.as_deref()), (Some("2026-01-01"), Some("2026-01-05")));
         assert_eq!(suggest_choices(c.keywords, "bo".into(), vec![])[0].cover, "p/b.jpg");
+    }
+
+    #[test]
+    fn a_photo_in_both_places_comes_once() {
+        let edits = |words: &str, edited: bool| {
+            let text = if edited { crate::dvlp::starting_file(5000.0, true) } else { format!("{}\n", crate::dvlp::SIDECAR_HEADER) };
+            Some(format!("{text}keywords\t{words}\n"))
+        };
+        let own = |id: &str, name: &str, taken: &str, edits| PhonePhoto { id: id.into(), name: name.into(), taken: taken.into(), edits, ..Default::default() };
+        let phone = Arc::new(PhoneLibrary { list: Mutex::new(ListFile::in_memory()) });
+        let day = "2026:01:01 10:00:00";
+        // 1: in both. 2: edited only on the server. 3: another second. 4: when isn't known. 5: a second copy of 1.
+        phone.put(vec![own("1", "IMG_1.jpg", day, edits("sea", false)), own("2", "b.jpg", day, edits("sea", false)), own("3", "c.jpg", "2026:01:01 10:00:01", edits("sea", false)), own("4", "d.jpg", "", edits("sea", false)), own("5", "IMG_1.jpg", day, edits("sea", false))]);
+        let theirs = |taken: &str, edited: bool| Some(Photo { taken: taken.into(), keywords: vec!["Sea".into(), "boat".into()], edited: Some(edited), ..Default::default() });
+        let server = Arc::new(ServerCopy { list: Mutex::new(ListFile::in_memory()) });
+        server.list.lock().unwrap().write(&[("p/img_1.JPG".to_owned(), theirs(day, false)), ("p/b.jpg".into(), theirs(day, true)), ("p/c.jpg".into(), theirs(day, false)), ("p/d.jpg".into(), theirs("", false))]).unwrap();
+        let find = |word: &str, phone: &Option<Arc<PhoneLibrary>>| {
+            let mut f: Vec<_> = find_photos(Asked { keywords: vec![word.into()], ..Default::default() }, phone.clone(), Some(server.clone())).into_iter().map(|f| (f.place, f.also)).collect();
+            f.sort();
+            f.into_iter().map(|(p, a)| format!("{p}={}", a.unwrap_or_default())).collect::<Vec<_>>()
+        };
+        let found = find("sea", &Some(phone.clone()));
+        assert_eq!(found.len(), 7);
+        assert!(found.contains(&"p/b.jpg=2".to_owned()) && found.contains(&"3=".to_owned()) && found.contains(&"4=".to_owned()));
+        assert_eq!(found.iter().filter(|f| f.ends_with("=p/img_1.JPG")).count(), 1);
+        // Found by what only the server's says: that one.
+        assert_eq!(find("boat", &Some(phone.clone())).len(), 4);
+        assert_eq!(find("sea", &None).len(), 4);
+        // The counts are of the same photos.
+        let c = search_choices(Some(phone), Some(server.clone()));
+        assert_eq!(c.keywords.iter().map(|c| (c.name.as_str(), c.photos)).collect::<Vec<_>>(), [("Sea", 7), ("boat", 4)]);
     }
 
     #[test]
