@@ -1,7 +1,10 @@
 ## Develop 0.6.6
 
-### Fixed
+Searching finds more, and your computer and Develop server share what they know about your photos, so
+photos and edits from another device are found soon after they arrive. Update both.
 
+
+### Fixed
 - **Develop closes when it is minimised.** Closing a minimised Develop, from the taskbar for example, did
   nothing until you brought its window back.
 - **Develop closes when you ask, also just after new photos were found.** If it was finishing reading new
@@ -10,16 +13,16 @@
   suggestions still finds only that exact name.
 - **A search of the library finds photos you just added** by their file name, keywords and date. Their
   faces and content are read after that, as before.
-- **HEIC photos go by when they were taken,** and are found by their camera and lens. Before, Develop went
-  by the date of the file. One already in your computer's list
-  keeps the old date until the photo changes.
+- **HEIC photos go by when they were taken** in the library and in Develop server's list. Before, they
+  went by the date of the file. One already in your computer's list keeps the old date until the photo
+  changes.
 - **A phone can no longer save an edit into a folder you hid from phones.** It couldn't see or open those
   photos before either.
 - **The library's list is saved more safely**, so a crash at that moment no longer means reading all your
   photos again.
 
-### Changed
 
+### Changed
 - **Your computer and Develop server share what they know about your photos.** When your library is on a
   file server with Develop server, new photos and edits from your phone or another computer are found in
   a search within about half a minute, without Develop looking through every folder first. What your
@@ -37,7 +40,26 @@
   it is and how to use it, and then shows the address to type on your phone. Before, it ran in the
   background for everyone, signed out. If you had signed in, it stays on.
 - **Ready for search in the next phone apps:** one list of the phone's own photos and your server's, with
-  a photo that is in both shown once, and edits that wait on the phone until your server can be reached. The phone apps are not released yet.
+  a photo that is in both shown once, and edits that wait on the phone until your server can be reached.
+  The phone apps are not released yet.
+
+
+### Good to know
+- **Update Develop server to 0.6.6** too. An older server keeps working with this version, without the
+  shared list, the hidden-folder fix and the Tailscale question.
+- After the update, the server reads your photos' details once for its list. It does this in the
+  background, and your computer passes on what it has read already.
+- Your photos and edits look the same as in 0.6.5.
+
+
+### Installing
+- **Windows:** run `develop_0.6.6_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.6.6_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.6.6/server/docker/SETUP.md).
+
 
 ## Develop 0.6.5
 

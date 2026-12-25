@@ -58,7 +58,7 @@ From that page you can:
 - **Choose the work the file server does itself** (see below).
 - **Choose the upload folder** (the writable one you added), where photos sent from your phone
   or computer go (see below).
-- **Turn on remote access**, to use your photos away from home (see below).
+- **Turn on Tailscale**, to use your photos away from home if you have no VPN (see "Remote access").
 
 If something goes wrong with a photo, the server skips it and carries on with the others; the page
 lists the photos that couldn't be prepared, and why. A photo held by a computer that never finishes
@@ -185,7 +185,7 @@ rights beyond reading files). Optional `cpuset` and `mem_limit` lines are there 
 ## Details
 
 - The image is `ghcr.io/miguelolfindo/develop-server`, also on Docker Hub (`latest`, or a
-  version such as `0.6.5`), built for x86-64 (without AVX2, so small file-server processors run
+  version such as `0.6.6`), built for x86-64 (without AVX2, so small file-server processors run
   it) by this repository's "Server image" workflow from `server/docker/Dockerfile`.
 - Photo folders are found wherever they're mounted in the container (any mount outside the
   system's own folders and `/data`), or inside `/library`. They're shown by their folder name.

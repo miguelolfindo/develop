@@ -133,7 +133,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   matches to confirm, and shows the least alike faces first to find wrong ones. **To check** lists
   the faces that may be someone else (a sister, a cousin) for you to take out or confirm, and
   **Find more** finds unnamed faces that clearly match someone you named, for you to check before
-  they are added (with Undo). Search suggests names and keywords as you type. **Faces** (F) on the open photo outlines
+  they are added (with Undo). Search suggests names and keywords as you type, and finds names with or
+  without accents. **Faces** (F) on the open photo outlines
   each face with its name; click one to name it or correct it. Finding faces can be paused. Names go
   into the photos' `.dvlp` files; face fingerprints stay on your computer.
 - **Shared library:** **Share this library…** lets several computers (PCs and Macs) use one
@@ -168,6 +169,11 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   full raw takes its place when it has been read. The copy shows sharpening, noise reduction and
   Presence about as strong as the raw will. Thumbnails come from the server first too, many
   at a time.
+- **One list with Develop server:** photos and edits that come from a phone or another computer are found
+  in a library search within about half a minute, and the server needn't read again what your computer
+  has read.
+- **Away from home:** any VPN into your home network reaches Develop server. For those without one,
+  Tailscale comes with the server, off until you turn it on.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
   last and your folders, pair a phone, pause a computer, and choose what the server does itself. A
   photo that can't be prepared is listed and skipped, and the others carry on. See the [setup notes](server/docker/SETUP.md).

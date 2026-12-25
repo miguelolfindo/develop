@@ -184,6 +184,11 @@ the server where you changed something, and the date, camera and lens of photos 
 Searches always use the list on your computer, so they work just as well when the server is off; it
 catches up when the server is back. This needs Develop server 0.6.6 or later.
 
+**Away from home.** With a VPN into your home network, such as the one in your router, Develop reaches the
+server at the same address as at home. If you have none, the easiest free way is Tailscale, which comes
+with the server and is off until you turn it on, on the server's page. The server's
+[setup notes](../server/docker/SETUP.md#remote-access) have the steps.
+
 **Helping Develop server.** Computers that have joined the server help it make
 the small copies phones use. The server's own page, at its address in a browser at home, shows them;
 **Pause** there stops one computer from helping. What else the page does is in the server's
@@ -627,8 +632,8 @@ Keep several versions of one photo's edit and switch between them.
 
 Versions are kept in the photo's `.dvlp` file, so they travel with it, and appear in the
 [filmstrip](#filmstrip), where right-clicking a version's card exports it or copies and pastes its
-settings. When the same photo was given stars in two places, the last change counts. A version edited on a phone through Develop server and the same version changed on the
-computer are merged: for each version, the newer change wins. Stars taken off on a phone come off on the
+settings. When the same photo was given stars in two places, the last change counts. A version edited
+on a phone through Develop server and the same version changed on the computer are merged: for each version, the newer change wins. Stars taken off on a phone come off on the
 computer too, and a photo you edited here after that opens on the phone with your newer edit. Versions made by an AI assistant are labelled `AI · ...` and
 `Before AI · ...` (see [section 10](#10-ai-assistants)).
 
