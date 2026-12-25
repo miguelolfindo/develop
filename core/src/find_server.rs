@@ -4,7 +4,7 @@
 //! (`ServerNetwork`).
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The question every Develop server answers, sent to the whole network, and the port for it.
 pub const ASK: &[u8] = b"DEVELOP-SERVER?";
@@ -14,11 +14,28 @@ pub const PORT: u16 = 8740;
 
 /// How long an answer (or none) counts, so that working without the server doesn't wait each time.
 const KEEP: Duration = Duration::from_secs(8);
+/// How long our server is taken to be where it answered. Then it is asked once more before the
+/// phone's key goes there: an app can stay open for days, and the address go to another device.
+const TRUST: Duration = Duration::from_secs(60);
 /// How long to wait before asking the network again: longer each time it didn't help.
 const FIRST_WAIT: Duration = Duration::from_secs(30);
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How long to listen for answers. One packet on Wi-Fi is easily lost, so ask a few times meanwhile.
 const LISTEN_MS: u32 = 2000;
+
+/// A moment to count from. A phone's own count of time stands still while it sleeps, so the clock
+/// counts too, and one that was put back makes the moment long ago.
+#[derive(Clone, Copy)]
+struct Moment(Instant, SystemTime);
+
+impl Moment {
+    fn now() -> Moment {
+        Moment(Instant::now(), SystemTime::now())
+    }
+    fn within(&self, time: Duration) -> bool {
+        self.0.elapsed() < time && self.1.elapsed().is_ok_and(|e| e < time)
+    }
+}
 
 /// A server that answered on the network.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -99,9 +116,9 @@ pub struct ServerPlace {
 struct State {
     /// The one that worked last: tried first.
     last: String,
-    checked: Option<(Instant, bool)>,
-    /// Our server has answered at `last`, and nothing has happened since that puts it in doubt.
-    confirmed: bool,
+    checked: Option<(Moment, bool)>,
+    /// When our server answered at `last`, while nothing has happened since that puts it in doubt.
+    confirmed: Option<Moment>,
     /// How many times `look_again` was called: a search begun before that is out of date.
     looks: u32,
     /// When the network may be asked again, and how long to wait after that.
@@ -116,7 +133,7 @@ impl ServerPlace {
     #[cfg_attr(feature = "phones", uniffi::constructor)]
     pub fn new(paired: String, library_id: String, last: Option<String>) -> Arc<Self> {
         let last = last.filter(|l| !l.is_empty()).unwrap_or_else(|| paired.clone());
-        Arc::new(Self { paired, library_id, searching: Mutex::new(()), state: Mutex::new(State { last, checked: None, confirmed: false, looks: 0, ask_from: None, wait: FIRST_WAIT }) })
+        Arc::new(Self { paired, library_id, searching: Mutex::new(()), state: Mutex::new(State { last, checked: None, confirmed: None, looks: 0, ask_from: None, wait: FIRST_WAIT }) })
     }
 
     /// The address that worked last. Keep it for the next start of the app (as `last`), and the paired
@@ -126,11 +143,11 @@ impl ServerPlace {
     }
 
     /// The address to call the server at with the phone's key, when it is known to be ours. None after
-    /// the app starts, after `look_again` and after `no_answer`: ask `answers` first then, as another
-    /// device may have the address by now. Never waits.
+    /// the app starts, after `look_again` and `no_answer`, and a minute after `answers` last asked it:
+    /// ask `answers` first then, as another device may have the address by now. Never waits.
     pub fn confirmed(&self) -> Option<String> {
         let st = self.lock();
-        st.confirmed.then(|| st.last.clone())
+        st.confirmed.filter(|c| c.within(TRUST)).map(|_| st.last.clone())
     }
 
     /// Whether the server answers now, wherever it is: at the address that worked last, at the one it
@@ -144,7 +161,7 @@ impl ServerPlace {
         loop {
             let mut st = self.lock().clone();
             if let Some((at, was)) = st.checked {
-                if at.elapsed() < KEEP {
+                if at.within(KEEP) {
                     return was;
                 }
             }
@@ -162,8 +179,8 @@ impl ServerPlace {
             if let Some(place) = &place {
                 (now.last, now.ask_from, now.wait) = (place.clone(), None, FIRST_WAIT);
             }
-            now.confirmed = place.is_some();
-            now.checked = Some((Instant::now(), place.is_some()));
+            now.confirmed = place.is_some().then(Moment::now);
+            now.checked = Some((Moment::now(), place.is_some()));
             return place.is_some();
         }
     }
@@ -173,8 +190,8 @@ impl ServerPlace {
     pub fn no_answer(&self, address: String) {
         let mut st = self.lock();
         // (A call begun before the server was found elsewhere says nothing about that place.)
-        if st.confirmed && st.last == address {
-            (st.confirmed, st.checked) = (false, None);
+        if st.confirmed.is_some() && st.last == address {
+            (st.confirmed, st.checked) = (None, None);
         }
     }
 
@@ -182,7 +199,7 @@ impl ServerPlace {
     /// try again: look anew at once. Never waits.
     pub fn look_again(&self) {
         let mut st = self.lock();
-        (st.checked, st.confirmed, st.ask_from, st.wait) = (None, false, None, FIRST_WAIT);
+        (st.checked, st.confirmed, st.ask_from, st.wait) = (None, None, None, FIRST_WAIT);
         st.looks = st.looks.wrapping_add(1);
     }
 }
@@ -334,6 +351,26 @@ mod tests {
         assert_eq!(p.confirmed().as_deref(), Some(NEW));
         p.look_again();
         assert_eq!((p.confirmed(), p.address().as_str()), (None, NEW));
+    }
+
+    #[test]
+    fn another_device_at_the_address_gets_no_key() {
+        let net = Net::with(&[(OLD, "mine")]);
+        let p = ServerPlace::new(OLD.into(), "mine".into(), None);
+        assert!(p.answers(net.clone()) && p.confirmed().is_some());
+        // Hours in the background, with the phone asleep: only the clock went on.
+        net.are(&[(OLD, "another")]);
+        let long_ago = Moment(Instant::now(), SystemTime::now() - Duration::from_secs(3 * 3600));
+        {
+            let mut st = p.lock();
+            (st.confirmed, st.checked) = (Some(long_ago), Some((long_ago, true)));
+        }
+        assert_eq!(p.confirmed(), None);
+        assert!(!p.answers(net.clone()));
+        assert_eq!(p.confirmed(), None);
+        // A clock that was put back proves nothing either.
+        p.lock().confirmed = Some(Moment(Instant::now(), SystemTime::now() + Duration::from_secs(3600)));
+        assert_eq!(p.confirmed(), None);
     }
 
     /// A network that changes while it is being searched.
