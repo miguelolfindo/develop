@@ -9,7 +9,8 @@ authors = ["Miguel Olfindo"]
 [dependencies]
 develop-core = { path = "../core" }
 bytemuck = { version = "1.14", features = ["derive"] }
-rawler = "0.7"
+# Decoding camera raws (LGPL-2.1).
+rawler = { version = "0.7", optional = true }
 rayon = "1.8"
 half = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
@@ -29,12 +30,14 @@ sha1 = { version = "0.10", optional = true }
 
 [features]
 # AI noise reduction (onnxruntime). The desktop app has it; the file-server tool leaves it out.
-default = ["ai"]
+default = ["ai", "raws"]
 ai = ["dep:ort"]
+# Opening camera raws. The phone apps leave it out: they open the server's working copies.
+raws = ["dep:rawler"]
 # Compressing working copies (the server). Helpers send theirs back uncompressed.
-encode = ["dep:jpegxl-rs"]
+encode = ["dep:jpegxl-rs", "raws"]
 # Helping a file server make working copies (desktop app; the server uses it for tests).
-helper = ["dep:ureq", "dep:sha1"]
+helper = ["dep:ureq", "dep:sha1", "raws"]
 
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["directml"], optional = true }

@@ -29,6 +29,7 @@ pub mod spots;
 pub mod threads;
 pub mod tone;
 pub mod transform;
+#[cfg(feature = "raws")]
 mod wide;
 pub mod workcopy;
 

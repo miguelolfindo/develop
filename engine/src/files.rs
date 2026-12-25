@@ -25,13 +25,16 @@ pub fn date_text(seconds: i64) -> String {
 /// `raw_extensions`).
 pub const PICTURE_EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "tif", "tiff", "heic", "heif"];
 
-/// Every camera raw format the decoder (rawler) reads, lower case, plus DNG.
+/// Every camera raw format the decoder reads, lower case, plus DNG. Kept here because a phone, which
+/// has no decoder (see the `raws` feature), knows a raw by it too; a test compares the two.
+const RAW_EXTENSIONS: [&str; 29] = [
+    "ari", "arw", "cr2", "cr3", "crm", "crw", "dcr", "dcs", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "ori", "pef", "raf", "raw", "rw2",
+    "rwl", "srw", "3fr", "fff", "x3f", "qtk",
+];
+
+/// Every camera raw format, lower case.
 pub fn raw_extensions() -> Vec<String> {
-    let mut list: Vec<String> = rawler::decoders::supported_extensions().iter().map(|e| e.to_lowercase()).collect();
-    if !list.iter().any(|e| e == "dng") {
-        list.push("dng".to_owned());
-    }
-    list
+    RAW_EXTENSIONS.iter().map(|e| e.to_string()).collect()
 }
 
 /// Everything the app opens: raw formats and finished pictures, lower case.
@@ -51,8 +54,7 @@ pub fn is_supported(path: &Path) -> bool {
 
 /// True for the camera raw formats (as opposed to finished pictures such as JPEG).
 pub fn is_raw(path: &Path) -> bool {
-    let ext = extension_of(path);
-    ext == "dng" || rawler::decoders::supported_extensions().iter().any(|e| e.eq_ignore_ascii_case(&ext))
+    RAW_EXTENSIONS.contains(&extension_of(path).as_str())
 }
 
 pub use develop_core::search::natural_cmp;
@@ -756,6 +758,7 @@ fn copy_exif(info: &TiffInfo, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// The embedded preview of a raw file, as the decoder finds it.
+#[cfg(feature = "raws")]
 pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
     let source = rawler::rawsource::RawSource::new(path).ok()?;
     let decoder = rawler::get_decoder(&source).ok()?;
@@ -765,6 +768,12 @@ pub fn decoder_preview(path: &Path) -> Option<image::DynamicImage> {
         .ok()
         .flatten()
         .or_else(|| decoder.thumbnail_image(&source, &params).ok().flatten())
+}
+
+/// No decoder in this build (the `raws` feature is off).
+#[cfg(not(feature = "raws"))]
+pub fn decoder_preview(_path: &Path) -> Option<image::DynamicImage> {
+    None
 }
 
 #[cfg(test)]
@@ -857,6 +866,17 @@ mod name_tests {
         let mut v = vec!["trip 10", "Trip 9", "beach", "Zoo", "2024", "2023"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, ["2023", "2024", "beach", "Trip 9", "trip 10", "Zoo"]);
+    }
+
+    #[cfg(feature = "raws")]
+    #[test]
+    fn the_raw_formats_are_the_decoders() {
+        let mut decoder: Vec<String> = rawler::decoders::supported_extensions().iter().map(|e| e.to_lowercase()).chain(["dng".to_owned()]).collect();
+        let mut ours = raw_extensions();
+        decoder.sort();
+        decoder.dedup();
+        ours.sort();
+        assert_eq!(ours, decoder);
     }
 
     #[test]

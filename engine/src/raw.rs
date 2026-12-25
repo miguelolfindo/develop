@@ -228,6 +228,7 @@ pub struct DecodedImage {
 }
 
 /// What the decoder produced.
+#[cfg_attr(not(feature = "raws"), allow(dead_code))]
 enum Pixels {
     Bayer(Bayer),
     /// Interleaved RGB of the visible area, black = 0, saturation = 1.
@@ -261,14 +262,18 @@ struct Meta {
 /// A photo's shot details (camera, lens, exposure, date, artist, copyright, GPS), read from its
 /// metadata without decoding the picture: for the EXIF section of Faces & Metadata.
 pub fn photo_meta(path: &Path) -> crate::meta::PhotoMeta {
-    let md = crate::files::is_raw(path)
+    #[cfg(feature = "raws")]
+    let known = crate::files::is_raw(path)
         .then(|| {
             let source = rawler::rawsource::RawSource::new(path).ok()?;
             let decoder = rawler::get_decoder(&source).ok()?;
             decoder.raw_metadata(&source, &rawler::decoders::RawDecodeParams::default()).ok()
         })
-        .flatten();
-    photo_meta_with(path, md.as_ref())
+        .flatten()
+        .map(|md| decoder_meta(&md));
+    #[cfg(not(feature = "raws"))]
+    let known = None;
+    photo_meta_with(path, known.unwrap_or_default())
 }
 
 /// Camera and lens of the photo at `path`, and the camera's own lens corrections, without decoding
@@ -295,40 +300,40 @@ fn lens_exif(make: String, model: String, photo: &crate::meta::PhotoMeta) -> cra
     }
 }
 
-/// Shot details from the decoder's metadata, with what it leaves out (the lens for some
-/// cameras; everything for JPEGs) taken from the file's own EXIF block.
-fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> crate::meta::PhotoMeta {
-    let mut photo = match md {
-        Some(md) => {
-            let e = &md.exif;
-            let r = |v: &rawler::formats::tiff::Rational| (v.n, v.d);
-            crate::meta::PhotoMeta {
-                make: md.make.clone(),
-                model: md.model.clone(),
-                lens_model: e.lens_model.clone(),
-                lens_make: e.lens_make.clone(),
-                exposure_time: e.exposure_time.as_ref().map(r),
-                fnumber: e.fnumber.as_ref().map(r),
-                iso: e.iso_speed.or(e.recommended_exposure_index).or(e.iso_speed_ratings.map(u32::from)),
-                focal_length: e.focal_length.as_ref().map(r),
-                exposure_bias: e.exposure_bias.as_ref().map(|v| (v.n, v.d)),
-                date_time_original: e.date_time_original.clone().or_else(|| e.create_date.clone()),
-                artist: e.artist.clone(),
-                copyright: e.copyright.clone(),
-                gps: e.gps.as_ref().and_then(|g| {
-                    let dms = |v: &[rawler::formats::tiff::Rational; 3]| [r(&v[0]), r(&v[1]), r(&v[2])];
-                    Some(crate::meta::Gps {
-                        latitude_ref: g.gps_latitude_ref.clone()?,
-                        latitude: dms(g.gps_latitude.as_ref()?),
-                        longitude_ref: g.gps_longitude_ref.clone()?,
-                        longitude: dms(g.gps_longitude.as_ref()?),
-                        altitude: g.gps_altitude.as_ref().map(|a| (g.gps_altitude_ref.unwrap_or(0), r(a))),
-                    })
-                }),
-            }
-        }
-        None => crate::meta::PhotoMeta::default(),
-    };
+/// Shot details as the decoder reads them.
+#[cfg(feature = "raws")]
+fn decoder_meta(md: &rawler::decoders::RawMetadata) -> crate::meta::PhotoMeta {
+    let e = &md.exif;
+    let r = |v: &rawler::formats::tiff::Rational| (v.n, v.d);
+    crate::meta::PhotoMeta {
+        make: md.make.clone(),
+        model: md.model.clone(),
+        lens_model: e.lens_model.clone(),
+        lens_make: e.lens_make.clone(),
+        exposure_time: e.exposure_time.as_ref().map(r),
+        fnumber: e.fnumber.as_ref().map(r),
+        iso: e.iso_speed.or(e.recommended_exposure_index).or(e.iso_speed_ratings.map(u32::from)),
+        focal_length: e.focal_length.as_ref().map(r),
+        exposure_bias: e.exposure_bias.as_ref().map(|v| (v.n, v.d)),
+        date_time_original: e.date_time_original.clone().or_else(|| e.create_date.clone()),
+        artist: e.artist.clone(),
+        copyright: e.copyright.clone(),
+        gps: e.gps.as_ref().and_then(|g| {
+            let dms = |v: &[rawler::formats::tiff::Rational; 3]| [r(&v[0]), r(&v[1]), r(&v[2])];
+            Some(crate::meta::Gps {
+                latitude_ref: g.gps_latitude_ref.clone()?,
+                latitude: dms(g.gps_latitude.as_ref()?),
+                longitude_ref: g.gps_longitude_ref.clone()?,
+                longitude: dms(g.gps_longitude.as_ref()?),
+                altitude: g.gps_altitude.as_ref().map(|a| (g.gps_altitude_ref.unwrap_or(0), r(a))),
+            })
+        }),
+    }
+}
+
+/// Shot details from the decoder, with what it leaves out (the lens for some cameras; everything
+/// for JPEGs) taken from the file's own EXIF block.
+fn photo_meta_with(path: &Path, mut photo: crate::meta::PhotoMeta) -> crate::meta::PhotoMeta {
     let missing = photo.lens_model.is_none() || photo.lens_make.is_none() || photo.make.is_empty() || photo.date_time_original.is_none() || photo.focal_length.is_none() || photo.fnumber.is_none();
     if missing {
         if let Some(info) = crate::files::tiff_info(path) {
@@ -351,6 +356,7 @@ fn photo_meta_with(path: &Path, md: Option<&rawler::decoders::RawMetadata>) -> c
 
 /// The polynomials a DNG asks to be applied to each of the three colours (MapPolynomial in its
 /// OpcodeList2, always big-endian), lowest power first. Only those for all of the area shown.
+#[cfg(feature = "raws")]
 fn polynomials(list: &[u8], (x, y, w, h): (usize, usize, usize, usize)) -> [Vec<Vec<f32>>; 3] {
     let mut out: [Vec<Vec<f32>>; 3] = Default::default();
     let number = |b: &[u8], at: usize| b.get(at..at + 4).map(|v| u32::from_be_bytes(v.try_into().unwrap()) as usize);
@@ -376,7 +382,14 @@ fn polynomials(list: &[u8], (x, y, w, h): (usize, usize, usize, usize)) -> [Vec<
     out
 }
 
-/// The only function that touches the decoder crate.
+/// No decoder in this build (the `raws` feature is off): phones open the server's working copies.
+#[cfg(not(feature = "raws"))]
+fn decode(_path: &Path) -> Result<(Pixels, Meta), String> {
+    Err("Camera raws can't be opened in this build.".into())
+}
+
+/// The only function that decodes with the decoder crate.
+#[cfg(feature = "raws")]
 fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
     use rawler::imgop::xyz::Illuminant;
     use rawler::{Orientation, RawImageData};
@@ -405,7 +418,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
         None => decoder.raw_image(&source, &params, false).map_err(failed)?,
     };
     // Shot details for export. Missing metadata is not a reason to refuse the picture.
-    let photo = photo_meta_with(path, decoder.raw_metadata(&source, &params).ok().as_ref());
+    let photo = photo_meta_with(path, decoder.raw_metadata(&source, &params).ok().map(|md| decoder_meta(&md)).unwrap_or_default());
     let (width, height) = wide.as_ref().map_or((raw.width, raw.height), |w| (w.width, w.height));
     if width < 8 || height < 8 {
         return Err("Raw image is too small.".into());
@@ -1235,6 +1248,7 @@ pub fn exposure_compensation_of(info: Option<&crate::files::TiffInfo>) -> f32 {
 }
 
 /// Diagnostic (`app --dump-raw <file> <out.txt>`): what the decoder reports for a raw file.
+#[cfg(feature = "raws")]
 pub fn describe(path: &Path) -> String {
     use rawler::RawImageData;
     let run = || -> Result<String, String> {
@@ -1319,6 +1333,7 @@ mod noise_tests {
         MipLevel { width: w as u32, height: h as u32, rgba }
     }
 
+    #[cfg(feature = "raws")]
     #[test]
     fn a_dngs_polynomials_are_read_for_their_colour() {
         let one = |code: u32, bottom: u32, plane: u32, planes: u32, curve: &[f64]| {

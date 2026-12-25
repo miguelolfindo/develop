@@ -14,6 +14,11 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
 - `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
   search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
 
+Phones open the server's working copies, so the library leaves out the engine's `raws` feature, which
+is what opens camera raws, and with it the decoder rawler (LGPL-2.1). Keep it that way: an app whose
+code isn't public can't simply include it. To check: `cargo tree -p develop-phones -e normal -i rawler`
+finds nothing.
+
 `src/lib.rs` says what each call does. AI Denoise and camera profiles installed on a computer stay on
 the computer: a phone draws such a photo without them, as a computer that hasn't got them does.
 

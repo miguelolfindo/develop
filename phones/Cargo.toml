@@ -12,7 +12,8 @@ name = "develop_phones"
 
 [dependencies]
 develop-core = { path = "../core", features = ["phones"] }
-# Without AI Denoise: its model and runtime are the computer's.
+# Without AI Denoise (its model and runtime are the computer's) and without the raw decoder: phones
+# open the server's working copies.
 develop-engine = { path = "../engine", default-features = false }
 uniffi = "0.33"
 flate2 = "1"
@@ -21,5 +22,7 @@ flate2 = "1"
 flate2 = "1"
 
 [dev-dependencies]
+# (examples/compare.rs opens the raw as the desktop does.)
+develop-engine = { path = "../engine", default-features = false, features = ["raws"] }
 # Pictures for the comparison with the desktop (examples/compare.rs).
 image = { version = "0.25", default-features = false, features = ["png"] }
