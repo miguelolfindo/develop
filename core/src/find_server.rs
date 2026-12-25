@@ -89,13 +89,21 @@ pub fn find_servers(network: Arc<dyn ServerNetwork>) -> Option<Vec<FoundServer>>
 pub struct ServerPlace {
     paired: String,
     library_id: String,
+    /// Held during a search, by one at a time. `state` is only ever held for a moment, so that the
+    /// app's screen never waits for the network.
+    searching: Mutex<()>,
     state: Mutex<State>,
 }
 
+#[derive(Clone)]
 struct State {
     /// The one that worked last: tried first.
     last: String,
     checked: Option<(Instant, bool)>,
+    /// Our server has answered at `last`, and nothing has happened since that puts it in doubt.
+    confirmed: bool,
+    /// How many times `look_again` was called: a search begun before that is out of date.
+    looks: u32,
     /// When the network may be asked again, and how long to wait after that.
     ask_from: Option<Instant>,
     wait: Duration,
@@ -108,41 +116,74 @@ impl ServerPlace {
     #[cfg_attr(feature = "phones", uniffi::constructor)]
     pub fn new(paired: String, library_id: String, last: Option<String>) -> Arc<Self> {
         let last = last.filter(|l| !l.is_empty()).unwrap_or_else(|| paired.clone());
-        Arc::new(Self { paired, library_id, state: Mutex::new(State { last, checked: None, ask_from: None, wait: FIRST_WAIT }) })
+        Arc::new(Self { paired, library_id, searching: Mutex::new(()), state: Mutex::new(State { last, checked: None, confirmed: false, looks: 0, ask_from: None, wait: FIRST_WAIT }) })
     }
 
-    /// The address to use now. Keep it for the next start of the app (as `last`), and the paired one
-    /// apart from it.
+    /// The address that worked last. Keep it for the next start of the app (as `last`), and the paired
+    /// one apart from it. For showing; to call the server, use `confirmed`. Never waits.
     pub fn address(&self) -> String {
         self.lock().last.clone()
     }
 
+    /// The address to call the server at with the phone's key, when it is known to be ours. None after
+    /// the app starts, after `look_again` and after `no_answer`: ask `answers` first then, as another
+    /// device may have the address by now. Never waits.
+    pub fn confirmed(&self) -> Option<String> {
+        let st = self.lock();
+        st.confirmed.then(|| st.last.clone())
+    }
+
     /// Whether the server answers now, wherever it is: at the address that worked last, at the one it
     /// was paired at, or, when it answers at neither, where the network says it is. Afterwards
-    /// `address` gives where. Asked again within a few seconds it gives the same answer at once.
+    /// `confirmed` gives where. Asked again within a few seconds it gives the same answer at once.
     /// It can take several seconds: not on the screen's own thread.
     pub fn answers(&self, network: Arc<dyn ServerNetwork>) -> bool {
         // (Others who ask meanwhile wait for this answer.)
-        let mut st = self.lock();
-        if let Some((at, was)) = st.checked {
-            if at.elapsed() < KEEP {
-                return was;
+        let _one = self.searching.lock().unwrap_or_else(|e| e.into_inner());
+        let mut left = 3;
+        loop {
+            let mut st = self.lock().clone();
+            if let Some((at, was)) = st.checked {
+                if at.elapsed() < KEEP {
+                    return was;
+                }
             }
+            let place = self.find(&mut st, &*network);
+            let mut now = self.lock();
+            if now.looks != st.looks {
+                // The phone joined another network meanwhile: what was found is about the old one.
+                left -= 1;
+                if left > 0 {
+                    continue;
+                }
+                return false;
+            }
+            (now.ask_from, now.wait) = (st.ask_from, st.wait);
+            if let Some(place) = &place {
+                (now.last, now.ask_from, now.wait) = (place.clone(), None, FIRST_WAIT);
+            }
+            now.confirmed = place.is_some();
+            now.checked = Some((Instant::now(), place.is_some()));
+            return place.is_some();
         }
-        let place = self.find(&mut st, &*network);
-        if let Some(place) = &place {
-            st.last = place.clone();
-            st.ask_from = None;
-            st.wait = FIRST_WAIT;
-        }
-        st.checked = Some((Instant::now(), place.is_some()));
-        place.is_some()
     }
 
-    /// The phone joined another network, or the person asked to try again: look anew at once.
+    /// A call to the server at `address` couldn't connect. Ask `answers` whether it moved, and make
+    /// the call once more if `confirmed` then gives another address. Never waits.
+    pub fn no_answer(&self, address: String) {
+        let mut st = self.lock();
+        // (A call begun before the server was found elsewhere says nothing about that place.)
+        if st.confirmed && st.last == address {
+            (st.confirmed, st.checked) = (false, None);
+        }
+    }
+
+    /// The phone joined another network (a VPN going on or off is one too), or the person asked to
+    /// try again: look anew at once. Never waits.
     pub fn look_again(&self) {
         let mut st = self.lock();
-        (st.checked, st.ask_from, st.wait) = (None, None, FIRST_WAIT);
+        (st.checked, st.confirmed, st.ask_from, st.wait) = (None, false, None, FIRST_WAIT);
+        st.looks = st.looks.wrapping_add(1);
     }
 }
 
@@ -273,6 +314,52 @@ mod tests {
         let away = Arc::new(Net::default());
         let p = ServerPlace::new(OLD.into(), "mine".into(), None);
         assert!(!p.answers(away) && p.lock().ask_from.is_none());
+    }
+
+    #[test]
+    fn the_key_goes_only_to_a_confirmed_server() {
+        let net = Net::with(&[(OLD, "mine")]);
+        let p = ServerPlace::new(OLD.into(), "mine".into(), None);
+        assert_eq!(p.confirmed(), None, "not before it has answered");
+        assert!(p.answers(net.clone()));
+        assert_eq!(p.confirmed().as_deref(), Some(OLD));
+        // It moves while someone is using it: found at once, though it answered just now.
+        net.are(&[(NEW, "mine")]);
+        p.no_answer(OLD.into());
+        assert_eq!(p.confirmed(), None);
+        assert!(p.answers(net.clone()));
+        assert_eq!(p.confirmed().as_deref(), Some(NEW));
+        // A slower call to the old place fails only now.
+        p.no_answer(OLD.into());
+        assert_eq!(p.confirmed().as_deref(), Some(NEW));
+        p.look_again();
+        assert_eq!((p.confirmed(), p.address().as_str()), (None, NEW));
+    }
+
+    /// A network that changes while it is being searched.
+    struct Changing(Arc<ServerPlace>, Mutex<bool>);
+
+    impl ServerNetwork for Changing {
+        fn hello(&self, address: String) -> Option<Vec<u8>> {
+            // Neither may wait for the search this is part of.
+            assert_eq!(self.0.address(), OLD);
+            assert!(self.0.confirmed().is_none());
+            if !std::mem::replace(&mut *self.1.lock().unwrap(), true) {
+                self.0.look_again();
+                return None;
+            }
+            (address == OLD).then(|| br#"{"app":"develop-server","library_id":"mine"}"#.to_vec())
+        }
+        fn ask(&self, _: Vec<u8>, _: u16, _: u32) -> Option<Vec<NetworkAnswer>> {
+            Some(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_search_on_the_old_network_does_not_count() {
+        let p = ServerPlace::new(OLD.into(), "mine".into(), None);
+        assert!(p.answers(Arc::new(Changing(p.clone(), Mutex::new(false)))));
+        assert_eq!(p.confirmed().as_deref(), Some(OLD));
     }
 
     #[test]

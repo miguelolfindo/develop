@@ -86,9 +86,9 @@ fn a_phone_finds_its_server_again() {
 
     drop(server);
     let server = start(ports[1]);
-    place.look_again();
+    place.no_answer(old);
     assert!(place.answers(Arc::new(Here(discovery))));
-    assert_eq!(place.address(), new);
+    assert_eq!(place.confirmed(), Some(new.clone()));
     // The phone needn't be paired again.
     let key = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
     assert_eq!(request(&new, "GET", "/v1/list?dir=", &key, "").unwrap().0, 200);
