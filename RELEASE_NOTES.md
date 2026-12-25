@@ -1,3 +1,64 @@
+## Develop 0.6.7
+
+Develop can find keywords for your photos by itself, and Develop server can now run on your own computer if
+you have no file server. Update both Develop and Develop server.
+
+
+### New
+- **Automatic keywords.** Develop server and your computers can note what is in your photos, such as *beach*,
+  *dog* or *birthday*, so a search finds photos nobody gave keywords to. They are off until you turn them on;
+  the server's page asks the first time you open it. They stay apart from your own keywords: click one to make
+  it yours, or × to take it off for good. Your photos and edit files aren't changed, and no photo leaves
+  your own machines. Not every word will be right, so you choose whether to see only the surest ones.
+- **Your phone without a file server.** Turn on Develop server on your Windows computer or Mac in Settings,
+  **Phones**. It is off until you do. Close Develop and a small icon stays by the clock, so phones still
+  reach your photos while the computer is awake.
+- **Keep helping your file server after you close Develop**, if you turn it on in Settings, **Phones**: this
+  computer goes on making phone copies and doing the Quick ratings phones ask for.
+- **An About page** in Settings, with the version, the licence and everyone whose work is in Develop.
+
+
+### Changed
+- **Only you choose which folders phones see.** Until you tick folders on the server's page, phones see
+  everything you gave the server. Before, computers running Develop ticked their own library folders there,
+  which hid the others. The folders ticked now stay ticked, but a folder you add to your library later has to
+  be ticked before phones show it, unless it is inside a ticked one.
+- **HEIC photos get thumbnails from Develop server.** Most file servers can't open HEIC, so computers with
+  Develop now make small pictures of them for the server. Leave Develop open for a while after updating.
+- **Ready for the next phone apps:** they can add keywords and take them off, and find your server again when
+  its address in your home network changed. The phone apps are not released yet.
+
+
+### Fixed
+- **A folder you hid from phones stays hidden.** If you unticked a whole folder that was in a computer's
+  library, that computer ticked it again within minutes. Please check the ticked folders on the server's page
+  after updating.
+- **A keyword you take off stays off.** A phone that still had it could bring it back. Develop now notes when
+  a keyword was added or taken off, and the newest change counts.
+- **A Quick rating asked for on a phone is done also while Develop is minimised**, and one that was interrupted
+  carries on sooner.
+- **A computer whose library has only JPEG or HEIC photos can help Develop server too.** Before, it needed at
+  least one raw.
+
+
+### Good to know
+- **Update Develop on every computer, and Develop server.** An older one keeps working, without the new parts.
+- Develop server's download is larger, as it now brings what it needs to look at photos. Looking takes about
+  1 GB of memory, only while it looks and only if you turned automatic keywords on.
+- Develop server on your own computer is new. We tried it on Windows; the Mac version has had less testing.
+- Your photos and edits look the same as in 0.6.6.
+
+
+### Installing
+- **Windows:** run `develop_0.6.7_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files. If Develop's icon is by the clock, see
+  "Uninstall" in the user guide before removing Develop.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.6.7_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.6.7/server/docker/SETUP.md).
+
+
 ## Develop 0.6.6
 
 Searching finds more, and your computer and Develop server share what they know about your photos, so

@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "develop"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "bytemuck",
  "crc32fast",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "develop-server"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "develop-engine",
  "embed-resource",

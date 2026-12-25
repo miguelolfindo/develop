@@ -38,7 +38,7 @@ non-destructive and the original raw file is never touched.
   keywords and people.
 - `get_settings(path)`: a photo's full edit, with its keywords and people.
 - `search_photos(query, folder?)`: find photos across the user's library (or one folder) by
-  keyword, person's name, file name, or a description ("people eating noodles"). Word matches
+  keyword (the photo's own, or found automatically by Develop server), person's name, file name, or a description ("people eating noodles"). Word matches
   come first; then photos matched by `content`, best first, which are suggestions to check.
 - `suggest_keywords(path|paths)`: words that fit what is in the photo, best first. Only add the
   right ones, with `set_keywords`.

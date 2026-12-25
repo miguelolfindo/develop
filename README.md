@@ -174,6 +174,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **One list with Develop server:** photos and edits that come from a phone or another computer are found
   in a library search within about half a minute, and the server needn't read again what your computer
   has read.
+- **HEIC photos on a file server that can't open them:** your computers make small pictures of them for
+  Develop server, so phones get thumbnails.
 - **Your phone without a file server:** turn on Develop server on this computer in Settings, **Phones**. It is
   off until you do. Close Develop and an icon stays by the clock so your phones still reach your
   photos; you choose whether the window closes, freeing its memory, or only hides.
