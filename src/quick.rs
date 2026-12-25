@@ -1089,8 +1089,48 @@ fn report(joined: &develop_engine::helper::Joined, job: &str, result: Value, don
     });
 }
 
-/// Carry on with a phone's request; the window calls this every frame (stars change only here,
-/// on the window's own settings store).
+/// When the window last drew a frame, and whether a request is done without it: a minimized or
+/// hidden window isn't drawn, and a phone shouldn't wait until it is back.
+static FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static WITHOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A window that has work but drew no frame for this long isn't being drawn.
+const NOT_DRAWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The window's part, every frame.
+pub fn remote_frame(store: &mut crate::settings::Store, ctx: &egui::Context) {
+    {
+        let mut frame = FRAME.lock().unwrap();
+        *frame = Some(std::time::Instant::now());
+        if WITHOUT.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+    }
+    remote_step(store, ctx);
+}
+
+/// Stay with a request the window was handed until it is done, and do it here if the window isn't
+/// being drawn. True when that was so: the photos' files changed without the window.
+pub fn see_through() -> bool {
+    let since = std::time::Instant::now();
+    while REMOTE.lock().unwrap().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        {
+            // (Held while deciding, so that a frame beginning now either counts or sees it.)
+            let frame = FRAME.lock().unwrap();
+            if since.elapsed() < NOT_DRAWN || frame.is_some_and(|f| f.elapsed() < NOT_DRAWN) {
+                continue;
+            }
+            WITHOUT.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        crate::background::rate_without_window();
+        WITHOUT.store(false, std::sync::atomic::Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+/// Carry on with a phone's request, on the settings store of whoever does it: the window
+/// (remote_frame), or what does it without one.
 pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
     let _ = CTX.set(ctx.clone());
     let mut slot = REMOTE.lock().unwrap();
@@ -1124,6 +1164,8 @@ pub fn remote_step(store: &mut crate::settings::Store, ctx: &egui::Context) {
             report(&job.joined, &job.id, counts, false);
             job.reported = Some(std::time::Instant::now());
         }
+        // Also while one photo takes long: a window that isn't drawn is taken for a hidden one.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         return;
     }
     if job.kind == "run" {

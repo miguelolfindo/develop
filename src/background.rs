@@ -15,6 +15,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -383,6 +384,42 @@ impl QuickWork {
     }
 }
 
+/// Before the window hides: a request it is at is finished first, then the program with the icon
+/// takes over.
+pub fn finish_first() {
+    if !crate::quick::remote_busy() {
+        return;
+    }
+    if let Some(turn) = hold("phones") {
+        std::thread::spawn(move || {
+            while crate::quick::remote_busy() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            drop(turn);
+        });
+    }
+}
+
+/// Do the request being done to its end in Develop's own program, while its window isn't drawn.
+pub fn rate_without_window() {
+    let mut work = QuickWork::default();
+    loop {
+        work.step();
+        if crate::quick::remote_photos().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    CHANGED.store(true, Ordering::SeqCst);
+}
+
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this program rated photos without its window since this was last asked.
+pub fn changed_without_window() -> bool {
+    CHANGED.swap(false, Ordering::SeqCst)
+}
+
 /// The photos rated without the window since this was last asked.
 pub fn changed_photos() -> Vec<PathBuf> {
     let Some(f) = place("changed") else { return Vec::new() };
@@ -740,6 +777,37 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_computer_stays_awake_only_while_asked_to() {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
+        // What this thread wished until now. (Asking also takes it back.)
+        let wished = || unsafe { SetThreadExecutionState(ES_CONTINUOUS) }.0 & ES_SYSTEM_REQUIRED.0 != 0;
+        let mut a = Awake::default();
+        a.keep(true);
+        assert!(wished());
+        a.keep(false);
+        a.keep(true);
+        a.keep(false);
+        assert!(!wished());
+    }
+
+    /// Changes what this user's computer starts at sign-in, so only when asked for by name.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn starting_at_sign_in_is_set_and_taken_away() {
+        let entry = || Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Develop"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap();
+        assert!(!entry().contains("REG_SZ"), "this user has it on; not touched");
+        set_login(true).unwrap();
+        let set = entry();
+        set_login(false).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert!(set.contains(&format!("\"{}\" --background", exe.display())), "{set}");
+        assert!(!entry().contains("REG_SZ"));
+        set_login(false).unwrap();
+    }
 
     #[test]
     fn a_macs_login_file_names_the_program() {

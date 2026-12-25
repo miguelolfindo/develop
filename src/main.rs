@@ -6522,7 +6522,11 @@ impl App {
     }
 
     fn quick_windows(&mut self, ctx: &egui::Context) {
-        quick::remote_step(&mut self.store, ctx);
+        quick::remote_frame(&mut self.store, ctx);
+        if background::changed_without_window() {
+            self.outside.extend(background::changed_photos());
+            self.filmstrip.refresh();
+        }
         if let Some(window) = &mut self.quick {
             match window.show(ctx, &mut self.quick_choices, &self.store) {
                 Some(quick::Asked::Close) => self.quick = None,
@@ -7367,6 +7371,7 @@ impl App {
             self.store.flush(true);
             self.phone_helper = None;
             self.phone_here = None;
+            background::finish_first();
             if self.standby.hide(ctx) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 return;

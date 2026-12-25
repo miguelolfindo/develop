@@ -1184,7 +1184,7 @@ fn handle(s: &Server, mut r: Request) {
         (Method::Post, ["v1", "cull"]) if who != Who::Helper => cull_answer(s.culls.ask(&body, &|rel| shown(s, rel) && resolve(s, rel).is_ok_and(|p| p.is_file()))),
         (Method::Post, ["v1", "cull", "undo"]) if who != Who::Helper => cull_answer(s.culls.undo(&body)),
         (Method::Get, ["v1", "cull", "status"]) if who != Who::Helper => cull_answer(s.culls.status(&query(&url, "job").unwrap_or_default())),
-        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25)), &helper_name, header(&r, "X-Develop-Checks").as_deref()))),
+        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25)), &helper_name, header(&r, "X-Develop-Checks").as_deref(), &|| header(&r, "X-Develop-Key").is_some_and(|k| s.helper_keys.lock().unwrap().contains_key(&k))))),
         (Method::Post, ["v1", "cull", "report"]) => helper_only(cull_answer(s.culls.report(&body))),
         (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
         (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {

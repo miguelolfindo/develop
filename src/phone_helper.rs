@@ -211,7 +211,7 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                 }
                 if duties.quick {
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
-                    let _ = std::thread::Builder::new().name("quick rating".into()).spawn(move || take_quick_ratings(&joined, &controls, &edits_stop));
+                    let _ = std::thread::Builder::new().name("quick rating".into()).spawn(move || take_quick_ratings(&joined, &controls, &edits_stop, duties.rest));
                 }
                 if duties.rest {
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
@@ -421,8 +421,9 @@ fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBo
 const MANY_FOLDERS: usize = 200;
 
 /// Take the Quick ratings phones ask for through the server, one at a time, and hand each to
-/// the window (quick::remote_step), which does it with its own photos and settings.
-fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
+/// the window (quick::remote_frame), which does it with its own photos and settings. `window`: this is
+/// the window's program; it is done all the same while the window isn't drawn.
+fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool, window: bool) {
     let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
     while !stopped() {
         if crate::quick::remote_busy() {
@@ -442,6 +443,10 @@ fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &A
                     .collect();
                 *crate::quick::REMOTE.lock().unwrap() = Some(crate::quick::Remote::new(joined.clone(), &v, photos));
                 crate::quick::wake();
+                if window && crate::quick::see_through() {
+                    // (Reads the photos' files again when it is drawn next.)
+                    crate::quick::wake();
+                }
             }
             Ok(None) => {}
             // An older server: ask again now and then, in case it is updated.

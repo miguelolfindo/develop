@@ -33,8 +33,9 @@ const DRY_WAIT: Duration = Duration::from_secs(100);
 const RETAKE_AFTER: Duration = Duration::from_secs(30 * 60);
 /// The computer that took a request asks for work again only when it has nothing under way: when
 /// it wasn't finished then, and nothing was heard of it for this long, it was lost (Develop was
-/// closed meanwhile, for example) and is handed out again.
-const LOST_AFTER: Duration = Duration::from_secs(60);
+/// closed meanwhile, for example) and is handed out again. (While at it, it tells how far it is every
+/// few seconds.)
+const LOST_AFTER: Duration = Duration::from_secs(15);
 /// Finished requests are forgotten after this long.
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 
@@ -191,7 +192,9 @@ impl Culls {
     }
 
     /// A computer asks for work. `checks` is what it said it can run (comma list), if it said.
-    pub fn next(&self, wait: Duration, helper: &str, checks: Option<&str>) -> Answer {
+    /// `still`: whether its key is still good. One that joined anew meanwhile (Develop's window took
+    /// over from its icon, say) asks again with its new key, and what it asked before gets nothing.
+    pub fn next(&self, wait: Duration, helper: &str, checks: Option<&str>, still: &dyn Fn() -> bool) -> Answer {
         let until = Instant::now() + wait.min(Duration::from_secs(60));
         let mut st = self.state.lock().unwrap();
         let can: Vec<String> = match checks {
@@ -200,6 +203,9 @@ impl Culls {
         };
         st.can.insert(helper.to_owned(), can);
         loop {
+            if !still() {
+                return Answer::Json(200, json!({}));
+            }
             st.seen = Some(Instant::now());
             let free = st.requests.iter_mut().find(|r| !r.done && r.taken.map_or(true, |t| t.elapsed() > if !helper.is_empty() && r.by == helper { LOST_AFTER } else { RETAKE_AFTER }));
             if let Some(r) = free {
@@ -214,7 +220,8 @@ impl Culls {
             if now >= until {
                 return Answer::Json(200, json!({}));
             }
-            st = self.signal.wait_timeout(st, until - now).unwrap().0;
+            // (Not until the end in one go: one may be lost meanwhile.)
+            st = self.signal.wait_timeout(st, (until - now).min(Duration::from_secs(2))).unwrap().0;
         }
     }
 
@@ -256,7 +263,7 @@ mod tests {
         let job = v["job"].as_str().unwrap().to_owned();
         let (code, s) = answer(c.status(&job));
         assert_eq!((code, s["state"].as_str(), s["total"].as_u64(), s["looked_at"].as_u64()), (200, Some("waiting"), Some(2), Some(0)));
-        let _ = c.next(Duration::from_millis(10), "pc", None);
+        let _ = c.next(Duration::from_millis(10), "pc", None, &|| true);
         c.report(json!({ "job": job, "result": { "looked_at": 1, "total": 2 }, "done": false }).to_string().as_bytes());
         let (_, s) = answer(c.status(&job));
         assert_eq!((s["state"].as_str(), s["looked_at"].as_u64()), (Some("working"), Some(1)));
@@ -275,7 +282,7 @@ mod tests {
         let c = Culls::default();
         c.state.lock().unwrap().seen = Some(Instant::now());
         c.ask(json!({ "paths": ["a.ARW"], "checks": ["focus"] }).to_string().as_bytes(), &|_| true);
-        let got = |helper: &str| answer(c.next(Duration::ZERO, helper, None)).1["job"].as_str().map(str::to_owned);
+        let got = |helper: &str| answer(c.next(Duration::ZERO, helper, None, &|| true)).1["job"].as_str().map(str::to_owned);
         let job = got("pc").unwrap();
         assert_eq!(got("pc"), None, "just taken");
         let Some(long_ago) = Instant::now().checked_sub(LOST_AFTER + Duration::from_secs(1)) else { return };
@@ -289,10 +296,19 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_that_joined_anew_gets_nothing_on_its_old_question() {
+        let c = Culls::default();
+        c.state.lock().unwrap().seen = Some(Instant::now());
+        c.ask(json!({ "paths": ["a.ARW"], "checks": ["focus"] }).to_string().as_bytes(), &|_| true);
+        assert_eq!(answer(c.next(Duration::from_secs(5), "pc", None, &|| false)).1, json!({}));
+        assert!(answer(c.next(Duration::ZERO, "pc", None, &|| true)).1["job"].is_string());
+    }
+
+    #[test]
     fn hello_lists_what_the_computers_can_check() {
         let c = Culls::default();
         assert_eq!(c.checks(), vec!["focus", "exposure", "burst", "edge"]);
-        let _ = c.next(Duration::from_millis(0), "pc", Some("focus,exposure,eyes,burst,edge"));
+        let _ = c.next(Duration::from_millis(0), "pc", Some("focus,exposure,eyes,burst,edge"), &|| true);
         assert_eq!(c.checks(), CHECKS.to_vec());
     }
 
@@ -301,28 +317,28 @@ mod tests {
         let c = Culls::default();
         let body = json!({ "paths": ["2026/a.ARW"], "checks": ["focus"], "dry_run": false }).to_string();
         assert_eq!(answer(c.ask(body.as_bytes(), &|_| true)).0, 503);
-        assert_eq!(answer(c.next(Duration::ZERO, "pc", None)).1, json!({}));
+        assert_eq!(answer(c.next(Duration::ZERO, "pc", None, &|| true)).1, json!({}));
         let (code, v) = answer(c.ask(body.as_bytes(), &|_| true));
         assert_eq!(code, 200);
         let job = v["job"].as_str().unwrap().to_owned();
-        let (_, got) = answer(c.next(Duration::ZERO, "pc", None));
+        let (_, got) = answer(c.next(Duration::ZERO, "pc", None, &|| true));
         assert_eq!(got["job"], json!(job));
         assert_eq!(got["kind"], json!("run"));
         assert_eq!(got["strictness"], json!("normal"));
         assert_eq!(answer(c.report(json!({ "job": job, "result": { "count": 1 }, "done": true }).to_string().as_bytes())).0, 200);
         assert_eq!(answer(c.undo(json!({ "job": job }).to_string().as_bytes())).0, 200);
-        assert_eq!(answer(c.next(Duration::ZERO, "pc", None)).1["undo"], json!(job));
+        assert_eq!(answer(c.next(Duration::ZERO, "pc", None, &|| true)).1["undo"], json!(job));
         assert_eq!(answer(c.undo(json!({ "job": "nope" }).to_string().as_bytes())).0, 404);
     }
 
     #[test]
     fn a_dry_run_waits_for_the_counts() {
         let c = std::sync::Arc::new(Culls::default());
-        answer(c.next(Duration::ZERO, "pc", None));
+        answer(c.next(Duration::ZERO, "pc", None, &|| true));
         let worker = {
             let c = c.clone();
             std::thread::spawn(move || {
-                let (_, got) = answer(c.next(Duration::from_secs(5), "pc", None));
+                let (_, got) = answer(c.next(Duration::from_secs(5), "pc", None, &|| true));
                 let job = got["job"].as_str().unwrap().to_owned();
                 c.report(json!({ "job": job, "result": { "count": 2, "per_check": { "focus": 2 } }, "done": true }).to_string().as_bytes());
             })
@@ -336,7 +352,7 @@ mod tests {
     #[test]
     fn photos_the_phone_may_not_see_are_refused() {
         let c = Culls::default();
-        answer(c.next(Duration::ZERO, "pc", None));
+        answer(c.next(Duration::ZERO, "pc", None, &|| true));
         let body = json!({ "paths": ["../x.ARW"], "checks": ["focus"] }).to_string();
         assert_eq!(answer(c.ask(body.as_bytes(), &|_| true)).0, 404);
         let body = json!({ "paths": ["hidden/x.ARW"], "checks": ["focus"] }).to_string();
