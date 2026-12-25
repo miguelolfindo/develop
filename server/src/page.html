@@ -284,7 +284,7 @@ function drawFolders(){
  +(alone.length?'<div class="group"><div class="folders">'+alone.map(t=>tile(t.path,nice(t.path))).join('')+'</div></div>':''));
  const cards=[...alone.map(t=>t.path),...groups.flatMap(t=>t.folders)],on=cards.filter(p=>ticks[p]).length,any=Object.values(ticks).some(x=>x),dirty=JSON.stringify(ticks)!==saved;
  say('shownline',cards.length?num(on)+' of '+many(cards.length,'folder')+' on your phones':'');
- say('libhint',f.photo_folders.length||!f.tree.length?'Ticked folders show up on your phones. Develop on your computers adds its library folders here by itself.':'Your phones show everything the server was given, until you choose. Develop on your computers ticks its library folders here by itself.');
+ say('libhint',f.photo_folders.length||!f.tree.length?'Ticked folders show up on your phones. Others don\u2019t, until you tick them.':'Your phones show everything the server was given, until you choose.');
  $('savebar').hidden=!dirty;$('savefolders').disabled=!any;
  say('savenote',any?'Phones see the change the next time they open a folder.':'Tick at least one folder.');
 }

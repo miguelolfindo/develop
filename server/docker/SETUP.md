@@ -50,10 +50,9 @@ counted in the background when you open the page, at most once a day.
 
 From that page you can:
 
-- **Choose the photo folders** your phone shows. If you use Develop on a computer at home, you
-  don't need to: when Develop finds the server, it tells it which folders are in its library,
-  and they're ticked by themselves, even if the computer reaches them by another name or drive
-  letter. Without a computer, tick the folders that hold photos.
+- **Choose the photo folders** your phone shows. Until you do, it shows everything you gave the
+  server. Once you have ticked folders, phones see only those: a folder you add later stays off
+  your phones until you tick it. Only you change the ticks; a computer that helps the server doesn't.
 - **Pair your phone:** press "Make a code" and type the code into Develop on your phone.
 - **Pause** making copies, if you need the file server for something else, or pause one computer
   so only that one stops helping. The photo it was on goes to another machine at once. Quick

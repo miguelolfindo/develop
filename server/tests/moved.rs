@@ -96,12 +96,14 @@ fn a_phone_finds_its_server_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// (Also: which folders phones see is not changed by a computer that joins.)
 #[test]
 fn a_computer_makes_the_pictures_a_server_cannot() {
     use develop_engine::helper;
     let dir = std::env::temp_dir().join(format!("develop-pictures-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("library/Phone")).unwrap();
+    std::fs::create_dir_all(dir.join("library/Scans")).unwrap();
     // One no system can open, so it is asked for wherever this runs.
     std::fs::write(dir.join("library/Phone/a.HEIC"), vec![7u8; helper::PROOF_BYTES as usize * 3]).unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -134,6 +136,8 @@ fn a_computer_makes_the_pictures_a_server_cannot() {
 
     let computer = helper::join(&at, &[dir.join("library/Phone")], "Computer").unwrap();
     let asked = || helper::pictures_asked(&computer, "Computer", "").unwrap().unwrap()["photos"].as_array().unwrap().clone();
+    let shown = || read(request(&at, "GET", "/v1/list?dir=", &phone, ""))["dirs"].clone();
+    assert_eq!(shown(), serde_json::json!(["Phone", "Scans"]), "nothing ticked: a computer that joined hides nothing");
     // The phone is refused, and nothing comes of its asking and telling.
     while request(&at, "GET", "/v1/library?since=&look=1", &phone, "").is_none_or(|r| !String::from_utf8_lossy(&r.1).contains("a.HEIC")) {
         soon("the photo isn't listed");
@@ -151,6 +155,12 @@ fn a_computer_makes_the_pictures_a_server_cannot() {
     assert!(asked().is_empty());
     let (status, small) = request(&at, "GET", &picture, &phone, "").unwrap();
     assert_eq!((status, image::load_from_memory(&small).unwrap().width()), (200, 300));
+
+    // A folder that was unticked stays off phones when a computer that has it joins again.
+    assert_eq!(request(&at, "POST", "/admin/folders", "", r#"{"show":["Scans"],"hide":[]}"#).unwrap().0, 200);
+    helper::join(&at, &[dir.join("library/Phone")], "Computer").unwrap();
+    assert_eq!(shown(), serde_json::json!(["Scans"]));
+    assert_eq!(request(&at, "GET", &picture, &phone, "").unwrap().0, 404);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

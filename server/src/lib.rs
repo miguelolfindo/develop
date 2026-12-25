@@ -748,7 +748,8 @@ fn helper_join(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     json(200, serde_json::json!({ "id": id, "folder": i, "sample": sample, "offset": offset, "len": helper::PROOF_BYTES, "nonce": nonce }))
 }
 
-/// The computer's answer: a key if it is right. Its library folders become photo folders here.
+/// The computer's answer: a key if it is right. Which folders phones see stays as it is: only
+/// the person at the server's page chooses that.
 fn helper_prove(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     let check = s.checks.lock().unwrap().remove(v["id"].as_str().unwrap_or(""));
@@ -766,11 +767,6 @@ fn helper_prove(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
         keys.insert(key.clone(), check.name.clone());
         let _ = std::fs::write(s.data.join("helpers.json"), serde_json::to_vec_pretty(&*keys).unwrap_or_default());
     }
-    let mut photo = s.photo_folders.lock().unwrap().clone();
-    for (_, dir) in &check.folders {
-        add_photo_folder(&mut photo, dir);
-    }
-    save_photo_folders(s, photo);
     println!("{} can help now", check.name);
     let folders: Vec<_> = check.folders.iter().map(|(i, d)| serde_json::json!({ "folder": i, "server": d })).collect();
     json(200, serde_json::json!({ "helper_key": key, "library_id": s.id, "folders": folders }))
