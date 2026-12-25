@@ -18,7 +18,8 @@
 //! the automatic word.
 //!
 //! What was found belongs to the photo's name, size and date, so it stays with a photo that is
-//! moved to another folder.
+//! moved to another folder. What someone took off is also kept for the photo's place in the
+//! library, so it stays off when the file is written anew or copied there without its date.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -163,6 +164,11 @@ fn id_of(path: &str, p: &Photo) -> String {
     format!("{}|{}|t{}", crate::search::name_of(path), p.stamp.0, p.stamp.1 / 1000)
 }
 
+/// What stands for a place in the library (no photo's name has a slash).
+fn id_of_place(path: &str) -> String {
+    format!("/{path}")
+}
+
 /// What a computer found in a photo.
 pub struct FoundThere {
     pub path: String,
@@ -239,15 +245,21 @@ impl AutoWords {
         if !on {
             return Vec::new();
         }
-        let known = self.file.lock().unwrap().get(&id_of(path, p));
-        let Some((mut words, refused)) = known else { return Vec::new() };
+        let file = self.file.lock().unwrap();
+        let Some((mut words, mut refused)) = file.get(&id_of(path, p)) else { return Vec::new() };
+        if !words.is_empty() {
+            refused.extend(file.get(&id_of_place(path)).unwrap_or_default().1);
+        }
         words.retain(|a| (likely_too || a.sure >= VERY_LIKELY) && !refused.contains(&a.word));
         words
     }
 
     /// Take words off a photo for good.
     pub fn refuse(&self, path: &str, p: &Photo, words: &[String]) {
-        let _ = self.file.lock().unwrap().refuse(&id_of(path, p), words);
+        let mut file = self.file.lock().unwrap();
+        for id in [id_of(path, p), id_of_place(path)] {
+            let _ = file.refuse(&id, words);
+        }
     }
 
     fn waits(&self, path: &str, p: &Photo) -> bool {
@@ -405,4 +417,37 @@ pub fn read_found(v: &serde_json::Value, place: &dyn Fn(&str) -> String) -> Vec<
         Some(FoundThere { path: place(r["path"].as_str()?), size: r["size"].as_u64()?, changed: r["changed"].as_u64()?, words: words.collect() })
     };
     v["found"].as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_taken_off_stays_off_a_photo_moved_or_written_anew() {
+        let dir = std::env::temp_dir().join(format!("develop-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), r#"{"auto_words":true}"#).unwrap();
+        let photo = |size: u64, ms: u64| { let mut p = Photo::default(); p.stamp.0 = size; p.stamp.1 = ms; p };
+        let found = || vec![Automatic { word: "sea".into(), sure: VERY_LIKELY }, Automatic { word: "dog".into(), sure: VERY_LIKELY }];
+        let (old, anew) = (photo(5, 1000), photo(6, 9000));
+        let list = auto_words::list_name(&Settings::default().words());
+        let told = |w: &AutoWords, path: &str, p: &Photo| w.of(path, p).into_iter().map(|a| a.word).collect::<Vec<_>>();
+        let w = AutoWords::new(&dir);
+        assert!(w.put(&list, vec![("a/1.jpg", &old, found())], true));
+        w.refuse("a/1.jpg", &old, &["sea".into()]);
+        assert_eq!(told(&w, "a/1.jpg", &old), ["dog"]);
+        // Written anew: looked at again, and the word stays off, also after a restart.
+        assert!(w.waits("a/1.jpg", &anew));
+        assert!(w.put(&list, vec![("a/1.jpg", &anew, found()), ("c/1.jpg", &photo(7, 0), found())], true));
+        drop(w);
+        let w = AutoWords::new(&dir);
+        assert_eq!(told(&w, "a/1.jpg", &anew), ["dog"]);
+        // Moved; and another photo of that name keeps its word.
+        assert_eq!(told(&w, "b/1.jpg", &old), ["dog"]);
+        assert_eq!(told(&w, "c/1.jpg", &photo(7, 0)).len(), 2);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
