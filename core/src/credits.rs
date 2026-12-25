@@ -53,7 +53,11 @@ const CREDITS: &[(&str, &str, &str, &str, &[Device])] = &[
     ("Working with macOS", "objc2, with changes", "MIT", "https://github.com/madsmtm/objc2", COMPUTER),
     ("Joining the app and Develop's drawing", "UniFFI, by Mozilla", "MPL-2.0", "https://github.com/mozilla/uniffi-rs", PHONES),
     ("Joining the app and Develop's drawing", "Java Native Access", "Apache-2.0", "https://github.com/java-native-access/jna", ANDROID),
-    ("Buttons, sliders and screens", "Jetpack Compose, by Google", "Apache-2.0", "https://developer.android.com/jetpack/androidx", ANDROID),
+    ("Buttons, sliders and screens", "Android Jetpack (AndroidX), with Compose, by Google", "Apache-2.0", "https://developer.android.com/jetpack/androidx", ANDROID),
+    ("The app's language", "Kotlin, by JetBrains", "Apache-2.0", "https://github.com/JetBrains/kotlin", ANDROID),
+    ("Doing work in the background", "kotlinx.coroutines, by JetBrains", "Apache-2.0", "https://github.com/Kotlin/kotlinx.coroutines", ANDROID),
+    ("Small parts that Android Jetpack uses", "Guava's ListenableFuture, by Google", "Apache-2.0", "https://github.com/google/guava", ANDROID),
+    ("Small parts that Android Jetpack uses", "JSpecify", "Apache-2.0", "https://github.com/jspecify/jspecify", ANDROID),
 ];
 
 /// The credits for one kind of device, in the order to show them.

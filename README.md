@@ -384,8 +384,12 @@ full text.
   [wgpu](https://github.com/gfx-rs/wgpu); ONNX inference:
   [ort](https://github.com/pykeio/ort).
 - In the phone apps: [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0); on Android also
-  [Java Native Access](https://github.com/java-native-access/jna) (Apache-2.0) and
-  [Jetpack Compose](https://developer.android.com/jetpack/androidx) (Apache-2.0).
+  [Java Native Access](https://github.com/java-native-access/jna) (Apache-2.0),
+  [Android Jetpack](https://developer.android.com/jetpack/androidx) with Compose,
+  [Kotlin](https://github.com/JetBrains/kotlin),
+  [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines),
+  [Guava](https://github.com/google/guava)'s ListenableFuture and
+  [JSpecify](https://github.com/jspecify/jspecify) (all Apache-2.0).
 - The rest of the open-source software inside, with licences, is listed in
   [core/src/parts.txt](core/src/parts.txt) and in Develop under Settings > About.
 - Develop's own colour profiles: derived from camera measurements by Weta Digital, Physlight

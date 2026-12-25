@@ -253,7 +253,7 @@ pub fn run(o: Options) -> ! {
     }
     let id = server_id(&data);
     let paused = data.join("paused").exists();
-    let (http, port) = listen(address, o.port, o.on_computer);
+    let (http, port) = listen(address, o.port, o.on_computer.then_some(data.as_path()));
     if o.on_computer {
         let _ = std::fs::write(data.join(helper::RUNNING), serde_json::json!({ "port": port, "id": id, "version": env!("CARGO_PKG_VERSION") }).to_string());
     }
@@ -361,17 +361,34 @@ pub fn run(o: Options) -> ! {
 }
 
 /// Open the page's port. On a computer nobody should have to look for a free one: when none was
-/// asked for and the usual one is taken, the next ones are tried.
-fn listen(address: std::net::IpAddr, asked: Option<u16>, on_computer: bool) -> (Arc<tiny_http::Server>, u16) {
+/// asked for and the usual one is taken, the next ones are tried. The one found first is kept (in
+/// the data folder, `on_computer`), as paired phones go on using it.
+fn listen(address: std::net::IpAddr, asked: Option<u16>, on_computer: Option<&Path>) -> (Arc<tiny_http::Server>, u16) {
     let first = asked.unwrap_or(PORT);
+    let kept = on_computer.filter(|_| asked.is_none()).map(|d| d.join("port"));
+    let before: Option<u16> = kept.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse().ok());
+    if let Some(port) = before {
+        // A server that has only just ended may hold it for a moment longer.
+        for _ in 0..10 {
+            if let Ok(http) = tiny_http::Server::http((address, port)) {
+                return (Arc::new(http), port);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
     let mut last = String::new();
-    for port in first..first.saturating_add(if on_computer && asked.is_none() { 40 } else { 1 }) {
+    for port in first..first.saturating_add(if kept.is_some() { 40 } else { 1 }) {
         // The discovery port is for finding the server.
         if port == helper::DISCOVERY_PORT && port != first {
             continue;
         }
         match tiny_http::Server::http((address, port)) {
-            Ok(http) => return (Arc::new(http), port),
+            Ok(http) => {
+                if let Some(f) = kept.as_ref().filter(|_| before.is_none()) {
+                    let _ = std::fs::write(f, port.to_string());
+                }
+                return (Arc::new(http), port);
+            }
             Err(e) => last = format!("port {port}: {e}"),
         }
     }
@@ -2195,5 +2212,24 @@ fn self_worker(s: &Server, idle_below: f32, generation: u64) {
                 fail(s, id, SELF, &e);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computers_server_keeps_its_port() {
+        let data = std::env::temp_dir().join(format!("develop-port-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let here = std::net::IpAddr::from([127, 0, 0, 1]);
+        let (first, port) = listen(here, None, Some(&data));
+        // Taken by another program: the next free one for now, but the first is still the one kept.
+        let (_second, other) = listen(here, None, Some(&data));
+        assert_ne!(port, other);
+        drop(first);
+        assert_eq!(listen(here, None, Some(&data)).1, port);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
