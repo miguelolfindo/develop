@@ -19,6 +19,9 @@ use crate::workcopy;
 
 /// Where servers answer "is there a Develop server here?" on the home network.
 pub const DISCOVERY_PORT: u16 = 8741;
+/// What a server run by Develop on a computer says about itself, in its data folder: its port and
+/// its library's name.
+pub const RUNNING: &str = "running.json";
 pub const DISCOVERY_ASK: &[u8] = b"DEVELOP-SERVER?";
 /// How long the server keeps a job for a helper that has gone quiet.
 pub const LEASE: Duration = Duration::from_secs(120);
@@ -172,6 +175,19 @@ pub fn join(server: &str, folders: &[PathBuf], name: &str) -> Result<Joined, Str
 /// Find a Develop server on the home network that looks after the library these folders are
 /// in, and join it.
 pub fn find_and_join(folders: &[PathBuf], name: &str) -> Result<Joined, String> {
+    find_and_join_but(folders, name, &|| None)
+}
+
+/// The library a server looks after, by its name (`library_id`).
+pub fn library_of(server: &str) -> Option<String> {
+    let mut r = agent().get(format!("{server}/v1/hello")).call().ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&r.body_mut().read_to_vec().ok()?).ok()?;
+    v["library_id"].as_str().map(str::to_owned)
+}
+
+/// The same, leaving out the server of the library `not` names (the one on this computer itself;
+/// asked when a server has answered, as one that has only just been turned on gets its name then).
+pub fn find_and_join_but(folders: &[PathBuf], name: &str, not: &dyn Fn() -> Option<String>) -> Result<Joined, String> {
     // DEVELOP_SERVER (an address such as http://192.168.1.20:8740) uses that server only: for
     // networks where it can't be found by itself, and for tests that must not reach another.
     let servers = match std::env::var("DEVELOP_SERVER").ok().filter(|s| !s.trim().is_empty()) {
@@ -181,8 +197,12 @@ pub fn find_and_join(folders: &[PathBuf], name: &str) -> Result<Joined, String> 
     if servers.is_empty() {
         return Err("no Develop server on the network".into());
     }
-    let mut last = String::new();
+    let mut last = String::from("no Develop server on the network");
     for server in servers {
+        let not = not();
+        if not.is_some() && library_of(&server) == not {
+            continue;
+        }
         match join(&server, folders, name) {
             Ok(j) => return Ok(j),
             Err(e) => last = e,

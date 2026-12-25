@@ -1353,7 +1353,11 @@ dependencies = [
  "image 0.25.10",
  "libc",
  "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit",
+ "objc2-foundation",
  "ort",
+ "raw-window-handle 0.6.2",
  "rawler",
  "rayon",
  "rfd",
@@ -1384,6 +1388,7 @@ dependencies = [
  "image 0.25.10",
  "jpegxl-rs",
  "jxl-oxide",
+ "libc",
  "ort",
  "rawler",
  "rayon",
@@ -1412,6 +1417,7 @@ name = "develop-server"
 version = "0.6.6"
 dependencies = [
  "develop-engine",
+ "embed-resource",
  "flate2",
  "image 0.25.10",
  "libc",
@@ -1419,6 +1425,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny_http",
+ "windows 0.52.0",
 ]
 
 [[package]]
@@ -3459,7 +3466,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
 ]

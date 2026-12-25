@@ -191,7 +191,7 @@ async function refresh(){
  if(!limited){put('limit','');editingLimit=false;}
  else if(editingLimit)put('limit','<form class="row" id="limitform"><label class="dim" for="gb">Limit in GB</label><input type="number" id="gb" min="1" max="10000" step="any" style="width:110px" value="'+Math.round(s.cache_limit/1e8)/10+'"><button data-do="limit-save">Save</button><button type="button" class="bare" data-do="limit-cancel">Cancel</button></form>');
  else put('limit','<div class="row" style="font-size:14px">Limit: '+size(s.cache_limit)+' <button class="bare" data-do="limit" style="color:var(--link)">Change</button></div>');
- put('own',choice('own',s.own_work,[['idle','Copies, while it isn\'t busy','Other programs on it come first. Your computers help.'],['always','Copies, whenever one is needed','Fastest for phones, but it may slow other programs here.'],['never','No copies: leave them to my computers','Phones wait until a computer with Develop is on.']]));
+ put('own',choice('own',s.own_work,s.on_computer?[['always','Copies, whenever one is needed','Fastest for phones. Your other programs still come first.'],['idle','Copies, while this computer isn\'t busy','Phones wait longer while you work on it.']]:[['idle','Copies, while it isn\'t busy','Other programs on it come first. Your computers help.'],['always','Copies, whenever one is needed','Fastest for phones, but it may slow other programs here.'],['never','No copies: leave them to my computers','Phones wait until a computer with Develop is on.']]));
  uploads(s.uploads);remote(s.remote);
 }
 const PHONE='<span class="icon"><svg width="18" height="24" viewBox="0 0 18 24" aria-hidden="true"><rect x="2" y="1" width="14" height="22" rx="3"/><path d="M7 19h4"/></svg></span>',COMPUTER='<span class="icon"><svg width="22" height="20" viewBox="0 0 24 20" aria-hidden="true"><rect x="2" y="1" width="20" height="13" rx="2"/><path d="M8 19h8M12 14v5"/></svg></span>';
@@ -210,6 +210,7 @@ function remote(r){
  // Asked once, until answered.
  $('askremote').hidden=!(r.available&&r.chosen==null&&!r.looking);
  const at=esc((r.name||r.address||'')+':'+r.port);
+ if(s.on_computer){put('remote',p('If you have a VPN into your home network, such as the one in your router, use that: with it on, Develop on your phone reaches this computer as it does at home.')+p('No VPN yet? The easiest free way is Tailscale, a separate service that links your own devices in a private network (free for personal use). Install its app on this computer and on your phone, and sign in to both with the same account. Then connect Develop on your phone to the address Tailscale shows for this computer, followed by:')+'<p><b>:'+r.port+'</b></p>'+p('This computer has to be on and awake.'));return;}
  put('remote',p(ANYVPN)+(!r.available?state(false,'Tailscale, a free way for those without a VPN, isn\'t installed with this server')
  :r.running?state(true,'Tailscale is on')+p('On your phone, install the Tailscale app and sign in with the same account. Then connect Develop to this server with this address, which also works at home while Tailscale is on:')+'<p style="overflow-wrap:anywhere"><b>'+at+'</b></p>'+row('<button data-do="remote-off">Turn off Tailscale</button>')
  :r.login_url?state(false,'Sign in to finish')+'<p style="overflow-wrap:anywhere"><a href="'+esc(r.login_url)+'" target="_blank" rel="noopener">'+esc(r.login_url)+'</a></p>'+p('Sign in, or make a free account. Use the same one in the Tailscale app on your phone.')+row('<button data-do="remote-cancel">Cancel</button>')
@@ -227,7 +228,7 @@ function uploads(u){
  if(u.folder&&!at)all.push(u.folder);
  const filed=u.pattern?esc(nice(u.folder||'')+'/'+u.pattern):'Straight into the folder';
  put('uploads','<div class="pair"><span>Folder</span><span>'+(u.folder?esc(nice(at||u.folder)):'Not chosen: uploads are off')+'</span></div>'+(u.folder?'<div class="pair"><span>Filed as</span><span>'+filed+'</span></div><div class="pair"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'Into '+esc(u.no_date.folder||'the folder'):'Not uploaded')+'</span></div>':'')
- +(u.folder&&!u.writable?'<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give it one folder it may write to.</p>':'')
+ +(u.folder&&!u.writable&&s.on_computer?'<p class="warn">Develop can\'t write to this folder. Check that you may add files to it, or choose another.</p>':u.folder&&!u.writable?'<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give it one folder it may write to.</p>':'')
  +'<div class="row"><select id="upfolder" aria-label="Upload folder" style="flex:1 1 160px"><option value="">No uploads</option>'+all.map(p=>'<option value="'+esc(p)+'"'+(p===(at||u.folder)?' selected':'')+'>'+esc(nice(p))+'</option>').join('')+'</select><button data-do="upload-folder">Save</button></div><p class="dim small">You set the filing in Develop on your phone or computer.</p>');
 }
 async function loadFolders(){

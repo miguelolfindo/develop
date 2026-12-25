@@ -10,18 +10,23 @@ fn file() -> Option<std::path::PathBuf> {
     crate::settings::settings_dir().map(|d| d.join("prefs.tsv"))
 }
 
+/// The choices as they are on the disk; None when they can't be read.
+fn saved() -> Option<HashMap<String, String>> {
+    let text = std::fs::read_to_string(file()?).ok()?;
+    Some(text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect())
+}
+
 fn with<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
     let mut guard = PREFS.lock().unwrap();
-    let map = guard.get_or_insert_with(|| {
-        file()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect()
-    });
-    f(map)
+    f(guard.get_or_insert_with(|| saved().unwrap_or_default()))
+}
+
+/// Read the choices again: Develop's window and what runs without it (see background.rs) both
+/// change them.
+pub fn read_again() {
+    if let Some(now) = saved() {
+        *PREFS.lock().unwrap() = Some(now);
+    }
 }
 
 pub fn get(name: &str) -> Option<String> {
@@ -29,6 +34,7 @@ pub fn get(name: &str) -> Option<String> {
 }
 
 pub fn set(name: &str, value: &str) {
+    read_again();
     let text = with(|m| {
         m.insert(name.to_owned(), value.to_owned());
         let mut lines: Vec<String> = m.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
@@ -39,7 +45,12 @@ pub fn set(name: &str, value: &str) {
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, text);
+        // Whole at once, as another program of Develop may be reading it.
+        let part = f.with_extension(format!("part{}", std::process::id()));
+        if std::fs::write(&part, &text).and_then(|_| std::fs::rename(&part, &f)).is_err() {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::write(f, text);
+        }
     }
 }
 

@@ -172,6 +172,9 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **One list with Develop server:** photos and edits that come from a phone or another computer are found
   in a library search within about half a minute, and the server needn't read again what your computer
   has read.
+- **Your phone without a file server:** turn on Develop server on this computer in Settings, **Phones**. It is
+  off until you do. Close Develop and an icon stays by the clock so your phones still reach your
+  photos; you choose whether the window closes, freeing its memory, or only hides.
 - **Away from home:** any VPN into your home network reaches Develop server. For those without one,
   Tailscale comes with the server, off until you turn it on.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
@@ -306,6 +309,14 @@ cargo build --release
 
 The program is `target/release/develop` (`develop.exe` on Windows).
 
+**Develop server**, for running it on this computer, is a program of its own that Develop looks for beside
+itself. Building it also needs [CMake](https://cmake.org/) and, on Windows, the Clang tools of Visual Studio.
+Without it Develop works, and only Settings, **Phones** can't turn the server on.
+
+```bash
+cargo build --release -p develop-server
+```
+
 **AI noise reduction** uses the two RawNIND model files in `models/`, which come with the
 repository, so a fresh clone has AI denoise for every supported format. **Face recognition**
 (SFace) and **image understanding** (CLIP) need three larger model files that are not in the
@@ -346,6 +357,10 @@ full text.
 - `patches/objc2` and `patches/objc2-0.3`: modified copies of
   [objc2](https://github.com/madsmtm/objc2), MIT license (see the `LICENSE-MIT` file in
   each).
+- Making the small copies of raws that phones edit: [libjxl](https://github.com/libjxl/libjxl)
+  (BSD-3-Clause), through [jpegxl-rs](https://github.com/inflation/jpegxl-rs) (GPL-3.0); opening them: [jxl-oxide](https://github.com/tirr-c/jxl-oxide) (MIT or
+  Apache-2.0).
+- Reading and writing pictures: [image](https://github.com/image-rs/image) (MIT or Apache-2.0).
 - Comparing names without their accents:
   [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) (MIT or Apache-2.0).
 - The library list's file: [SQLite](https://www.sqlite.org) (public domain), through
@@ -368,6 +383,11 @@ full text.
 - User interface: [egui / eframe](https://github.com/emilk/egui); GPU:
   [wgpu](https://github.com/gfx-rs/wgpu); ONNX inference:
   [ort](https://github.com/pykeio/ort).
+- In the phone apps: [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0); on Android also
+  [Java Native Access](https://github.com/java-native-access/jna) (Apache-2.0) and
+  [Jetpack Compose](https://developer.android.com/jetpack/androidx) (Apache-2.0).
+- The rest of the open-source software inside, with licences, is listed in
+  [core/src/parts.txt](core/src/parts.txt) and in Develop under Settings > About.
 - Develop's own colour profiles: derived from camera measurements by Weta Digital, Physlight
   (Winquist and Thurston, 2022), Apache-2.0, <https://doi.org/10.5281/zenodo.6590768>. The
   measurements were converted into colour profiles (see `profiles/README.md` and

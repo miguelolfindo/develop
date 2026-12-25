@@ -5,6 +5,11 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Develop's file-server side: makes working copies of raws for the phone, with desktop helpers"
 
+# The server itself: the file-server program below runs it, and so does Develop on a computer.
+[lib]
+name = "develop_server_lib"
+path = "src/lib.rs"
+
 [[bin]]
 name = "develop-server"
 path = "src/main.rs"
@@ -18,5 +23,12 @@ serde_json = "1"
 rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+# The icon and name Windows shows for it.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

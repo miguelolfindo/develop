@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod color;
+pub mod credits;
 pub mod crop;
 pub mod dvlp;
 pub mod edit;

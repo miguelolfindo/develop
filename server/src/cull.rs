@@ -31,6 +31,10 @@ const ON_WITHIN: Duration = Duration::from_secs(90);
 const DRY_WAIT: Duration = Duration::from_secs(100);
 /// A request taken but not finished in this long is handed out again.
 const RETAKE_AFTER: Duration = Duration::from_secs(30 * 60);
+/// The computer that took a request asks for work again only when it has nothing under way: when
+/// it wasn't finished then, and nothing was heard of it for this long, it was lost (Develop was
+/// closed meanwhile, for example) and is handed out again.
+const LOST_AFTER: Duration = Duration::from_secs(60);
 /// Finished requests are forgotten after this long.
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 
@@ -40,6 +44,8 @@ struct Request {
     kind: &'static str,
     ask: Value,
     taken: Option<Instant>,
+    /// The computer that took it.
+    by: String,
     result: Option<Value>,
     done: bool,
     made: Instant,
@@ -81,7 +87,7 @@ impl Culls {
     fn add(&self, st: &mut State, kind: &'static str, ask: Value) -> String {
         st.next += 1;
         let id = format!("q{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), st.next);
-        st.requests.push(Request { id: id.clone(), kind, ask, taken: None, result: None, done: false, made: Instant::now() });
+        st.requests.push(Request { id: id.clone(), kind, ask, taken: None, by: String::new(), result: None, done: false, made: Instant::now() });
         self.signal.notify_all();
         id
     }
@@ -195,9 +201,10 @@ impl Culls {
         st.can.insert(helper.to_owned(), can);
         loop {
             st.seen = Some(Instant::now());
-            let free = st.requests.iter_mut().find(|r| !r.done && r.taken.map_or(true, |t| t.elapsed() > RETAKE_AFTER));
+            let free = st.requests.iter_mut().find(|r| !r.done && r.taken.map_or(true, |t| t.elapsed() > if !helper.is_empty() && r.by == helper { LOST_AFTER } else { RETAKE_AFTER }));
             if let Some(r) = free {
                 r.taken = Some(Instant::now());
+                r.by = helper.to_owned();
                 let mut out = r.ask.clone();
                 out["job"] = json!(r.id);
                 out["kind"] = json!(r.kind);
@@ -218,6 +225,10 @@ impl Culls {
         let mut st = self.state.lock().unwrap();
         st.seen = Some(Instant::now());
         let Some(r) = st.requests.iter_mut().find(|r| r.id == job) else { return err(404, "no such Quick rating") };
+        // Progress that arrives after the end, on its own way here, changes nothing.
+        if r.done {
+            return Answer::Json(200, json!({ "ok": true }));
+        }
         r.result = Some(v["result"].clone());
         r.taken = Some(Instant::now());
         if v["done"].as_bool().unwrap_or(false) {
@@ -257,6 +268,24 @@ mod tests {
         let (code, s) = answer(c.status(u["job"].as_str().unwrap()));
         assert_eq!((code, s["kind"].as_str(), s["state"].as_str()), (200, Some("undo"), Some("waiting")));
         assert_eq!(answer(c.status("nope")).0, 404);
+    }
+
+    #[test]
+    fn a_lost_request_is_handed_out_again() {
+        let c = Culls::default();
+        c.state.lock().unwrap().seen = Some(Instant::now());
+        c.ask(json!({ "paths": ["a.ARW"], "checks": ["focus"] }).to_string().as_bytes(), &|_| true);
+        let got = |helper: &str| answer(c.next(Duration::ZERO, helper, None)).1["job"].as_str().map(str::to_owned);
+        let job = got("pc").unwrap();
+        assert_eq!(got("pc"), None, "just taken");
+        let Some(long_ago) = Instant::now().checked_sub(LOST_AFTER + Duration::from_secs(1)) else { return };
+        c.state.lock().unwrap().requests[0].taken = Some(long_ago);
+        assert_eq!(got("other"), None, "the one that has it may still be at it");
+        assert_eq!(got("pc"), Some(job.clone()));
+        c.report(json!({ "job": job, "result": { "count": 1 }, "done": true }).to_string().as_bytes());
+        c.report(json!({ "job": job, "result": { "count": 0 }, "done": false }).to_string().as_bytes());
+        assert_eq!(answer(c.status(&job)).1["result"]["count"], json!(1));
+        assert_eq!(got("pc"), None);
     }
 
     #[test]

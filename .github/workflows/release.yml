@@ -159,6 +159,7 @@ jobs:
           $stage = 'update-stage'
           New-Item -ItemType Directory -Force "$stage/models" | Out-Null
           Copy-Item target/release/develop.exe $stage
+          Copy-Item target/release/develop-server.exe $stage
           Copy-Item target/release/*.dll $stage
           if (Test-Path lensfun) { Copy-Item lensfun $stage -Recurse }
           Copy-Item models/LICENSE-*.txt "$stage/models"

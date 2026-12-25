@@ -72,6 +72,9 @@ bar saying what it is reading. The full window follows a few seconds later.
 
 ### Uninstalling
 
+If Develop's icon is by the clock, first untick **Start this when I sign in to the computer** in Settings,
+**Phones**, and choose **Quit until Develop is opened again** from the icon.
+
 Windows: **Settings › Apps**, or run `uninstall.exe` in `%LOCALAPPDATA%\Develop`. macOS: drag
 Develop from Applications to the Bin. Your photos and their `.dvlp` edit files stay where they
 are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be deleted by hand.
@@ -149,6 +152,47 @@ Click the gear at the right of the top bar, or press **Ctrl+,** (**Cmd+,** on a 
   applies at once. Background work always runs below the window's priority, so editing stays
   smooth, and the work that suits the graphics card (drawing the photo, AI tools set to run on
   it) stays there.
+- **Phones:** run Develop server on this computer, and what stays when you close Develop. See
+  [Your phone without a file server](#your-phone-without-a-file-server).
+- **About:** Develop's version and licence, and everyone whose work is in it, with links.
+
+### Your phone without a file server
+
+Develop on a phone reaches your library through Develop server. The best place for it is a file server
+(NAS), which is always on. If you have none, this computer can do it: in Settings, **Phones**, tick
+**Run Develop server on this computer**. It is off until you do.
+
+- Your phones then see the folders in your [library](#the-library), while this computer is on and awake.
+  Press **Pair a phone** to make the code you type on the phone. **Server page** opens everything else
+  you can choose, such as which folders phones may see and where photos sent from a phone go. That page
+  opens only on this computer.
+- The first time, Windows or your Mac may ask whether it may use your network. Allow it, on Windows for
+  private networks: phones can't connect otherwise.
+- If there is a Develop server on your network already, Develop says so first and you choose. Two servers
+  each keep their own copies and their own paired phones, so you rarely need both.
+- **Keep this computer awake while the server is on** stops it from going to sleep by itself. It is off, as
+  it uses more power. Closing a laptop's lid still puts it to sleep.
+- The small copies phones edit are kept in the `server` folder of the
+  [settings folder](#9-where-your-edits-are-kept). The server's page shows how much space they take and
+  lets you change the limit.
+- Away from home, any VPN into your home network works. If you have none, the easiest free way is
+  Tailscale: install it on this computer and on the phone, with the same account. The server's page shows
+  the address to type.
+
+**When Develop is closed.** While the server is on, Develop's icon stays in the taskbar by the clock, or in
+the menu bar on a Mac. Click it to open Develop, open the server's page, turn the server off or quit
+everything. (On Windows the icon may be behind the small arrow by the clock.) Under Settings, **Phones**, you choose what
+closing the window does:
+
+- **Closes it, and keeps only what your phones need** (the default) frees the memory and the graphics card
+  for other programs. Phones can still ask for a Quick rating.
+- **Hides it, and keeps all of Develop open** brings it back at once, but it goes on using as much memory
+  as before.
+
+**Keep helping my file server** is for those who do have a Develop server on a file server: with it on, this
+computer goes on making phone copies and doing the Quick ratings phones ask for after you close Develop.
+**Start this when I sign in to the computer** starts only the icon and what your phones need, not
+Develop's window. Both are off until you turn them on.
 
 ---
 
@@ -541,7 +585,8 @@ says when it is done; click it to bring the window back. Click **Add the stars**
 - Changing a photo's rating yourself makes all its stars your own.
 
 With Develop server, the phone can ask for a Quick rating too: a computer running Develop that has
-joined the server does the work and the stars show on the phone.
+joined the server does the work and the stars show on the phone. Develop must be open there, or stay
+[when it is closed](#your-phone-without-a-file-server).
 
 ### Right-click menu
 
@@ -1099,6 +1144,8 @@ on a Mac.
 | `freeze.log` | Notes made when the window stops responding for a few seconds: what Develop was doing (see Troubleshooting) |
 | `keyword-vocabulary.txt` | Your own list of words for keyword suggestions, if you make one |
 | `thumbs/` | Thumbnails of edited photos and of versions, and small pictures of faces |
+| `server/` | When Develop server runs on this computer: its own settings, paired phones, their edits, the small copies, and its notes in `server.log` |
+| `background/` | How Develop's window and its icon by the clock tell each other what is open |
 | `lensfun/` | Your extra Lensfun lens profiles |
 | `mcp-http.txt` | The address and token of the HTTP MCP server, when used |
 
@@ -1245,6 +1292,10 @@ Other `--name value` options set sliders for testing.
   [setup notes](../server/docker/SETUP.md).
 - **A network computer is missing.** Add it by address in Network; on Windows, make sure network
   discovery is on; on a Mac, use Connect….
+- **The phone can't find the server on this computer.** Check that the computer is awake, that phone and
+  computer are on the same network, and that your firewall lets **Develop server** use it. On Windows:
+  Windows Security, Firewall & network protection, **Allow an app through firewall**. The network must be
+  set to private there.
 - **Changes made by an AI assistant do not show.** They normally appear within a second. On some
   network shares Develop is not told about changes and checks every few seconds instead; wait a
   moment, or open the folder again.

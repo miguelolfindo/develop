@@ -56,7 +56,28 @@ pub struct Status {
     pub problem: Option<String>,
 }
 
+/// Which server is helped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum To {
+    /// One on the network, such as a file server's.
+    Others,
+    /// The one on this computer (see background.rs).
+    Here,
+}
+
+/// What is done for it.
+#[derive(Clone, Copy)]
+pub struct Duties {
+    /// Make working copies. (The server on this computer makes its own.)
+    pub copies: bool,
+    /// Do the Quick ratings phones ask for.
+    pub quick: bool,
+    /// What the window needs: the phones' edits, and the library's list.
+    pub rest: bool,
+}
+
 pub struct PhoneHelper {
+    pub to: To,
     controls: Controls,
     pub status: Arc<Mutex<Status>>,
     /// The library folders, kept up to date: they are sent to the server each time it is joined.
@@ -65,14 +86,14 @@ pub struct PhoneHelper {
 
 impl PhoneHelper {
     /// Start looking for a server for these library folders (in the background).
-    pub fn start(folders: Vec<PathBuf>) -> Self {
+    pub fn start(folders: Vec<PathBuf>, to: To, duties: Duties) -> Self {
         USER_PAUSED.store(paused_file().is_some_and(|f| f.exists()), Ordering::Relaxed);
         let controls = Controls::default();
         let status = Arc::new(Mutex::new(Status::default()));
         let folders = Arc::new(Mutex::new(folders));
         let (c, st, f) = (controls.clone(), status.clone(), folders.clone());
-        let _ = std::thread::Builder::new().name("phone helper".into()).spawn(move || run(f, c, st));
-        Self { controls, status, folders }
+        let _ = std::thread::Builder::new().name("phone helper".into()).spawn(move || run(f, c, st, to, duties));
+        Self { to, controls, status, folders }
     }
 
     /// The library's folders now (called every frame; cheap when nothing changed).
@@ -96,31 +117,60 @@ impl Drop for PhoneHelper {
     }
 }
 
-/// The server this computer has joined, while joined.
-static JOINED: std::sync::Mutex<Option<helper::Joined>> = std::sync::Mutex::new(None);
+/// The servers this computer has joined, while joined: one on the network, and its own.
+static JOINED: Mutex<[Option<helper::Joined>; 2]> = Mutex::new([None, None]);
+
+/// The server the window uses: one on the network if there is one, else this computer's own.
+fn joined() -> Option<helper::Joined> {
+    let j = JOINED.lock().unwrap_or_else(|e| e.into_inner());
+    j[0].clone().or_else(|| j[1].clone())
+}
+
+/// The key for this server now: joining again, which happens every so often, may change it.
+pub fn joined_now(server: &str) -> Option<helper::Joined> {
+    JOINED.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().find(|j| j.server == server).cloned()
+}
+
+/// Note that a server was joined, or (None) that it no longer is.
+fn set_joined(to: To, now: Option<helper::Joined>) {
+    let came = now.is_some();
+    JOINED.lock().unwrap_or_else(|e| e.into_inner())[(to == To::Here) as usize] = now;
+    if came {
+        if let Some(j) = joined() {
+            crate::uploads::set_joined(&j.server, &j.key, j.folders.into_iter().map(|f| f.1).collect());
+        }
+    }
+}
 
 /// The server's working copy of `photo`, when this computer has joined a server that has one
 /// ready (see helper::working_copy). Waits at most `wait` for it.
 pub fn working_copy(photo: &std::path::Path, wait: Duration) -> Option<Vec<u8>> {
-    let joined = JOINED.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let joined = joined()?;
     helper::working_copy(&joined, photo, &computer_name(), wait)
 }
 
 /// The server's small thumbnails of `photos` (see helper::small_thumbnails). None when this
 /// computer has not joined a server.
 pub fn small_thumbnails(photos: &[PathBuf], wait: Duration) -> Option<Result<Vec<(develop_engine::thumbs::ThumbnailState, Vec<u8>)>, String>> {
-    let joined = JOINED.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let joined = joined()?;
     Some(helper::small_thumbnails(&joined, photos, wait))
 }
+
+/// How long a server stays joined before it is told again what this computer has.
+const JOIN_AGAIN: Duration = Duration::from_secs(15 * 60);
 
 fn computer_name() -> String {
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "Develop".into())
 }
 
-fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<Status>>) {
+fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<Status>>, to: To, duties: Duties) {
+    if duties.rest {
+        // The window's: whatever helped while it was closed finishes first.
+        crate::background::wait_for_turn(&|| !controls.stop.load(Ordering::Relaxed));
+    }
     // The GPU or the processor: decided on the first photo, then kept (redone when the engine
     // or the graphics chip changes).
-    let mut maker = workcopy::Maker::new(true);
+    let mut maker = workcopy::Maker::new(duties.copies);
     let tag = format!("{}|{}", workcopy::version(), maker.gpu_name().unwrap_or("none"));
     let saved = choice_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.strip_prefix(&format!("{tag}|")).map(|v| v.trim() == "gpu"));
     if let Some(use_gpu) = saved {
@@ -139,7 +189,13 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
         // Copied out first: a lock taken in the `match` line would be held until the match ends,
         // which is the whole time the server is joined, and the window waits on it every frame.
         let list = folders.lock().unwrap().clone();
-        let wait = match helper::find_and_join(&list, &computer_name()) {
+        let own = crate::background::here();
+        let answer = match (to, &own) {
+            (To::Others, _) => helper::find_and_join_but(&list, &computer_name(), &crate::background::own_id),
+            (To::Here, Some(own)) => helper::join(&own.address, &list, &computer_name()),
+            (To::Here, None) => Err("no Develop server on this computer yet".into()),
+        };
+        let wait = match answer {
             Ok(joined) => {
                 {
                     let mut st = status.lock().unwrap();
@@ -147,20 +203,29 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                     st.problem = None;
                 }
                 crate::timing(&format!("phone helper: joined the server at {}", joined.server), std::time::Instant::now());
-                crate::uploads::set_joined(&joined.server, &joined.key, joined.folders.iter().map(|f| f.1.clone()).collect());
-                *JOINED.lock().unwrap_or_else(|e| e.into_inner()) = Some(joined.clone());
+                set_joined(to, Some(joined.clone()));
                 let edits_stop = Arc::new(AtomicBool::new(false));
-                {
+                if duties.rest {
                     let (joined, controls, status, edits_stop) = (joined.clone(), controls.clone(), status.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("phone edits".into()).spawn(move || fetch_phone_edits(&joined, &controls, &edits_stop, &status));
                 }
-                {
+                if duties.quick {
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("quick rating".into()).spawn(move || take_quick_ratings(&joined, &controls, &edits_stop));
                 }
-                {
+                if duties.rest {
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("library list".into()).spawn(move || follow_list(&joined, &controls, &edits_stop));
+                }
+                if !duties.copies {
+                    // Until it is time to join again, or the server went away or started anew.
+                    let until = std::time::Instant::now() + JOIN_AGAIN;
+                    while std::time::Instant::now() < until && !controls.stop.load(Ordering::Relaxed) && crate::background::here() == own {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    edits_stop.store(true, Ordering::Relaxed);
+                    set_joined(to, None);
+                    continue;
                 }
                 let settings = helper::Settings {
                     folders: joined.folders,
@@ -188,9 +253,9 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                             saved_choice.store(true, Ordering::Relaxed);
                         }
                     }
-                }, Duration::from_secs(15 * 60))));
+                }, JOIN_AGAIN)));
                 edits_stop.store(true, Ordering::Relaxed);
-                *JOINED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                set_joined(to, None);
                 Duration::from_secs(2)
             }
             Err(e) => {
@@ -201,7 +266,7 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                         st.problem = Some(e);
                     }
                 }
-                if started.elapsed() < Duration::from_secs(10 * 60) { Duration::from_secs(20) } else { Duration::from_secs(60) }
+                if to == To::Here { Duration::from_secs(2) } else if started.elapsed() < Duration::from_secs(10 * 60) { Duration::from_secs(20) } else { Duration::from_secs(60) }
             }
         };
         let until = std::time::Instant::now() + wait;
@@ -360,7 +425,7 @@ const MANY_FOLDERS: usize = 200;
 fn take_quick_ratings(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
     let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
     while !stopped() {
-        if crate::quick::REMOTE.lock().unwrap().is_some() {
+        if crate::quick::remote_busy() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }

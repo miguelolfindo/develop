@@ -516,6 +516,7 @@ mod tests {
         put("Trip 9/a.ARW.dvlp", &tags("Ben", "beach"));
         std::fs::remove_file(library.join("Trip 10/plain.jpg")).unwrap();
         look(&s, true);
+        drop(s);
         let s = Search::new(&data);
         assert_eq!(find(&s, "ana"), ["p/Trip 10/b.jpg"]);
         assert!(find(&s, "plain").is_empty());
@@ -579,6 +580,8 @@ mod tests {
         let off = |_: &str| dir.join("gone");
         s.look(&Around { real: &off, ..around }, true);
         assert_eq!(find(&s, "ben"), ["p/Trip 9/a.ARW"]);
+        // (Windows removes no file that is open.)
+        drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

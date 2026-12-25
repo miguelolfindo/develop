@@ -11,6 +11,7 @@ members = ["core", "engine", "phones", "server"]
 
 [dependencies]
 develop-engine = { path = "engine", features = ["helper"] }
+raw-window-handle = "0.6"
 # wgpu is used through eframe's re-export (eframe::wgpu) so the versions can never drift apart.
 eframe = { version = "0.27", features = ["wgpu"] }
 bytemuck = { version = "1.14", features = ["derive"] }
@@ -42,12 +43,16 @@ embed-resource = "3"
 ort = { version = "=2.0.0-rc.15", features = ["directml"] }
 # HEIC pictures are decoded by Windows' own codec (Windows Imaging Component); WNet lists
 # the computers and shares on the network.
-windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_NetworkManagement_WNet", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_NetworkManagement_WNet", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The window library eframe uses, for closing while minimised (the version eframe brings).
 winit = { version = "0.29", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+# The icon in the menu bar (see src/tray.rs), with the versions other parts bring already.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSData", "NSDate", "NSGeometry", "NSObject", "NSString", "NSTimer"] }
 
 # Lowering background threads' priority (see src/workers.rs).
 [target.'cfg(unix)'.dependencies]
@@ -61,7 +66,10 @@ identifier = "com.develop.rawprocessor"
 description = "GPU raw photo processor"
 category = "Photography"
 out-dir = "dist"
-before-packaging-command = "cargo build --release"
+# Develop server comes along as a program of its own, for running it on this computer (see
+# src/background.rs). Building it needs CMake, and on Windows Visual Studio's Clang tools.
+before-packaging-command = "cargo build --release --locked && cargo build --release --locked -p develop-server"
+binaries = [{ path = "develop", main = true }, { path = "develop-server" }]
 # macOS builds its .icns from the PNGs (512 px, and 1024 px as 512 @2x); Windows uses the .ico.
 icons = ["assets/icon-512.png", "assets/icon@2x.png", "assets/icon.ico"]
 resources = [

@@ -1,0 +1,273 @@
+ab_glyph, ab_glyph_rasterizer|Apache-2.0|https://github.com/alexheretic/ab-glyph|c
+accesskit, accesskit_consumer, accesskit_macos, accesskit_unix, accesskit_windows|MIT or Apache-2.0|https://github.com/AccessKit/accesskit|c
+accesskit_winit|Apache-2.0|https://github.com/AccessKit/accesskit|c
+addr2line|Apache-2.0 or MIT|https://github.com/gimli-rs/addr2line|c
+adler2|0BSD or MIT or Apache-2.0|https://github.com/oyvindln/adler2|aci
+adler32|Zlib|https://github.com/remram44/adler32-rs|c
+ahash|MIT or Apache-2.0|https://github.com/tkaitchuck/ahash|ac
+alloc-no-stdlib, alloc-stdlib|BSD-3-Clause|https://github.com/dropbox/rust-alloc-no-stdlib|aci
+allocator-api2|MIT or Apache-2.0|https://github.com/zakarumych/allocator-api2|ac
+android_system_properties|MIT or Apache-2.0|https://github.com/nical/android_system_properties|a
+anyhow|MIT or Apache-2.0|https://github.com/dtolnay/anyhow|ai
+arboard|MIT or Apache-2.0|https://github.com/1Password/arboard|c
+arrayref|BSD-2-Clause|https://github.com/droundy/arrayref|c
+arrayvec|MIT or Apache-2.0|https://github.com/bluss/arrayvec|aci
+as-raw-xcb-connection|MIT or Apache-2.0|https://github.com/psychon/as-raw-xcb-connection|c
+ascii|Apache-2.0 or MIT|https://github.com/tomprogrammer/rust-ascii|c
+ashpd|MIT|https://github.com/bilelmoussaoui/ashpd|c
+ash|MIT or Apache-2.0|https://github.com/MaikKlein/ash|ac
+async-broadcast|MIT or Apache-2.0|https://github.com/smol-rs/async-broadcast|c
+async-channel|Apache-2.0 or MIT|https://github.com/smol-rs/async-channel|c
+async-executor|Apache-2.0 or MIT|https://github.com/smol-rs/async-executor|c
+async-fs|Apache-2.0 or MIT|https://github.com/smol-rs/async-fs|c
+async-io|Apache-2.0 or MIT|https://github.com/smol-rs/async-io|c
+async-lock|Apache-2.0 or MIT|https://github.com/smol-rs/async-lock|c
+async-net|Apache-2.0 or MIT|https://github.com/smol-rs/async-net|c
+async-once-cell|MIT or Apache-2.0|https://github.com/danieldg/async-once-cell|c
+async-task|Apache-2.0 or MIT|https://github.com/smol-rs/async-task|c
+atomic-waker|Apache-2.0 or MIT|https://github.com/smol-rs/atomic-waker|c
+atspi, atspi-common, atspi-connection, atspi-proxies|Apache-2.0 or MIT|https://github.com/odilia-app/atspi|c
+backtrace|MIT or Apache-2.0|https://github.com/rust-lang/backtrace-rs|c
+base64|MIT or Apache-2.0|https://github.com/marshallpierce/rust-base64|c
+bit-set|MIT or Apache-2.0|https://github.com/contain-rs/bit-set|aci
+bit-vec|MIT or Apache-2.0|https://github.com/contain-rs/bit-vec|aci
+bitflags|MIT or Apache-2.0|https://github.com/bitflags/bitflags|aci
+bitstream-io|MIT or Apache-2.0|https://github.com/tuffy/bitstream-io|c
+block-buffer, cpufeatures|MIT or Apache-2.0|https://github.com/RustCrypto/utils|c
+block-sys, block2, icrate, objc-sys, objc2, objc2-encode, objc2-foundation|MIT|https://github.com/madsmtm/objc2|c
+blocking|Apache-2.0 or MIT|https://github.com/smol-rs/blocking|c
+block|MIT|https://github.com/SSheldon/rust-block|ci
+brotli-decompressor|BSD-3-Clause or MIT|https://github.com/dropbox/rust-brotli-decompressor|aci
+bytemuck|Zlib or Apache-2.0 or MIT|https://github.com/Lokathor/bytemuck|aci
+byteorder-lite|Unlicense or MIT|https://github.com/image-rs/byteorder-lite|aci
+byteorder|Unlicense or MIT|https://github.com/BurntSushi/byteorder|c
+bytes|MIT|https://github.com/tokio-rs/bytes|aci
+calloop-wayland-source|MIT|https://github.com/smithay/calloop-wayland-source|c
+calloop|MIT|https://github.com/Smithay/calloop|c
+camino|MIT or Apache-2.0|https://github.com/camino-rs/camino|ai
+cargo-platform|MIT or Apache-2.0|https://github.com/rust-lang/cargo|ai
+cargo_metadata|MIT|https://github.com/oli-obk/cargo_metadata|ai
+cfg-if|MIT or Apache-2.0|https://github.com/rust-lang/cfg-if|aci
+cgl|MIT or Apache-2.0|https://github.com/servo/cgl-rs|c
+chrono|MIT or Apache-2.0|https://github.com/chronotope/chrono|c
+chunked_transfer|MIT or Apache-2.0|https://github.com/frewsxcv/rust-chunked-transfer|c
+clipboard-win|BSL-1.0|https://github.com/DoumanAsh/clipboard-win|c
+cocoa, cocoa-foundation, core-graphics|MIT or Apache-2.0|https://github.com/servo/core-foundation-rs|c
+codespan-reporting|Apache-2.0|https://github.com/brendanzab/codespan|aci
+color_quant|MIT|https://github.com/image-rs/color_quant|c
+com|MIT|https://github.com/microsoft/com-rs|c
+concurrent-queue|Apache-2.0 or MIT|https://github.com/smol-rs/concurrent-queue|c
+core-foundation, core-foundation-sys, core-graphics-types|MIT or Apache-2.0|https://github.com/servo/core-foundation-rs|ci
+crc32fast|MIT or Apache-2.0|https://github.com/srijs/rust-crc32fast|aci
+crossbeam-channel|MIT or Apache-2.0|https://github.com/crossbeam-rs/crossbeam|c
+crossbeam-deque, crossbeam-epoch, crossbeam-utils|MIT or Apache-2.0|https://github.com/crossbeam-rs/crossbeam|aci
+crypto-common, digest|MIT or Apache-2.0|https://github.com/RustCrypto/traits|c
+cursor-icon|MIT or Apache-2.0 or Zlib|https://github.com/rust-windowing/cursor-icon|c
+d3d12|MIT or Apache-2.0|https://github.com/gfx-rs/wgpu|c
+dary_heap|MIT or Apache-2.0|https://github.com/hanmertens/dary_heap|c
+derive_builder|MIT or Apache-2.0|https://github.com/colin-kiegel/rust-derive-builder|c
+dispatch|MIT|https://github.com/SSheldon/rust-dispatch|c
+dlib|MIT|https://github.com/elinorbgr/dlib|c
+downcast-rs|MIT or Apache-2.0|https://github.com/marcianx/downcast-rs|c
+ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, emath|MIT or Apache-2.0|https://github.com/emilk/egui|c
+either|MIT or Apache-2.0|https://github.com/rayon-rs/either|aci
+endi|MIT|https://github.com/zeenix/endi|c
+enumflags2|MIT or Apache-2.0|https://github.com/meithecatte/enumflags2|c
+epaint|(MIT or Apache-2.0) and OFL-1.1 and LicenseRef-UFL-1.0|https://github.com/emilk/egui|c
+equivalent|Apache-2.0 or MIT|https://github.com/indexmap-rs/equivalent|aci
+errno|MIT or Apache-2.0|https://github.com/lambda-fairy/rust-errno|ai
+error-code|BSL-1.0|https://github.com/DoumanAsh/error-code|c
+event-listener-strategy|Apache-2.0 or MIT|https://github.com/smol-rs/event-listener-strategy|c
+event-listener|Apache-2.0 or MIT|https://github.com/smol-rs/event-listener|c
+fallible-iterator|MIT or Apache-2.0|https://github.com/sfackler/rust-fallible-iterator|aci
+fallible-streaming-iterator|MIT or Apache-2.0|https://github.com/sfackler/fallible-streaming-iterator|aci
+fastrand|Apache-2.0 or MIT|https://github.com/smol-rs/fastrand|aci
+fax|MIT|https://github.com/pdf-rs/fax|aci
+fdeflate|MIT or Apache-2.0|https://github.com/image-rs/fdeflate|aci
+filetime|MIT or Apache-2.0|https://github.com/alexcrichton/filetime|c
+flate2|MIT or Apache-2.0|https://github.com/rust-lang/flate2-rs|aci
+foldhash|Zlib|https://github.com/orlp/foldhash|aci
+foreign-types, foreign-types-shared|MIT or Apache-2.0|https://github.com/sfackler/foreign-types|ci
+form_urlencoded, idna, percent-encoding, url|MIT or Apache-2.0|https://github.com/servo/rust-url|c
+fsevent-sys|MIT|https://github.com/octplane/fsevent-rust|c
+futures-channel, futures-core, futures-io, futures-sink, futures-task, futures-util|MIT or Apache-2.0|https://github.com/rust-lang/futures-rs|c
+futures-lite|Apache-2.0 or MIT|https://github.com/smol-rs/futures-lite|c
+generic-array|MIT|https://github.com/fizyk20/generic-array|c
+gethostname|Apache-2.0|https://codeberg.org/swsnr/gethostname.rs|c
+getrandom|MIT or Apache-2.0|https://github.com/rust-random/getrandom|aci
+gimli|MIT or Apache-2.0|https://github.com/gimli-rs/gimli|c
+glow|MIT or Apache-2.0 or Zlib|https://github.com/grovesNL/glow|ac
+glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys|Apache-2.0|https://github.com/rust-windowing/glutin|c
+glutin-winit|MIT|https://github.com/rust-windowing/glutin|c
+gpu-alloc, gpu-alloc-types|MIT or Apache-2.0|https://github.com/zakarumych/gpu-alloc|ac
+gpu-allocator|MIT or Apache-2.0|https://github.com/Traverse-Research/gpu-allocator|c
+gpu-descriptor, gpu-descriptor-types|MIT or Apache-2.0|https://github.com/zakarumych/gpu-descriptor|ac
+half|MIT or Apache-2.0|https://github.com/VoidStarKat/half-rs|aci
+hashbrown|MIT or Apache-2.0|https://github.com/rust-lang/hashbrown|aci
+hashlink|MIT or Apache-2.0|https://github.com/djc/hashlink|aci
+hassle-rs|MIT|https://github.com/Traverse-Research/hassle-rs|c
+heck|MIT or Apache-2.0|https://github.com/withoutboats/heck|ai
+hexf-parse|CC0-1.0|https://github.com/lifthrasiir/hexf|aci
+hex|MIT or Apache-2.0|https://github.com/KokaKiwi/rust-hex|c
+home|MIT or Apache-2.0|https://github.com/rust-lang/cargo|c
+httparse|MIT or Apache-2.0|https://github.com/seanmonstar/httparse|c
+httpdate|MIT or Apache-2.0|https://github.com/pyfisch/httpdate|c
+http|MIT or Apache-2.0|https://github.com/hyperium/http|c
+iana-time-zone|MIT or Apache-2.0|https://github.com/strawlab/iana-time-zone|c
+icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke, zerofrom, zerotrie, zerovec|Unicode-3.0|https://github.com/unicode-org/icu4x|c
+idna_adapter|Apache-2.0 or MIT|https://github.com/hsivonen/idna_adapter|c
+image|MIT or Apache-2.0|https://github.com/image-rs/image|aci
+indexmap|Apache-2.0 or MIT|https://github.com/indexmap-rs/indexmap|aci
+inotify-sys|ISC|https://github.com/hannobraun/inotify-sys|c
+inotify|ISC|https://github.com/hannobraun/inotify|c
+io-lifetimes|Apache-2.0 with LLVM-exception or Apache-2.0 or MIT|https://github.com/sunfishcode/io-lifetimes|c
+itertools|MIT or Apache-2.0|https://github.com/rust-itertools/itertools|c
+itoa|MIT or Apache-2.0|https://github.com/dtolnay/itoa|aci
+jni-sys|MIT or Apache-2.0|https://github.com/jni-rs/jni-sys|a
+jpegxl-rs, jpegxl-sys|GPL-3.0-or-later|https://github.com/inflation/jpegxl-rs|c
+jxl-bitstream, jxl-coding, jxl-color, jxl-frame, jxl-grid, jxl-image, jxl-jbr, jxl-modular, jxl-oxide, jxl-oxide-common, jxl-render, jxl-threadpool, jxl-vardct|MIT or Apache-2.0|https://github.com/tirr-c/jxl-oxide|aci
+khronos-egl|MIT or Apache-2.0|https://github.com/timothee-haudebourg/khronos-egl|ac
+lazy_static|MIT or Apache-2.0|https://github.com/rust-lang-nursery/lazy-static.rs|c
+libc|MIT or Apache-2.0|https://github.com/rust-lang/libc|aci
+libflate, libflate_lz77|MIT|https://github.com/sile/libflate|c
+libloading|ISC|https://github.com/nagisa/rust_libloading|aci
+libsqlite3-sys, rusqlite|MIT|https://github.com/rusqlite/rusqlite|aci
+linux-raw-sys|Apache-2.0 with LLVM-exception or Apache-2.0 or MIT|https://github.com/sunfishcode/linux-raw-sys|ac
+lock_api, parking_lot, parking_lot_core|MIT or Apache-2.0|https://github.com/Amanieu/parking_lot|aci
+log|MIT or Apache-2.0|https://github.com/rust-lang/log|aci
+malloc_buf|MIT|https://github.com/SSheldon/malloc_buf|ci
+matrixmultiply|MIT or Apache-2.0|https://github.com/bluss/matrixmultiply|c
+md5|Apache-2.0 or MIT|https://github.com/stainless-steel/md5|c
+memchr|Unlicense or MIT|https://github.com/BurntSushi/memchr|aci
+memmap2|MIT or Apache-2.0|https://github.com/RazrFalcon/memmap2-rs|c
+memoffset|MIT|https://github.com/Gilnaa/memoffset|c
+metal|MIT or Apache-2.0|https://github.com/gfx-rs/metal-rs|ci
+miniz_oxide|MIT or Zlib or Apache-2.0|https://github.com/Frommi/miniz_oxide|aci
+mio|MIT|https://github.com/tokio-rs/mio|c
+moxcms|BSD-3-Clause or Apache-2.0|https://github.com/awxkee/moxcms|aci
+multiversion|MIT or Apache-2.0|https://github.com/calebzulawski/multiversion|c
+naga, wgpu, wgpu-core, wgpu-hal, wgpu-types|MIT or Apache-2.0|https://github.com/gfx-rs/wgpu|aci
+ndarray|MIT or Apache-2.0|https://github.com/rust-ndarray/ndarray|c
+ndk-sys|MIT or Apache-2.0|https://github.com/rust-mobile/ndk|a
+nix|MIT|https://github.com/nix-rust/nix|c
+no_std_io2|Apache-2.0 or MIT|https://github.com/wcampbell0x2a/no-std-io2|c
+nohash-hasher|Apache-2.0 or MIT|https://github.com/paritytech/nohash-hasher|c
+notify|CC0-1.0|https://github.com/notify-rs/notify|c
+num-bigint|MIT or Apache-2.0|https://github.com/rust-num/num-bigint|c
+num-complex|MIT or Apache-2.0|https://github.com/rust-num/num-complex|c
+num-integer|MIT or Apache-2.0|https://github.com/rust-num/num-integer|c
+num-iter|MIT or Apache-2.0|https://github.com/rust-num/num-iter|c
+num-rational|MIT or Apache-2.0|https://github.com/rust-num/num-rational|c
+num-traits|MIT or Apache-2.0|https://github.com/rust-num/num-traits|aci
+num_enum|BSD-3-Clause or MIT or Apache-2.0|https://github.com/illicitonion/num_enum|c
+num|MIT or Apache-2.0|https://github.com/rust-num/num|c
+objc-foundation|MIT|https://github.com/SSheldon/rust-objc-foundation|c
+objc2-app-kit, objc2-core-foundation, objc2-core-graphics|Zlib or Apache-2.0 or MIT|https://github.com/madsmtm/objc2|c
+objc_exception|MIT|https://github.com/SSheldon/rust-objc-exception|ci
+objc_id|MIT|https://github.com/SSheldon/rust-objc-id|c
+objc|MIT|https://github.com/SSheldon/rust-objc|ci
+object|Apache-2.0 or MIT|https://github.com/gimli-rs/object|c
+once_cell|MIT or Apache-2.0|https://github.com/matklad/once_cell|aci
+ordered-stream|MIT or Apache-2.0|https://github.com/danieldg/ordered-stream|c
+ort, ort-sys|MIT or Apache-2.0|https://github.com/pykeio/ort|c
+owned_ttf_parser|Apache-2.0|https://github.com/alexheretic/owned-ttf-parser|c
+parking|Apache-2.0 or MIT|https://github.com/smol-rs/parking|c
+pin-project-lite|Apache-2.0 or MIT|https://github.com/taiki-e/pin-project-lite|aci
+piper|MIT or Apache-2.0|https://github.com/smol-rs/piper|c
+png|MIT or Apache-2.0|https://github.com/image-rs/image-png|aci
+polling|Apache-2.0 or MIT|https://github.com/smol-rs/polling|c
+pollster|Apache-2.0 or MIT|https://github.com/zesterer/pollster|c
+ppv-lite86|MIT or Apache-2.0|https://github.com/cryptocorrosion/cryptocorrosion|c
+presser|MIT or Apache-2.0|https://github.com/EmbarkStudios/presser|c
+profiling|MIT or Apache-2.0|https://github.com/aclysma/profiling|aci
+pxfm|BSD-3-Clause or Apache-2.0|https://github.com/awxkee/pxfm|aci
+quick-error|MIT or Apache-2.0|https://github.com/tailhook/quick-error|aci
+rand, rand_chacha, rand_core|MIT or Apache-2.0|https://github.com/rust-random/rand|c
+range-alloc|MIT or Apache-2.0|https://github.com/gfx-rs/range-alloc|c
+raw-window-handle|MIT or Apache-2.0 or Zlib|https://github.com/rust-windowing/raw-window-handle|aci
+rawler|LGPL-2.1|https://github.com/dnglab/dnglab|c
+rawpointer|MIT or Apache-2.0|https://github.com/bluss/rawpointer|c
+rayon, rayon-core|MIT or Apache-2.0|https://github.com/rayon-rs/rayon|aci
+renderdoc-sys|MIT or Apache-2.0|https://github.com/ebkalderon/renderdoc-rs|ac
+rfd|MIT|https://github.com/PolyMeilex/rfd|c
+ring|Apache-2.0 and ISC|https://github.com/briansmith/ring|c
+rle-decode-fast|MIT or Apache-2.0|https://github.com/WanzenBug/rle-decode-helper|c
+roxmltree|MIT or Apache-2.0|https://github.com/RazrFalcon/roxmltree|aci
+rustc-demangle|MIT or Apache-2.0|https://github.com/rust-lang/rustc-demangle|c
+rustc-hash|Apache-2.0 or MIT|https://github.com/rust-lang-nursery/rustc-hash|aci
+rustc-hash|Apache-2.0 or MIT|https://github.com/rust-lang/rustc-hash|c
+rustix|Apache-2.0 with LLVM-exception or Apache-2.0 or MIT|https://github.com/bytecodealliance/rustix|aci
+rustls-pki-types|MIT or Apache-2.0|https://github.com/rustls/pki-types|c
+rustls-webpki|ISC|https://github.com/rustls/webpki|c
+rustls|Apache-2.0 or ISC or MIT|https://github.com/rustls/rustls|c
+same-file|Unlicense or MIT|https://github.com/BurntSushi/same-file|c
+scoped-tls|MIT or Apache-2.0|https://github.com/alexcrichton/scoped-tls|c
+scopeguard|MIT or Apache-2.0|https://github.com/bluss/scopeguard|aci
+sctk-adwaita|MIT|https://github.com/PolyMeilex/sctk-adwaita|c
+semver|MIT or Apache-2.0|https://github.com/dtolnay/semver|ai
+serde, serde_core|MIT or Apache-2.0|https://github.com/serde-rs/serde|aci
+serde_json|MIT or Apache-2.0|https://github.com/serde-rs/json|aci
+serde_spanned, toml, toml_datetime, toml_edit, toml_write|MIT or Apache-2.0|https://github.com/toml-rs/toml|c
+sha1|MIT or Apache-2.0|https://github.com/RustCrypto/hashes|c
+simd-adler32|MIT|https://github.com/mcountryman/simd-adler32|aci
+slab|MIT|https://github.com/tokio-rs/slab|c
+smallvec|MIT or Apache-2.0|https://github.com/servo/rust-smallvec|aci
+smithay-client-toolkit|MIT|https://github.com/smithay/client-toolkit|c
+smithay-clipboard|MIT|https://github.com/smithay/smithay-clipboard|c
+smol_str|MIT or Apache-2.0|https://github.com/rust-analyzer/smol_str|c
+socket2|MIT or Apache-2.0|https://github.com/rust-lang/socket2|c
+spirv|Apache-2.0|https://github.com/gfx-rs/rspirv|ac
+stable_deref_trait|MIT or Apache-2.0|https://github.com/storyyeller/stable_deref_trait|c
+static_assertions|MIT or Apache-2.0|https://github.com/nvzqz/static-assertions-rs|aci
+strict-num|MIT|https://github.com/RazrFalcon/strict-num|c
+subtle|BSD-3-Clause|https://github.com/dalek-cryptography/subtle|c
+target-features|MIT or Apache-2.0|https://github.com/calebzulawski/target-features|c
+tempfile|MIT or Apache-2.0|https://github.com/Stebalien/tempfile|ai
+termcolor|Unlicense or MIT|https://github.com/BurntSushi/termcolor|aci
+thiserror|MIT or Apache-2.0|https://github.com/dtolnay/thiserror|aci
+tiff|MIT|https://github.com/image-rs/image-tiff|aci
+tiny-skia, tiny-skia-path|BSD-3-Clause|https://github.com/RazrFalcon/tiny-skia|c
+tiny_http|MIT or Apache-2.0|https://github.com/tiny-http/tiny-http|c
+tinyvec|Zlib or Apache-2.0 or MIT|https://github.com/Lokathor/tinyvec|aci
+tracing, tracing-core|MIT|https://github.com/tokio-rs/tracing|aci
+ttf-parser|MIT or Apache-2.0|https://github.com/harfbuzz/ttf-parser|c
+type-map|MIT or Apache-2.0|https://github.com/kardeiz/type-map|c
+typenum|MIT or Apache-2.0|https://github.com/paholg/typenum|c
+unicode-normalization|(MIT or Apache-2.0) and Unicode-3.0|https://github.com/unicode-rs/unicode-normalization|aci
+unicode-segmentation|MIT or Apache-2.0|https://github.com/unicode-rs/unicode-segmentation|c
+unicode-width|MIT or Apache-2.0|https://github.com/unicode-rs/unicode-width|aci
+unicode-xid|MIT or Apache-2.0|https://github.com/unicode-rs/unicode-xid|aci
+uniffi, uniffi_core, uniffi_pipeline|MPL-2.0|https://github.com/mozilla/uniffi-rs|ai
+untrusted|ISC|https://github.com/briansmith/untrusted|c
+ureq-proto|MIT or Apache-2.0|https://github.com/algesten/ureq-proto|c
+ureq|MIT or Apache-2.0|https://github.com/algesten/ureq|c
+urlencoding|MIT|https://github.com/kornelski/rust_urlencoding|c
+utf8-zero|MIT or Apache-2.0|https://github.com/algesten/utf8-zero|c
+utf8_iter|Apache-2.0 or MIT|https://github.com/hsivonen/utf8_iter|c
+utf_types|Apache-2.0 or MIT|https://github.com/hsivonen/utf_types|c
+uuid|Apache-2.0 or MIT|https://github.com/uuid-rs/uuid|c
+waker-fn|Apache-2.0 or MIT|https://github.com/smol-rs/waker-fn|c
+walkdir|Unlicense or MIT|https://github.com/BurntSushi/walkdir|c
+wayland-backend, wayland-client, wayland-cursor, wayland-protocols, wayland-protocols-experimental, wayland-protocols-misc, wayland-protocols-plasma, wayland-protocols-wlr, wayland-sys|MIT|https://github.com/smithay/wayland-rs|c
+wayland-csd-frame|MIT|https://github.com/rust-windowing/wayland-csd-frame|c
+web-time|MIT or Apache-2.0|https://github.com/daxpedda/web-time|c
+webbrowser|MIT or Apache-2.0|https://github.com/amodm/webbrowser-rs|c
+webpki-roots|CDLA-Permissive-2.0|https://github.com/rustls/webpki-roots|c
+weezl|MIT or Apache-2.0|https://github.com/image-rs/weezl|aci
+widestring|MIT or Apache-2.0|https://github.com/VoidStarKat/widestring-rs|c
+winapi-util|Unlicense or MIT|https://github.com/BurntSushi/winapi-util|c
+winapi|MIT or Apache-2.0|https://github.com/retep998/winapi-rs|c
+windows, windows-core, windows-link, windows-sys, windows-targets, windows_x86_64_msvc|MIT or Apache-2.0|https://github.com/microsoft/windows-rs|c
+winit|Apache-2.0|https://github.com/rust-windowing/winit|c
+winnow|MIT|https://github.com/winnow-rs/winnow|c
+x11-dl|MIT|https://github.com/AltF02/x11-rs|c
+x11rb, x11rb-protocol|MIT or Apache-2.0|https://github.com/psychon/x11rb|c
+xcursor|MIT|https://github.com/esposm03/xcursor-rs|c
+xdg-home|MIT|https://github.com/zeenix/xdg-home|c
+xkbcommon-dl|MIT|https://github.com/rust-windowing/xkbcommon-dl|c
+xkeysym|MIT or Apache-2.0 or Zlib|https://github.com/notgull/xkeysym|c
+zbus, zbus_names, zvariant|MIT|https://github.com/dbus2/zbus|c
+zerocopy|BSD-2-Clause or Apache-2.0 or MIT|https://github.com/google/zerocopy|aci
+zeroize|Apache-2.0 or MIT|https://github.com/RustCrypto/utils|c
+zmij|MIT|https://github.com/dtolnay/zmij|aci
+zune-core, zune-jpeg|MIT or Apache-2.0 or Zlib|https://github.com/etemesi254/zune-image|aci

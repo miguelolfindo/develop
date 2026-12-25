@@ -29,7 +29,9 @@ number and are released together.
 ## Steps
 
 1. **Code done and tested:** `cargo test --release` passes; the change was tried in the app.
-2. **Documentation:** update every document as above.
+2. **Documentation:** update every document as above. If a dependency was added, removed or updated,
+   run `python tools/parts.py`, which makes the list of open-source software on the About pages
+   (`core/src/parts.txt`); other people's work of another kind goes in `core/src/credits.rs`.
 3. **Version:** set `version` in `Cargo.toml` and `server/Cargo.toml` (and let `Cargo.lock` follow with a build). Ask the
    owner which version number to use if it is not obvious.
 4. **Commit** the code, documentation and version together, with a message describing the release.

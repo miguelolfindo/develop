@@ -38,6 +38,22 @@ pub fn background() -> usize {
     chosen().unwrap_or_else(spare)
 }
 
+/// Let the computer's other programs come before this one, for as long as it runs. (Develop's own
+/// work without a window; a file server's setup starts the server this way already.)
+pub fn step_back() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS};
+        // SAFETY: this process's own handle.
+        let _ = unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: lowers this process's own priority.
+        unsafe { libc::nice(10) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

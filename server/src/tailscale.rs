@@ -69,6 +69,11 @@ impl Tailscale {
         me
     }
 
+    /// None here, whatever is installed: on someone's computer, Tailscale's own app does this.
+    pub fn none(data: &Path) -> Self {
+        Self { dir: data.join("tailscale"), service: Default::default(), state: Default::default() }
+    }
+
     /// Start Tailscale's service, unless it runs already.
     fn start(&self) -> bool {
         let mut service = self.service.lock().unwrap();

@@ -51,6 +51,10 @@ mod spots {
 mod screen_map;
 mod paint;
 mod phone_helper;
+mod background;
+mod tray;
+mod phones_tab;
+mod about_tab;
 mod uploads;
 mod theme;
 use develop_engine::tone;
@@ -822,6 +826,17 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // `app --background`: the icon by the clock, and what runs while the window is closed (see
+    // background.rs).
+    if args.get(1).is_some_and(|a| a == "--background") {
+        background::run();
+        return Ok(());
+    }
+    // Develop is running with its window hidden: that one comes back.
+    if args.len() <= 2 && background::ask_hidden(std::env::args_os().nth(1).map(PathBuf::from).as_deref()) {
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -1531,6 +1546,10 @@ struct App {
     export_job: Option<Receiver<Result<String, String>>>,
     /// Helping the file server make working copies for the phone, while the user isn't busy.
     phone_helper: Option<phone_helper::PhoneHelper>,
+    /// The same for the server on this computer, when that is on.
+    phone_here: Option<phone_helper::PhoneHelper>,
+    /// Whether this window is open or hidden, for what runs without it.
+    standby: background::Standby,
     export_status: Option<Result<String, String>>,
     /// `--export <file>`: export as soon as the picture is ready, then quit.
     pending_export: Option<PathBuf>,
@@ -1620,7 +1639,9 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         let render_state = cc.wgpu_render_state.clone().expect("eframe must run with the wgpu renderer");
-        Self::with_gpu(&cc.egui_ctx, render_state, initial)
+        let mut app = Self::with_gpu(&cc.egui_ctx, render_state, initial);
+        app.standby = background::Standby::new(cc);
+        app
     }
 
     /// The app on a GPU connection: a window's (see `new`), or one made without a window for
@@ -1834,6 +1855,8 @@ impl App {
             export_open: false,
             export_job: None,
             phone_helper: None,
+            phone_here: None,
+            standby: Default::default(),
             export_status: None,
             pending_export: {
                 let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -2045,11 +2068,21 @@ impl App {
             match finished {
                 Some(update::Progress::Ready(path)) => {
                     self.update_download = None;
+                    // The program can't be replaced while its icon or its server runs.
+                    background::stop();
                     match update::install(&path) {
                         // The installer (Windows) or the swap script (macOS) takes over once
-                        // Develop has closed.
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(message) => self.update_status = Some(message),
+                        // Develop has closed: closed, not hidden.
+                        Ok(()) => {
+                            self.library.save_progress();
+                            self.store.flush(true);
+                            self.quit_ok = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(message) => {
+                            self.update_status = Some(message);
+                            background::start();
+                        }
                     }
                 }
                 Some(update::Progress::Failed(message)) => {
@@ -7326,6 +7359,19 @@ impl App {
     /// done; the rest is read the next time Develop opens.
     fn quit_guard(&mut self, ctx: &egui::Context) {
         freeze::step("quit guard");
+        // Asked to stay when closed (Settings > Phones): only the window goes. What it did for
+        // phones is done without it from now on.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok && self.remember && background::hides() {
+            background::start();
+            self.library.save_progress();
+            self.store.flush(true);
+            self.phone_helper = None;
+            self.phone_here = None;
+            if self.standby.hide(ctx) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                return;
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok && self.library.reading().is_some() && !library::user_paused() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quit_asked = true;
@@ -9559,6 +9605,26 @@ impl eframe::App for App {
         freeze::frame_begin();
         // Set again by the photo canvas while something is dragged (it may not be showing).
         library::DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
+        if self.remember {
+            self.standby.here();
+            match self.standby.back(ctx) {
+                Some(background::Back::Shown(photo)) => {
+                    // Quick ratings phones asked for meanwhile are read from the photos' files.
+                    self.outside.extend(background::changed_photos());
+                    self.filmstrip.refresh();
+                    if let Some(photo) = photo {
+                        self.start_loading(photo, ctx);
+                    }
+                }
+                Some(background::Back::Quit) => {
+                    self.library.save_progress();
+                    self.store.flush(true);
+                    self.quit_ok = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        }
         if self.starting.is_some() {
             freeze::step("start-up box");
             self.starting_frame(ctx);
@@ -9584,13 +9650,21 @@ impl App {
     /// busy (moving a slider or anything else, loading, exporting, moving photos), so it takes
     /// no new job until they are done.
     fn phone_helper_work(&mut self, ctx: &egui::Context) {
-        if !self.remember {
+        if !self.remember || self.standby.is_hidden() {
             return;
         }
+        let all = phone_helper::Duties { copies: true, quick: true, rest: true };
         if self.phone_helper.is_none() && !self.library.folders().is_empty() {
-            self.phone_helper = Some(phone_helper::PhoneHelper::start(self.library.folders().to_vec()));
+            self.phone_helper = Some(phone_helper::PhoneHelper::start(self.library.folders().to_vec(), phone_helper::To::Others, all));
+            // (The library is in: what runs without the window starts too, if it was turned on.)
+            background::start();
         }
-        if let Some(h) = &self.phone_helper {
+        // The server on this computer makes its own copies.
+        let here = prefs::flag(background::SERVER, false) && !self.library.folders().is_empty();
+        if here != self.phone_here.is_some() {
+            self.phone_here = here.then(|| phone_helper::PhoneHelper::start(self.library.folders().to_vec(), phone_helper::To::Here, phone_helper::Duties { copies: false, ..all }));
+        }
+        for h in self.phone_helper.iter().chain(&self.phone_here) {
             h.set_folders(self.library.folders());
             let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
             h.set_busy(busy);
@@ -10371,7 +10445,7 @@ impl App {
         if let (Some(show), Some(path)) = (self.screenshot_show.clone(), self.loaded.as_ref().map(|l| l.path.clone())) {
             self.screenshot_show = None;
             if show.contains("settings") {
-                self.settings_win = Some(settings_window::Window::new());
+                self.settings_win = Some(if show.contains("phones") { settings_window::Window::phones() } else if show.contains("about") { settings_window::Window::about() } else { settings_window::Window::new() });
             }
             if show.contains("quick") {
                 let ext = path.extension().map(|e| e.to_ascii_lowercase());

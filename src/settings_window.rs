@@ -83,6 +83,8 @@ enum Tab {
     Display,
     Storage,
     Graphics,
+    Phones,
+    About,
 }
 
 pub struct Window {
@@ -90,11 +92,21 @@ pub struct Window {
     /// Space used, worked out when the Storage tab opens: (photo thumbnails, Quick rating).
     sizes: Option<((u64, usize), u64)>,
     note: Option<String>,
+    phones: crate::phones_tab::Tab,
 }
 
 impl Window {
     pub fn new() -> Window {
-        Window { tab: Tab::Speed, sizes: None, note: None }
+        Window { tab: Tab::Speed, sizes: None, note: None, phones: Default::default() }
+    }
+
+    /// The window opened on its Phones or About tab.
+    pub fn phones() -> Window {
+        Window { tab: Tab::Phones, ..Window::new() }
+    }
+
+    pub fn about() -> Window {
+        Window { tab: Tab::About, ..Window::new() }
     }
 
     /// Show the window; returns false when it is closed. `ui_size` is the interface size,
@@ -103,7 +115,7 @@ impl Window {
         let mut open = true;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (tab, name) in [(Tab::Speed, "Speed"), (Tab::Display, "Display"), (Tab::Storage, "Storage"), (Tab::Graphics, "Graphics")] {
+                for (tab, name) in [(Tab::Speed, "Speed"), (Tab::Display, "Display"), (Tab::Storage, "Storage"), (Tab::Graphics, "Graphics"), (Tab::Phones, "Phones"), (Tab::About, "About")] {
                     if ui.selectable_label(self.tab == tab, name).clicked() {
                         self.tab = tab;
                         self.note = None;
@@ -113,6 +125,12 @@ impl Window {
             ui.separator();
             ui.set_min_width(480.0);
             match self.tab {
+                Tab::About => crate::about_tab::show(ui),
+                Tab::Phones => {
+                    if let Some(n) = self.phones.show(ui) {
+                        self.note = Some(n);
+                    }
+                }
                 Tab::Speed => {
                     ui.label(egui::RichText::new("Preview while dragging a slider").color(theme::TEXT_BRIGHT));
                     let mut p = prefs::preview();

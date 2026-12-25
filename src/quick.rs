@@ -1043,6 +1043,11 @@ impl Remote {
 pub static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
 static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
+/// The photos of the request being done, if there is one.
+pub fn remote_photos() -> Option<Vec<PathBuf>> {
+    REMOTE.lock().unwrap().as_ref().map(|r| r.photos.clone())
+}
+
 /// Wake the window to carry on with a request.
 pub fn wake() {
     if let Some(ctx) = CTX.get() {
@@ -1055,10 +1060,32 @@ fn run_file(job: &str) -> Option<PathBuf> {
     crate::settings::settings_dir().map(|d| d.join("quick-runs").join(format!("{safe}.json")))
 }
 
+/// The end of a request is being told: no new one is asked for meanwhile, as that would say that
+/// this one was lost.
+static TELLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A request is being done, or its end told.
+pub fn remote_busy() -> bool {
+    TELLING.load(std::sync::atomic::Ordering::SeqCst) || REMOTE.lock().unwrap().is_some()
+}
+
 fn report(joined: &develop_engine::helper::Joined, job: &str, result: Value, done: bool) {
     let (joined, job) = (joined.clone(), job.to_owned());
+    if done {
+        TELLING.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     std::thread::spawn(move || {
-        let _ = develop_engine::helper::cull_report(&joined, &job, result, done);
+        // The end is told again until the server has heard it, or the phone would wait for it.
+        for _ in 0..20 {
+            let now = crate::phone_helper::joined_now(&joined.server).unwrap_or_else(|| joined.clone());
+            if develop_engine::helper::cull_report(&now, &job, result.clone(), done).is_ok() || !done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        if done {
+            TELLING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     });
 }
 

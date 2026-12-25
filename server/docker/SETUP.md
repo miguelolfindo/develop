@@ -8,6 +8,10 @@ them, which is much faster.
 Your photos are only ever **read**. The server writes only into its own data folder and into
 one upload folder you give it, for photos sent from your phone or computer.
 
+No file server? Develop on your Windows computer or Mac can run the same server: in Develop, open
+Settings, **Phones**. Nothing below is needed then. See the
+[user guide](../../docs/USER-GUIDE.md#your-phone-without-a-file-server).
+
 ## Set up on a Synology
 
 You need the **Container Manager** app, from Package Center.
