@@ -288,6 +288,11 @@ impl AutoWords {
         self.skipped.lock().unwrap().0.insert(short(&id_of(path, p)));
     }
 
+    /// This machine can open it now after all.
+    pub fn unskip(&self, path: &str, p: &Photo) {
+        self.skipped.lock().unwrap().0.remove(&short(&id_of(path, p)));
+    }
+
     /// Whether it is this machine's turn: no computer has found words for a while.
     pub fn own_turn(&self) -> bool {
         self.on() && self.helped.lock().unwrap().elapsed() > computers_first()

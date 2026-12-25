@@ -235,7 +235,10 @@ with the server and is off until you turn it on, on the server's page. The serve
 
 **Helping Develop server.** Computers that have joined the server help it make
 the small copies phones use. The server's own page, at its address in a browser at home, shows them;
-**Pause** there stops one computer from helping. What else the page does is in the server's
+**Pause** there stops one computer from helping. They also make small pictures of HEIC photos when the
+server can't open those itself, as on most file servers: leave Develop open on a computer for a while after
+new ones arrive, and phones get their thumbnails from the server. Until then a phone can make its own, which
+takes longer and downloads each photo. What else the page does is in the server's
 [setup notes](../server/docker/SETUP.md).
 
 ### Folder panel

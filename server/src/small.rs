@@ -314,8 +314,15 @@ impl Small {
         }
     }
 
-    /// Make thumbnails for as long as the server runs. `real`: where a photo is on this machine.
-    pub fn work(&self, real: &dyn Fn(&str) -> Option<PathBuf>) {
+    /// A photo whose thumbnail couldn't be made can be opened now (see from_computers.rs).
+    pub fn again(&self, rel: &str) {
+        self.waiting.lock().unwrap().failed.remove(rel);
+        self.soon(rel);
+    }
+
+    /// Make thumbnails for as long as the server runs. `real`: where a photo is on this machine;
+    /// `preview`: a picture of it at most so many pixels on its long side.
+    pub fn work(&self, real: &dyn Fn(&str) -> Option<PathBuf>, preview: &dyn Fn(&str, &Path, u32) -> Option<image::RgbImage>) {
         loop {
             let rel = {
                 let mut w = self.waiting.lock().unwrap();
@@ -328,7 +335,7 @@ impl Small {
                 }
             };
             // A photo that makes the decoder panic is one no thumbnail can be made of.
-            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.make(&rel, real))).unwrap_or(real(&rel).and_then(|p| self.stamp(&p)));
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.make(&rel, real, preview))).unwrap_or(real(&rel).and_then(|p| self.stamp(&p)));
             let mut w = self.waiting.lock().unwrap();
             w.making.remove(&rel);
             if let Some(stamp) = failed {
@@ -339,7 +346,7 @@ impl Small {
     }
 
     /// Make one, unless it is there. The photo's stamp when it can't be made.
-    fn make(&self, rel: &str, real: &dyn Fn(&str) -> Option<PathBuf>) -> Option<u64> {
+    fn make(&self, rel: &str, real: &dyn Fn(&str) -> Option<PathBuf>, preview: &dyn Fn(&str, &Path, u32) -> Option<image::RgbImage>) -> Option<u64> {
         let path = real(rel)?;
         let stamp = self.stamp(&path)?;
         let (folder, name) = split(rel);
@@ -347,7 +354,7 @@ impl Small {
         if pack.lock().unwrap().index.get(name).is_some_and(|e| e.0 == stamp) {
             return None;
         }
-        let Some(picture) = develop_engine::files::preview(&path, self.size) else { return Some(stamp) };
+        let Some(picture) = preview(rel, &path, self.size) else { return Some(stamp) };
         let mut jpeg = Vec::new();
         if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, self.quality).encode_image(&picture).is_err() {
             return Some(stamp);
@@ -400,7 +407,7 @@ mod tests {
     fn start(d: &Path) -> Arc<Small> {
         let s = Arc::new(Small::new(&d.join("data"), None, None));
         let (t, root) = (s.clone(), d.join("photos"));
-        std::thread::spawn(move || t.work(&|rel| Some(root.join(rel))));
+        std::thread::spawn(move || t.work(&|rel| Some(root.join(rel)), &|_, path, side| develop_engine::files::preview(path, side)));
         s
     }
 

@@ -95,3 +95,62 @@ fn a_phone_finds_its_server_again() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_computer_makes_the_pictures_a_server_cannot() {
+    use develop_engine::helper;
+    let dir = std::env::temp_dir().join(format!("develop-pictures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/Phone")).unwrap();
+    // One no system can open, so it is asked for wherever this runs.
+    std::fs::write(dir.join("library/Phone/a.HEIC"), vec![7u8; helper::PROOF_BYTES as usize * 3]).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let discovery = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let at = format!("http://127.0.0.1:{port}");
+    let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
+        .arg("--library")
+        .arg(dir.join("library"))
+        .arg("--data")
+        .arg(dir.join("data"))
+        .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Running(child);
+    let since = Instant::now();
+    let soon = |what: &str| {
+        assert!(since.elapsed() < Duration::from_secs(40), "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    while request(&at, "GET", "/v1/hello", "", "").is_none() {
+        soon("the server didn't start");
+    }
+    let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
+    let code = read(request(&at, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
+    let paired = read(request(&at, "POST", "/v1/pair", "", &serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
+    let phone = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
+    let picture = "/v1/thumb?size=300&path=library/Phone/a.HEIC".replace("library/", "");
+
+    let computer = helper::join(&at, &[dir.join("library/Phone")], "Computer").unwrap();
+    let asked = || helper::pictures_asked(&computer, "Computer", "").unwrap().unwrap()["photos"].as_array().unwrap().clone();
+    // The phone is refused, and nothing comes of its asking and telling.
+    while request(&at, "GET", "/v1/library?since=&look=1", &phone, "").is_none_or(|r| !String::from_utf8_lossy(&r.1).contains("a.HEIC")) {
+        soon("the photo isn't listed");
+    }
+    assert_eq!(request(&at, "GET", "/v1/pictures", &phone, "").unwrap().0, 403);
+    let photo = asked().first().cloned().expect("still asked of the computer");
+    let (path, size, changed) = (photo["path"].as_str().unwrap(), photo["size"].as_u64().unwrap(), photo["changed"].as_u64().unwrap());
+    assert_eq!(request(&at, "POST", &format!("/v1/pictures?path={path}&size={size}&changed={changed}"), &phone, "").unwrap().0, 403);
+    assert_eq!(asked().len(), 1);
+    assert_eq!(request(&at, "GET", &picture, &phone, "").unwrap().0, 404);
+
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&image::RgbImage::from_pixel(1024, 768, image::Rgb([200, 20, 20]))).unwrap();
+    helper::picture_tell(&computer, path, size, changed, &jpeg).unwrap();
+    assert!(asked().is_empty());
+    let (status, small) = request(&at, "GET", &picture, &phone, "").unwrap();
+    assert_eq!((status, image::load_from_memory(&small).unwrap().width()), (200, 300));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

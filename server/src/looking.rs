@@ -71,7 +71,7 @@ pub fn work(s: &Server, idle_below: f32) {
         let Some(photo) = s.search.photo(&rel) else { continue };
         let found = workcopy::guarded(|| {
             let path = resolve(s, &rel).map_err(|e| e.1)?;
-            let picture = files::preview(&path, PREVIEW).ok_or("no preview")?;
+            let picture = s.from_computers.preview(&rel, &path, PREVIEW).ok_or("no preview")?;
             model.0.look(&picture).map(|n| auto_words::find(&n, &looked_for))
         });
         match found {

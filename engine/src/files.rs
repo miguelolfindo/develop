@@ -660,6 +660,13 @@ pub fn preview(path: &Path, max_side: u32) -> Option<image::RgbImage> {
     preview_as(path, max_side, true)
 }
 
+/// The same picture as a JPEG.
+pub fn preview_jpeg(path: &Path, max_side: u32) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80).encode_image(&preview(path, max_side)?).ok()?;
+    Some(bytes)
+}
+
 /// The same picture with more detail, for small faces: the smallest preview at least `side`
 /// across (the biggest there is when none are), at its own size.
 pub fn preview_large(path: &Path, side: u32) -> Option<image::RgbImage> {

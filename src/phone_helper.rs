@@ -215,7 +215,10 @@ fn run(folders: Arc<Mutex<Vec<PathBuf>>>, controls: Controls, status: Arc<Mutex<
                 }
                 if duties.rest {
                     let (joined, controls, edits_stop) = (joined.clone(), controls.clone(), edits_stop.clone());
+                    let pictures = (joined.clone(), controls.clone(), edits_stop.clone());
                     let _ = std::thread::Builder::new().name("library list".into()).spawn(move || follow_list(&joined, &controls, &edits_stop));
+                    let (joined, controls, edits_stop) = (pictures.0, pictures.1, pictures.2);
+                    let _ = std::thread::Builder::new().name("pictures for server".into()).spawn(move || send_pictures(&joined, &controls, &edits_stop));
                 }
                 if !duties.copies {
                     // Until it is time to join again, or the server went away or started anew.
@@ -425,6 +428,58 @@ fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBo
             }
         }
         for _ in 0..20 {
+            if stopped() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// How long until the server is next asked which pictures it needs, and at most.
+const PICTURES_AGAIN: Duration = Duration::from_secs(20);
+const PICTURES_SELDOM: Duration = Duration::from_secs(320);
+
+/// Make the pictures the server asks for: of photos it can't open and this computer can, such as
+/// HEIC on a server without a system codec. One at a time, and none while someone is working.
+fn send_pictures(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBool) {
+    let stopped = || controls.stop.load(Ordering::Relaxed) || own_stop.load(Ordering::Relaxed);
+    let mut wait = PICTURES_AGAIN / 2;
+    // (Until one could be opened here, it may be this computer that can't.)
+    let mut able = false;
+    while !stopped() {
+        let (mut after, mut some) = (String::new(), false);
+        // (Off the list when the server is an older one, or not reached.)
+        while let Ok(Some(asked)) = helper::pictures_asked(joined, &computer_name(), &after) {
+            let side = asked["side"].as_u64().unwrap_or(1024).clamp(64, 4096) as u32;
+            for p in asked["photos"].as_array().into_iter().flatten() {
+                let (Some(path), Some(size), Some(changed)) = (p["path"].as_str(), p["size"].as_u64(), p["changed"].as_u64()) else { continue };
+                after = path.to_owned();
+                while controls.busy.load(Ordering::Relaxed) && !stopped() {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                if stopped() {
+                    return;
+                }
+                let Some(here) = safe_photo(joined, path).filter(|h| std::fs::metadata(h).is_ok_and(|m| m.len() == size)) else { continue };
+                let made = std::panic::catch_unwind(|| develop_engine::files::preview_jpeg(&here, side)).ok().flatten();
+                able |= made.is_some();
+                // Still there: it isn't the network drive that failed.
+                if made.is_none() && !(able && std::fs::read(&here).is_ok()) {
+                    continue;
+                }
+                some = true;
+                if helper::picture_tell(joined, path, size, changed, &made.unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+            if asked["more"] != true {
+                break;
+            }
+        }
+        wait = if some { PICTURES_AGAIN } else { (wait * 2).min(PICTURES_SELDOM) };
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
             if stopped() {
                 return;
             }

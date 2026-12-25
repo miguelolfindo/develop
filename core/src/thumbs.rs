@@ -126,6 +126,16 @@ impl std::fmt::Display for ThumbnailsError {
 
 impl std::error::Error for ThumbnailsError {}
 
+/// Whether a phone makes its own thumbnail of a photo on the server when the server has none
+/// (`Unavailable`, or no `/v1/thumb`): true for HEIC, which every phone opens and not every server
+/// does. It is made from the photo itself (`/v1/copy`), wherever the photo is shown: in folders,
+/// folder covers, search results and lists. (Computers with Develop send the server pictures of
+/// these, so it has one before long.)
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn phone_makes_thumbnail(path: String) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, end)| ["heic", "heif"].iter().any(|h| end.eq_ignore_ascii_case(h)))
+}
+
 /// The thumbnails in a server's answer to `POST /v1/thumbs`. Ones cut short (the connection
 /// dropped) are left out: ask for those again.
 #[cfg_attr(feature = "phones", uniffi::export)]
@@ -155,6 +165,7 @@ mod tests {
         assert_eq!(&b[r[0].at..r[0].at + 8], b"jpeg one");
         assert_eq!((r[1].state, r[2].state, r[2].stamp), (ThumbnailState::Later, ThumbnailState::Unavailable, u64::MAX));
         assert_eq!(read_thumbnails(b).unwrap().len(), 3);
+        assert_eq!(["p/a.HEIC", "p/b.heif", "p/c.jpg", "heic"].map(|p| phone_makes_thumbnail(p.into())), [true, true, false, false]);
         assert_eq!(read_thumbnails(b"<html>".to_vec()), Err(ThumbnailsError::NotThumbnails));
         assert!(!put(&mut Vec::new(), ThumbnailState::Ready, 0, &"x".repeat(70_000), b""));
     }

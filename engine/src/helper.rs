@@ -42,20 +42,24 @@ pub fn proof(nonce: &str, bytes: &[u8]) -> String {
 
 /// What the server is told about one of this computer's library folders: its last few folder
 /// names (for example "Photos/2025"; on Windows a network share's name counts) and a few of its
-/// photos (path inside the folder and size), by which the server finds the same folder.
+/// photos (path inside the folder and size), by which the server finds the same folder: raws, or
+/// finished pictures where there are none.
 pub fn describe_folder(folder: &Path) -> Option<serde_json::Value> {
     let text = folder.to_string_lossy();
     let names: Vec<&str> = text.split(['/', '\\']).filter(|n| !n.is_empty() && !n.contains(':') && *n != "?" && *n != "." && *n != "UNC").collect();
     let tail = names[names.len().saturating_sub(4)..].join("/");
     let mut samples = Vec::new();
-    find_samples(folder, folder, 0, &mut samples);
+    find_samples(folder, folder, 0, &crate::files::is_raw, &mut samples);
+    if samples.is_empty() {
+        find_samples(folder, folder, 0, &crate::files::is_supported, &mut samples);
+    }
     if samples.is_empty() {
         return None;
     }
     Some(serde_json::json!({ "tail": tail, "samples": samples }))
 }
 
-fn find_samples(root: &Path, dir: &Path, depth: u32, out: &mut Vec<serde_json::Value>) {
+fn find_samples(root: &Path, dir: &Path, depth: u32, fits: &dyn Fn(&Path) -> bool, out: &mut Vec<serde_json::Value>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut subdirs = Vec::new();
     for e in entries.flatten() {
@@ -70,7 +74,7 @@ fn find_samples(root: &Path, dir: &Path, depth: u32, out: &mut Vec<serde_json::V
         let path = e.path();
         if m.is_dir() {
             subdirs.push(path);
-        } else if m.len() > PROOF_BYTES * 2 && crate::files::is_raw(&path) {
+        } else if m.len() > PROOF_BYTES * 2 && fits(&path) {
             if let Ok(rel) = path.strip_prefix(root) {
                 let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
                 out.push(serde_json::json!({ "path": rel.join("/"), "size": m.len() }));
@@ -82,7 +86,7 @@ fn find_samples(root: &Path, dir: &Path, depth: u32, out: &mut Vec<serde_json::V
             if out.len() >= 3 {
                 return;
             }
-            find_samples(root, &d, depth + 1, out);
+            find_samples(root, &d, depth + 1, fits, out);
         }
     }
 }
@@ -131,7 +135,7 @@ pub fn join(server: &str, folders: &[PathBuf], name: &str) -> Result<Joined, Str
     let agent = agent();
     let described: Vec<(usize, serde_json::Value)> = folders.iter().enumerate().filter_map(|(i, f)| describe_folder(f).map(|d| (i, d))).collect();
     if described.is_empty() {
-        return Err("no raws in this computer's library folders".into());
+        return Err("no photos in this computer's library folders".into());
     }
     let ask = serde_json::json!({ "helper": name, "version": workcopy::version(), "folders": described.iter().map(|d| &d.1).collect::<Vec<_>>() });
     let mut r = agent.post(format!("{server}/v1/helpers/join")).send(serde_json::to_vec(&ask).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -275,6 +279,23 @@ pub fn words_asked(j: &Joined, after: &str) -> Result<Option<serde_json::Value>,
         404 => Ok(None),
         code => Err(format!("server said {code}")),
     }
+}
+
+/// The photos the server can't open itself and asks a picture of (`photos`, at most `side` across),
+/// after a path. None: an older server.
+pub fn pictures_asked(j: &Joined, computer: &str, after: &str) -> Result<Option<serde_json::Value>, String> {
+    let mut r = agent().get(format!("{}/v1/pictures?after={}", j.server, percent_encode(after))).header("X-Develop-Key", &j.key).header("X-Develop-Helper", percent_encode(computer)).call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map(Some).map_err(|e| e.to_string()),
+        404 => Ok(None),
+        code => Err(format!("server said {code}")),
+    }
+}
+
+/// Send the server a picture (JPEG) of one of them, or none when it can't be made. An answer other
+/// than yes (the photo has changed, say) is no error: it is asked for again.
+pub fn picture_tell(j: &Joined, path: &str, size: u64, changed: u64, picture: &[u8]) -> Result<(), String> {
+    agent().post(format!("{}/v1/pictures?path={}&size={size}&changed={changed}", j.server, percent_encode(path))).header("X-Develop-Key", &j.key).send(picture).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Tell the server what was found, or with `refuse` which automatic keywords someone took off.
@@ -577,5 +598,26 @@ mod server_path_tests {
         assert_eq!(server_path(&j, Path::new("/mnt/nas/Photos/trip/a.ARW")).as_deref(), Some("Photos/trip/a.ARW"));
         assert_eq!(server_path(&j, Path::new("/data/2024/b.ARW")).as_deref(), Some("Photos/2024/b.ARW"));
         assert_eq!(server_path(&j, Path::new("/elsewhere/c.ARW")), None);
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_told_by_its_raws_or_else_its_pictures() {
+        let d = std::env::temp_dir().join(format!("develop-describe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Trip")).unwrap();
+        let photo = |name: &str| std::fs::write(d.join(name), vec![1u8; PROOF_BYTES as usize * 3]).unwrap();
+        let told = || describe_folder(&d).map(|v| v["samples"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>());
+        photo("notes.txt");
+        assert_eq!(told(), None);
+        photo("a.HEIC");
+        assert_eq!(told().unwrap(), ["a.HEIC"]);
+        photo("Trip/b.ARW");
+        assert_eq!(told().unwrap(), ["Trip/b.ARW"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

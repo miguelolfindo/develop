@@ -216,6 +216,9 @@ rights beyond reading files). Optional `cpuset` and `mem_limit` lines are there 
   each photo's working copy or when a computer first asks for them. `--thumb-size` (longest side in
   pixels, default 200) and `--thumb-quality` (1 to 100, default 60) change them; they are then made
   again as they're needed.
+- HEIC photos can't be opened by the server itself on Linux. Computers with Develop that have joined it send a
+  picture of each, at most 1024 pixels across (around 200 KB), kept in the data folder (`from-computers`).
+  Deleting that folder is safe: restart the server, and the computers make them again.
 - Ports: 8740 (TCP, or `--port`) for the page, phones and computers; 8741 (UDP, or
   `--discovery-port`) for computers and phones finding the server. That's why the container uses
   the host's network. If you change the discovery port, start Develop on computers with

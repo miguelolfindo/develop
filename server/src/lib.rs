@@ -23,6 +23,7 @@ mod overview;
 mod phones;
 mod preparing;
 mod search;
+mod from_computers;
 mod small;
 mod tailscale;
 mod uploads;
@@ -140,6 +141,8 @@ struct Server {
     culls: cull::Culls,
     /// Small thumbnails, a folder's in one file (see small.rs).
     small: small::Small,
+    /// Pictures of photos this machine can't open, from the computers (see from_computers.rs).
+    from_computers: from_computers::FromComputers,
     /// What else the server's page shows and sets (see overview.rs).
     overview: overview::Overview,
     /// Photos by the people and keywords in them, for phones (see search.rs).
@@ -266,6 +269,7 @@ pub fn run(o: Options) -> ! {
         uploaded: Mutex::new(Vec::new()),
         culls: cull::Culls::default(),
         small: small::Small::new(&data, o.thumb_size, o.thumb_quality),
+        from_computers: from_computers::FromComputers::new(&data),
         overview: overview::Overview::new(&data, own, threads),
         search: search::Search::new(&data),
         roots,
@@ -299,7 +303,7 @@ pub fn run(o: Options) -> ! {
     // Small thumbnails, on as many threads as the server's copies use.
     for _ in 0..threads {
         let server = server.clone();
-        std::thread::spawn(move || server.small.work(&|rel| resolve(&server, rel).ok()));
+        std::thread::spawn(move || server.small.work(&|rel| resolve(&server, rel).ok(), &|rel, path, side| server.from_computers.preview(rel, path, side)));
     }
     {
         let server = server.clone();
@@ -1021,7 +1025,8 @@ fn handle(s: &Arc<Server>, mut r: Request) {
         return;
     }
     let helper_name = header(&r, "X-Develop-Helper").unwrap_or_default();
-    let helper_only = |resp: Response<std::io::Cursor<Vec<u8>>>| if who == Who::Helper { resp } else { json(403, serde_json::json!({ "error": "for computers that share the library" })) };
+    // (What is asked is done only for a computer: refused, it leaves no trace.)
+    let helper_only = |done: &dyn Fn() -> Response<std::io::Cursor<Vec<u8>>>| if who == Who::Helper { done() } else { json(403, serde_json::json!({ "error": "for computers that share the library" })) };
     let response = match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "status"]) => status(s),
         (Method::Get, ["v1", "list"]) => list(s, &query(&url, "dir").unwrap_or_default(), query(&url, "tiny").and_then(|n| n.parse().ok()).unwrap_or(0)),
@@ -1038,9 +1043,11 @@ fn handle(s: &Arc<Server>, mut r: Request) {
             let small = header(&r, "Accept-Encoding").is_some_and(|e| e.to_lowercase().contains("gzip"));
             library_page(s, &url, small)
         }
-        (Method::Post, ["v1", "library"]) => helper_only(library_told(s, &body)),
-        (Method::Get, ["v1", "words"]) => helper_only(words_asked(s, &url)),
-        (Method::Post, ["v1", "words"]) => helper_only(words_told(s, &body)),
+        (Method::Post, ["v1", "library"]) => helper_only(&|| library_told(s, &body)),
+        (Method::Get, ["v1", "pictures"]) => helper_only(&|| pictures_asked(s, &url, &helper_name)),
+        (Method::Post, ["v1", "pictures"]) => helper_only(&|| picture_told(s, &url, &body)),
+        (Method::Get, ["v1", "words"]) => helper_only(&|| words_asked(s, &url)),
+        (Method::Post, ["v1", "words"]) => helper_only(&|| words_told(s, &body)),
         (Method::Post, ["v1", "words", "refuse"]) => {
             let refused = develop_engine::phone_search::read_refused(&String::from_utf8_lossy(&body));
             // (A phone only for photos it may see.)
@@ -1199,9 +1206,9 @@ fn handle(s: &Arc<Server>, mut r: Request) {
         (Method::Post, ["v1", "cull"]) if who != Who::Helper => cull_answer(s.culls.ask(&body, &|rel| shown(s, rel) && resolve(s, rel).is_ok_and(|p| p.is_file()))),
         (Method::Post, ["v1", "cull", "undo"]) if who != Who::Helper => cull_answer(s.culls.undo(&body)),
         (Method::Get, ["v1", "cull", "status"]) if who != Who::Helper => cull_answer(s.culls.status(&query(&url, "job").unwrap_or_default())),
-        (Method::Get, ["v1", "cull", "next"]) => helper_only(cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25)), &helper_name, header(&r, "X-Develop-Checks").as_deref(), &|| header(&r, "X-Develop-Key").is_some_and(|k| s.helper_keys.lock().unwrap().contains_key(&k))))),
-        (Method::Post, ["v1", "cull", "report"]) => helper_only(cull_answer(s.culls.report(&body))),
-        (Method::Post, ["v1", "jobs", "claim"]) => helper_only(claim_request(s, &body)),
+        (Method::Get, ["v1", "cull", "next"]) => helper_only(&|| cull_answer(s.culls.next(std::time::Duration::from_secs(query(&url, "wait").and_then(|w| w.parse().ok()).unwrap_or(25)), &helper_name, header(&r, "X-Develop-Checks").as_deref(), &|| header(&r, "X-Develop-Key").is_some_and(|k| s.helper_keys.lock().unwrap().contains_key(&k))))),
+        (Method::Post, ["v1", "cull", "report"]) => helper_only(&|| cull_answer(s.culls.report(&body))),
+        (Method::Post, ["v1", "jobs", "claim"]) => helper_only(&|| claim_request(s, &body)),
         (Method::Get, ["v1", "jobs", id, "source"]) if who == Who::Helper => match source(s, id.parse().unwrap_or(0), &helper_name) {
             Ok(file) => {
                 let _ = r.respond(Response::from_file(file));
@@ -1209,9 +1216,9 @@ fn handle(s: &Arc<Server>, mut r: Request) {
             }
             Err((code, e)) => json(code, serde_json::json!({ "error": e })),
         },
-        (Method::Post, ["v1", "jobs", id, "renew"]) => helper_only(renew(s, id.parse().unwrap_or(0), &helper_name)),
-        (Method::Post, ["v1", "jobs", id, "done"]) => helper_only(done(s, id.parse().unwrap_or(0), &helper_name, &body)),
-        (Method::Post, ["v1", "jobs", id, "fail"]) => helper_only(fail(s, id.parse().unwrap_or(0), &helper_name, &String::from_utf8_lossy(&body))),
+        (Method::Post, ["v1", "jobs", id, "renew"]) => helper_only(&|| renew(s, id.parse().unwrap_or(0), &helper_name)),
+        (Method::Post, ["v1", "jobs", id, "done"]) => helper_only(&|| done(s, id.parse().unwrap_or(0), &helper_name, &body)),
+        (Method::Post, ["v1", "jobs", id, "fail"]) => helper_only(&|| fail(s, id.parse().unwrap_or(0), &helper_name, &String::from_utf8_lossy(&body))),
         _ => json(404, serde_json::json!({ "error": "no such page" })),
     };
     let _ = r.respond(response);
@@ -1704,6 +1711,37 @@ fn words_asked(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json(200, v)
 }
 
+/// The photos a computer is asked to make a picture of, after a path (`after`): those this machine
+/// can't open itself.
+fn pictures_asked(s: &Server, url: &str, computer: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let first = s.search.with_photos(|p| from_computers::FromComputers::first(p));
+    if s.overview.is_paused(computer) || s.from_computers.own(|| first.iter().filter_map(|rel| resolve(s, rel).ok()).collect()) {
+        return json(200, serde_json::json!({ "photos": [], "more": false }));
+    }
+    let after = query(url, "after").unwrap_or_default();
+    let (photos, more) = s.search.with_photos(|p| s.from_computers.ask(p, &after, computer));
+    let photos: Vec<_> = photos.into_iter().map(|(path, size, changed)| serde_json::json!({ "path": path, "size": size, "changed": changed })).collect();
+    json(200, serde_json::json!({ "photos": photos, "more": more, "side": from_computers::SIDE }))
+}
+
+/// The picture a computer made of the photo at `path`, as it was asked for (`size`, `changed`);
+/// none when it can't be made.
+fn picture_told(s: &Server, url: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let rel = canonical(s, &query(url, "path").unwrap_or_default().trim_matches(['/', '\\']).replace('\\', "/"));
+    let number = |name: &str| query(url, name).and_then(|n| n.parse::<u64>().ok());
+    let Some(photo) = s.search.photo(&rel).filter(|p| (Some(p.stamp.0), Some(p.stamp.1 / 1000)) == (number("size"), number("changed"))) else {
+        return json(409, serde_json::json!({ "error": "the photo has changed" }));
+    };
+    if let Err(e) = s.from_computers.take(&rel, &photo, body) {
+        return json(400, serde_json::json!({ "error": e }));
+    }
+    if !body.is_empty() {
+        s.small.again(&rel);
+        s.search.words.unskip(&rel, &photo);
+    }
+    json(200, serde_json::json!({}))
+}
+
 /// The words a computer found, or the numbers of someone's own words.
 fn words_told(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -1786,7 +1824,7 @@ fn thumb(s: &Server, rel: &str, size: u32) -> Result<Vec<u8>, (u16, String)> {
     if let Ok(bytes) = std::fs::read(&file) {
         return Ok(bytes);
     }
-    let picture = files::preview(&path, size).ok_or((404, "no preview in this photo".to_string()))?;
+    let picture = s.from_computers.preview(&canonical(s, &rel.trim_matches(['/', '\\']).replace('\\', "/")), &path, size).ok_or((404, "no preview in this photo".to_string()))?;
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&picture).map_err(|e| (500, e.to_string()))?;
     if file.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) {
