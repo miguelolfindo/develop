@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use crate::workcopy;
 
 /// Where servers answer "is there a Develop server here?" on the home network.
-pub const DISCOVERY_PORT: u16 = 8741;
+pub const DISCOVERY_PORT: u16 = crate::find_server::ASK_PORT;
 /// What a server run by Develop on a computer says about itself, in its data folder: its port and
 /// its library's name.
 pub const RUNNING: &str = "running.json";
-pub const DISCOVERY_ASK: &[u8] = b"DEVELOP-SERVER?";
+pub const DISCOVERY_ASK: &[u8] = crate::find_server::ASK;
 /// How long the server keeps a job for a helper that has gone quiet.
 pub const LEASE: Duration = Duration::from_secs(120);
 /// How often a helper tells the server it is still on the job.
@@ -103,11 +103,10 @@ pub fn discover(wait: Duration) -> Vec<String> {
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
             let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else { continue };
-            if v["app"].as_str() == Some("develop-server") {
-                let url = format!("http://{}:{}", from.ip(), v["port"].as_u64().unwrap_or(8740));
-                if !found.contains(&url) {
-                    found.push(url);
+            let answer = crate::find_server::NetworkAnswer { from: from.ip().to_string(), bytes: buf[..n].to_vec() };
+            if let Some(s) = crate::find_server::read_answer(&answer) {
+                if !found.contains(&s.address) {
+                    found.push(s.address);
                 }
             }
         }

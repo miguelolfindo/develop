@@ -9,6 +9,7 @@ pub mod crop;
 pub mod dvlp;
 pub mod edit;
 pub mod lens;
+pub mod find_server;
 pub mod library;
 pub mod list_file;
 pub mod masks;

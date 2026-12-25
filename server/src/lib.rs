@@ -198,7 +198,7 @@ impl Options {
 }
 
 /// The page's usual port.
-pub const PORT: u16 = 8740;
+pub const PORT: u16 = develop_engine::find_server::PORT;
 
 /// Run the server. Ends only with the program.
 pub fn run(o: Options) -> ! {

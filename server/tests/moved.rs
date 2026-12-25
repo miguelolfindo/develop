@@ -1,0 +1,97 @@
+//! A phone finds its server again when the address changed, tried with the real server program
+//! (on this computer only: nothing is sent to the network).
+
+use develop_engine::find_server::{NetworkAnswer, ServerNetwork, ServerPlace, ASK_PORT};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// One request; the answer's status and body.
+fn request(address: &str, method: &str, path: &str, head: &str, body: &str) -> Option<(u16, Vec<u8>)> {
+    let mut s = TcpStream::connect_timeout(&address.strip_prefix("http://")?.parse().ok()?, Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    write!(s, "{method} {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n{head}Content-Length: {}\r\n\r\n{body}", &address[7..], body.len()).ok()?;
+    let mut all = Vec::new();
+    s.read_to_end(&mut all).ok()?;
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let status = std::str::from_utf8(&all[..end]).ok()?.split(' ').nth(1)?.parse().ok()?;
+    Some((status, all[end + 4..].to_vec()))
+}
+
+/// This computer as the home network, with the servers listening at a port of the test's own.
+struct Here(u16);
+
+impl ServerNetwork for Here {
+    fn hello(&self, address: String) -> Option<Vec<u8>> {
+        request(&address, "GET", "/v1/hello", "", "").filter(|r| r.0 == 200).map(|r| r.1)
+    }
+
+    fn ask(&self, question: Vec<u8>, port: u16, _listen_ms: u32) -> Option<Vec<NetworkAnswer>> {
+        assert_eq!(port, ASK_PORT);
+        let s = UdpSocket::bind("127.0.0.1:0").ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        s.send_to(&question, ("127.0.0.1", self.0)).ok()?;
+        let mut buf = [0u8; 1024];
+        Some(s.recv_from(&mut buf).ok().map(|(n, from)| NetworkAnswer { from: from.ip().to_string(), bytes: buf[..n].to_vec() }).into_iter().collect())
+    }
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_phone_finds_its_server_again() {
+    let dir = std::env::temp_dir().join(format!("develop-moved-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("library/Trip")).unwrap();
+    // Free ports, held until all are known.
+    let held: Vec<TcpListener> = (0..2).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+    let ports: Vec<u16> = held.iter().map(|l| l.local_addr().unwrap().port()).collect();
+    let discovery = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    drop(held);
+    let start = |port: u16| {
+        let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
+            .arg("--library")
+            .arg(dir.join("library"))
+            .arg("--data")
+            .arg(dir.join("data"))
+            .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let running = Running(child);
+        let since = Instant::now();
+        while Here(discovery).hello(format!("http://127.0.0.1:{port}")).is_none() {
+            assert!(since.elapsed() < Duration::from_secs(20), "the server didn't start");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        running
+    };
+    let (old, new) = (format!("http://127.0.0.1:{}", ports[0]), format!("http://127.0.0.1:{}", ports[1]));
+
+    let server = start(ports[0]);
+    let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
+    let code = read(request(&old, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
+    let paired = read(request(&old, "POST", "/v1/pair", "", &serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
+    let place = ServerPlace::new(old.clone(), paired["library_id"].as_str().unwrap().into(), None);
+    assert!(place.answers(Arc::new(Here(discovery))) && place.address() == old);
+
+    drop(server);
+    let server = start(ports[1]);
+    place.look_again();
+    assert!(place.answers(Arc::new(Here(discovery))));
+    assert_eq!(place.address(), new);
+    // The phone needn't be paired again.
+    let key = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
+    assert_eq!(request(&new, "GET", "/v1/list?dir=", &key, "").unwrap().0, 200);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
