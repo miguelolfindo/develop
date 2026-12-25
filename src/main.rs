@@ -8675,7 +8675,7 @@ impl App {
         let add_people = targets.len() == 1;
         let response = ui.add(egui::TextEdit::singleline(&mut self.keyword_draft).id_source("keyword_draft").hint_text(hint).desired_width(f32::INFINITY));
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            let new: Vec<String> = self.keyword_draft.split(',').map(|w| w.trim().to_owned()).filter(|w| !w.is_empty()).collect();
+            let new = develop_engine::keywords::typed_keywords(&self.keyword_draft);
             if !new.is_empty() {
                 for t in &targets {
                     let mut all = self.store.keywords(t).to_vec();

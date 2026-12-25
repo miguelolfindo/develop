@@ -979,7 +979,7 @@ fn handle(s: &Arc<Server>, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "library", "search", "thumbs", "tiny", "words"] })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", develop_engine::keywords::FEATURE, "library", "search", "thumbs", "tiny", "words"] })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {

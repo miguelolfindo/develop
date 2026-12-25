@@ -312,7 +312,7 @@ pub struct OfflineMerge {
 /// What only one side changed is taken from that side. Settings changed on both are never
 /// replaced: the ones in `there` stay, and the phone's become a version beside them. Stars can't be
 /// kept twice: the newest count, or those in `there` when it isn't known which are. So do those of
-/// the version shown. Doing it again with the result, when an answer got lost on the way, changes
+/// the version shown. Of a keyword added in one place and taken off in the other, the newest counts. Doing it again with the result, when an answer got lost on the way, changes
 /// nothing.
 #[cfg_attr(feature = "phones", uniffi::export)]
 pub fn merge_offline_edit(base: Option<String>, mine: String, there: String, phone: String, now: i64) -> Result<OfflineMerge, EditsError> {
@@ -382,12 +382,14 @@ pub fn merge_offline_edit(base: Option<String>, mine: String, there: String, pho
         let before = line(&b.settings)?;
         file.versions.retain(|v| v.name != b.name || line(&v.settings).is_ok_and(|now| now != before));
     }
-    for (file, base, mine) in [(&mut file.keywords, &base.keywords, &mine.keywords), (&mut file.people, &base.people, &mine.people)] {
-        file.retain(|w| mine.contains(w) || !base.contains(w));
-        for w in mine {
-            if !base.contains(w) && !file.contains(w) {
-                file.push(w.clone());
-            }
+    let (keywords, changes) = crate::keywords::merged((&file.keywords, &file.other), (&mine.keywords, &mine.other), Some(&base.keywords));
+    file.keywords = keywords;
+    file.other = crate::keywords::without_changes(file.other);
+    file.other.extend(changes);
+    file.people.retain(|w| mine.people.contains(w) || !base.people.contains(w));
+    for w in &mine.people {
+        if !base.people.contains(w) && !file.people.contains(w) {
+            file.people.push(w.clone());
         }
     }
     if mine.star != base.star && file.star == base.star {

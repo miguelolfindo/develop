@@ -8,6 +8,7 @@ pub mod credits;
 pub mod crop;
 pub mod dvlp;
 pub mod edit;
+pub mod keywords;
 pub mod lens;
 pub mod find_server;
 pub mod library;

@@ -313,9 +313,20 @@ impl ServerCopy {
     }
 
     /// An edit of one of the server's photos was made here (`edits`: its edit file as it is now),
-    /// so searches go by it at once.
+    /// so searches go by it at once. A keyword that was taken off doesn't come back as an automatic
+    /// one: it is refused too (see `refuse`).
     pub fn edited(&self, path: String, edits: String) {
-        let _ = self.list.lock().unwrap().put_mine(&path, &Words::of(crate::dvlp::parse_sidecar(&edits)));
+        let now = Words::of(crate::dvlp::parse_sidecar(&edits));
+        let mut list = self.list.lock().unwrap();
+        if let Some(p) = list.get(&path).filter(|p| !p.automatic.is_empty()) {
+            let before = list.mine().remove(&path).map_or(p.keywords, |w| w.keywords);
+            let shown = |words: &[String]| besides(&p.automatic, words).map(|a| a.word.clone()).collect::<Vec<_>>();
+            let was = shown(&before);
+            for word in shown(&now.keywords).into_iter().filter(|w| !was.contains(w)) {
+                let _ = list.refuse(&path, &word);
+            }
+        }
+        let _ = list.put_mine(&path, &now);
     }
 
     /// The server took that edit. (From when its list has it, that is what counts.)
@@ -324,7 +335,7 @@ impl ServerCopy {
     }
 
     /// The words Develop found by looking at this photo, without those it has as keywords, to show
-    /// apart from them. To make one a keyword, add it to the photo's keywords like any other.
+    /// apart from them. To make one a keyword, add it like any other (`add_keywords`).
     pub fn automatic(&self, path: String) -> Vec<Automatic> {
         let list = self.list.lock().unwrap();
         let Some(p) = list.get(&path) else { return Vec::new() };
@@ -332,8 +343,8 @@ impl ServerCopy {
         besides(&p.automatic, &keywords).cloned().collect()
     }
 
-    /// Take an automatic word off a photo for good; also when a keyword is taken off that is an
-    /// automatic word too. The server is told with `refused`.
+    /// Take an automatic word off a photo for good. The server is told with `refused`. (For a
+    /// keyword that is taken off, `edited` does this by itself.)
     pub fn refuse(&self, path: String, word: String) {
         let _ = self.list.lock().unwrap().refuse(&path, &word);
     }
@@ -667,6 +678,13 @@ mod tests {
         assert_eq!(read_refused(&told), HashMap::from([("p/a.jpg".to_owned(), vec!["dog".to_owned()])]));
         c.refused_sent(told);
         assert_eq!(c.refused(), None);
+        // Kept as a keyword, then taken off again: gone from both, and the server is told.
+        let file = crate::keywords::add_keywords(crate::phone::read_edits(crate::dvlp::starting_file(0.0, false)).unwrap(), "Sea, beach".into());
+        c.edited("p/a.jpg".into(), crate::phone::write_edits(file.clone()).unwrap());
+        assert_eq!(c.refused(), None);
+        c.edited("p/a.jpg".into(), crate::phone::write_edits(crate::keywords::take_off_keyword(file, "beach".into())).unwrap());
+        assert!(!words(&c).contains(&"beach".to_owned()));
+        assert!(c.refused().unwrap().contains("beach"));
         // As a line of text and back.
         assert_eq!(Photo::read_line(&photo.line("p/a.jpg")).unwrap().1.automatic, photo.automatic);
     }

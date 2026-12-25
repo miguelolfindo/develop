@@ -357,7 +357,10 @@ the open photo (or the selected photos; the name at the top of the panel says wh
   one per line.
 - **People:** the named people in the photo. **×** takes someone off it (a wrong match).
 
-Keywords are kept in the photo's `.dvlp` file, so they travel with it.
+Keywords are kept in the photo's `.dvlp` file, so they travel with it. The file also remembers when each
+was added or taken off, so one you take off isn't brought back by a phone that still had it. If the same
+keyword is added in one place and taken off in another, the newest change counts. For this, Develop,
+Develop server and the phone app must all be up to date.
 
 #### Automatic keywords
 

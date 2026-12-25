@@ -610,6 +610,12 @@ impl Store {
         if words.as_slice() == self.keywords(photo) {
             return;
         }
+        // (When each was added or taken off, so phones that had it go by that.)
+        let mut lines = self.other.remove(photo).unwrap_or_default();
+        develop_engine::keywords::note_change(&mut lines, self.keywords(photo), &words);
+        if !lines.is_empty() {
+            self.other.insert(photo.to_path_buf(), lines);
+        }
         match words.is_empty() {
             true => self.keywords.remove(photo),
             false => self.keywords.insert(photo.to_path_buf(), words),
@@ -1334,6 +1340,35 @@ people	Jane
         again.load_folder(&dir);
         again.set_keywords(&photo, vec!["beach".into()]);
         assert!(said(&mut again).1 > time);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A keyword taken off is remembered in the photo's file, also when nothing else is left in
+    /// it, so a phone that still has it doesn't bring it back.
+    #[test]
+    fn a_keyword_taken_off_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("develop-keyword-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        std::fs::write(&photo, b"raw").unwrap();
+        let mut store = Store::load();
+        store.file = None;
+        store.load_folder(&dir);
+        store.set_keywords(&photo, vec!["beach".into()]);
+        store.flush(true);
+        let phone = std::fs::read_to_string(sidecar_path(&photo)).unwrap();
+        store.set_keywords(&photo, vec![]);
+        store.flush(true);
+        assert_eq!(apply_phone_edit(&photo, &phone, "Phone", now_seconds() + 10), TakenIn::Now);
+        assert!(store.reload_sidecar(&photo));
+        assert!(store.keywords(&photo).is_empty());
+        // Added here again: that is newer than the phone's.
+        store.set_keywords(&photo, vec!["Beach".into()]);
+        store.flush(true);
+        assert_eq!(apply_phone_edit(&photo, &phone, "Phone", now_seconds() + 20), TakenIn::Now);
+        store.reload_sidecar(&photo);
+        assert_eq!(store.keywords(&photo), ["Beach".to_owned()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

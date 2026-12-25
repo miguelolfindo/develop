@@ -331,7 +331,8 @@ pub struct Sidecar {
     pub checks: Checks,
     /// Lines this version doesn't know (written by a newer Develop or by Develop mobile): kept
     /// as they are, in order. The version 2 lines read below (`named`, `source`, `history`,
-    /// `lr`) are kept here too, so every writer carries them over as they are.
+    /// `lr`) are kept here too, so every writer carries them over as they are; so are the
+    /// `keyword` lines, which say when each keyword was added or taken off (keywords.rs).
     pub other: Vec<String>,
     /// Version 2 (see `named_line`): keys in the `named` line this version doesn't know.
     pub named_extra: Vec<(String, String)>,
@@ -504,7 +505,19 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
     out
 }
 
-/// Lines either side doesn't know, ours first, each once.
+/// The lines about keywords once a phone's file is taken in: the newest change to each counts
+/// (see keywords.rs).
+fn keywords_of(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
+    let (words, changes) = crate::keywords::merged((&mine.keywords, &mine.other), (&theirs.keywords, &theirs.other), None);
+    let mut lines = Vec::new();
+    if !words.is_empty() {
+        lines.push(format!("keywords\t{}", words.join("\t")));
+    }
+    lines.extend(changes);
+    lines
+}
+
+/// Lines either side doesn't know, ours first, each once. (Not those of `keywords_of`.)
 fn other_lines(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
     let mut out = mine.other.clone();
     for l in &theirs.other {
@@ -512,7 +525,7 @@ fn other_lines(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
             out.push(l.clone());
         }
     }
-    out
+    crate::keywords::without_changes(out)
 }
 
 /// A photo's edit as it opens before anyone edits it: Temperature at `kelvin` (0 = as shot,
@@ -591,7 +604,7 @@ pub fn read_file(file: &Path) -> Result<Option<String>, String> {
 }
 
 /// Whether `text` is an edit file Develop can use: the header, then settings (or at least a
-/// rating, keywords or versions). What Develop mobile sends the server must be one.
+/// rating, keywords, versions, or a keyword taken off). What Develop mobile sends the server must be one.
 pub fn is_edit_file(text: &str) -> bool {
     if !matches!(text.lines().next().map(str::trim_end), Some(SIDECAR_HEADER | SIDECAR_HEADER_V2)) {
         return false;
@@ -600,14 +613,14 @@ pub fn is_edit_file(text: &str) -> bool {
     if unreadable(text) {
         return false;
     }
-    side.saved.is_some() || side.rating > 0 || side.stars_cleared || !side.keywords.is_empty() || !side.versions.is_empty()
+    side.saved.is_some() || side.rating > 0 || side.stars_cleared || !side.keywords.is_empty() || !side.versions.is_empty() || crate::keywords::any_change(&side.other)
 }
 
 /// A photo's edit file with an edit made on a phone taken in: the phone's settings become the
 /// photo's; every device's edit is kept as a version named after that device (`here` is this
 /// computer's name): what the photo had here before, and the phone's, each replacing that
 /// device's earlier version. Stars given or taken off on the phone are the photo's, unless they
-/// were changed here later (see `stars_of`); keywords given there are added; a `phone` line
+/// were changed here later (see `stars_of`); so with each keyword added or taken off; a `phone` line
 /// says which phone and when. None when `ours` already holds this phone edit or a newer one.
 pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64, here: &str) -> Option<String> {
     let mine = parse_sidecar(ours);
@@ -624,10 +637,7 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
     lines.extend(stars_of(&mine, &theirs, false));
-    let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
-    if !keywords.is_empty() {
-        lines.push(format!("keywords\t{}", keywords.join("\t")));
-    }
+    lines.extend(keywords_of(&mine, &theirs));
     if !mine.people.is_empty() {
         lines.push(format!("people\t{}", mine.people.join("\t")));
     }
@@ -723,10 +733,7 @@ fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
         lines.push(format!("settings\t{}", saved_fields(s)));
     }
     lines.extend(stars_of(mine, theirs, true));
-    let keywords = clean_words(mine.keywords.iter().chain(&theirs.keywords).cloned());
-    if !keywords.is_empty() {
-        lines.push(format!("keywords\t{}", keywords.join("\t")));
-    }
+    lines.extend(keywords_of(mine, theirs));
     if !mine.people.is_empty() {
         lines.push(format!("people\t{}", mine.people.join("\t")));
     }
