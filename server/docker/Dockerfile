@@ -12,6 +12,8 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 COPY develop-server /opt/develop/develop-server
+# For automatic keywords, when the server looks at photos itself (CLIP, MIT licence).
+COPY models /opt/develop/models
 RUN chmod 755 /opt/develop/develop-server && mkdir -p /library /data
 # Photo folders can be mounted anywhere (a file server's container setup asks where); the server
 # finds them. Its own data (copies, paired phones, phone edits) goes in /data: mount a folder

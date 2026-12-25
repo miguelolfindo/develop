@@ -308,8 +308,8 @@ number in its corner; their own cards appear in the filmstrip.
 
 ### Search
 
-Type in the box at the top of the filmstrip. Every word must appear in a photo's keywords, the
-names of the people in it, or its file name. Accents need not be typed: *jose* also finds José.
+Type in the box at the top of the filmstrip. Every word must appear in a photo's keywords (its own or
+[automatic](#automatic-keywords) ones), the names of the people in it, or its file name. Accents need not be typed: *jose* also finds José.
 
 - **This folder** searches the photos of the open folder.
 - Click it to switch to **Library**: every [library](#the-library) folder at once. Photos whose
@@ -358,6 +358,36 @@ the open photo (or the selected photos; the name at the top of the panel says wh
 - **People:** the named people in the photo. **×** takes someone off it (a wrong match).
 
 Keywords are kept in the photo's `.dvlp` file, so they travel with it.
+
+#### Automatic keywords
+
+With Develop server you can have keywords found for your whole library: words for what is in each photo,
+such as *beach*, *dog* or *birthday*, so a search finds photos nobody gave keywords to. They are off until
+you turn them on. The server's page asks the first time you open it, and you can change your answer there
+under **Setup > Automatic keywords**. Update both Develop and Develop server to use them.
+
+They are kept apart from your own keywords, on the server, and your photos and their `.dvlp` files aren't
+changed. In **KEYWORDS** they are listed under **Automatic**:
+
+- **Click a word** to make it the photo's own keyword.
+- **Click ×** beside it if it is wrong. It is taken off that photo and doesn't come back by itself, though it
+  may still be offered under **Suggested**. Taking an own keyword off a photo keeps it from coming back as
+  an automatic one too.
+- With several photos selected, both work on all of them that have the word.
+
+**How sure the words are.** Each word is either *very likely* or *likely*; hover it to see which. A likely
+one also has a **?** after it. At first you get only the very likely ones. In a test on 180 varied photos
+more than nine in ten of those were right, and about half of the photos got one. With **More words** on the
+server's page you get the likely ones too: about eight in ten of all words were right, and about three in
+four photos got some. How well it does depends on your photos.
+
+**Your own words.** Under **Words to look for** on the server's page you can put your own list in place of
+the built-in one, a word or short phrase a line, in English. All photos are then looked at again.
+
+**Which machine does the work.** Your computers do it while Develop is open on them, with what they learned
+about your photos for searching by description, so it takes them little extra time. When none has done any
+for ten minutes, the server looks at the photos itself, one at a time and only while it isn't busy, or not at
+all if you told it to leave the work to your computers. Everything happens on your own machines.
 
 ### The library
 

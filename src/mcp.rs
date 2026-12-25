@@ -711,10 +711,11 @@ impl Server {
                             .filter(|p| self.store.rating(p) >= min_rating)
                             .collect();
                         photos.sort();
-                        let mut found: Vec<PathBuf> = photos.iter().filter(|p| crate::filmstrip::matches_search(&query, p, &self.store)).cloned().collect();
+                        let library = crate::library::Library::load();
+                        let automatic: Vec<Vec<String>> = library.automatic_of(&photos).into_iter().map(|all| all.into_iter().map(|a| a.word).collect()).collect();
+                        let mut found: Vec<PathBuf> = photos.iter().enumerate().filter(|(i, p)| crate::filmstrip::matches_search(&query, p, &self.store, automatic.get(*i).map_or(&[], |a| a))).map(|(_, p)| p.clone()).collect();
                         let by_words = found.len();
                         if crate::clip::available() {
-                            let library = crate::library::Library::load();
                             let cache = library.pictures.lock().map(|p| p.all()).unwrap_or_default();
                             let started = std::time::Instant::now();
                             let mut pictures = Vec::new();
@@ -764,7 +765,7 @@ impl Server {
                     "count": found.len(),
                     "shown": rows.len(),
                     "photos": rows,
-                    "how_to_read": "Photos whose keywords, people or file name contain every word come first (matched: keyword, person or file name); then photos whose content fits the description best, by an image-understanding model (matched: content), best first. Content matches are suggestions: check them with render_preview if you can see images.",
+                    "how_to_read": "Photos whose keywords (their own, or those Develop server found automatically), people or file name contain every word come first (matched: keyword, person or file name); then photos whose content fits the description best, by an image-understanding model (matched: content), best first. Content matches are suggestions: check them with render_preview if you can see images.",
                 }))
             }
             "set_keywords" => {

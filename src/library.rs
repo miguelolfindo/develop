@@ -503,6 +503,7 @@ fn look_in(shared: &Mutex<Shared>, changed: Vec<PathBuf>) -> bool {
 pub struct ServerList {
     shared: Arc<Mutex<Shared>>,
     file: Arc<Mutex<ListFile>>,
+    pictures: Arc<Mutex<crate::clip::Pictures>>,
 }
 
 static SERVER_LIST: Mutex<Option<ServerList>> = Mutex::new(None);
@@ -526,6 +527,8 @@ impl ServerList {
         let clock = develop_engine::clock::server_says(page.now);
         let mut unread = Vec::new();
         let mut look: std::collections::HashSet<PathBuf> = Default::default();
+        // Automatic keywords taken off here that the server doesn't know of yet stay off.
+        let refused = self.file.lock().map(|f| f.refused()).unwrap_or_default();
         // (A thousand at a time, so the window never waits long for the list.)
         for part in page.changes.chunks(1000) {
             let Ok(mut s) = self.shared.lock() else { return unread };
@@ -534,7 +537,7 @@ impl ServerList {
                 match change {
                     Change::Photo(rel, theirs) => {
                         let Some(path) = here(rel) else { continue };
-                        let mut theirs = theirs.clone();
+                        let mut theirs = develop_engine::list_file::without(theirs, refused.get(&path.display().to_string()));
                         // Times are in seconds here.
                         (theirs.stamp.1, theirs.stamp.2) = (theirs.stamp.1 / 1000, theirs.stamp.2 / 1000);
                         if !theirs.shot_read {
@@ -565,6 +568,43 @@ impl ServerList {
             let _ = file.set_note("server", server).and_then(|()| file.set_note("at", &page.at)).and_then(|()| file.set_note("clock", &clock.to_string()));
         }
         unread
+    }
+
+    pub fn revision(&self) -> u64 {
+        crate::freeze::lock(&self.shared, "the library index").map(|s| s.revision).unwrap_or(0)
+    }
+
+    /// The automatic keywords of those of these photos that have some.
+    pub fn automatic_words<'a>(&self, photos: impl Iterator<Item = &'a Path>) -> HashMap<PathBuf, Vec<String>> {
+        let Ok(s) = crate::freeze::lock(&self.shared, "the library index") else { return HashMap::new() };
+        let words = |p: &Path| s.list.photos().get(p).filter(|x| !x.automatic.is_empty()).map(|x| x.automatic.iter().map(|a| a.word.clone()).collect());
+        photos.filter_map(|p| Some((p.to_path_buf(), words(p)?))).collect()
+    }
+
+    /// The automatic keywords taken off photos here that the server is to be told of, by where the
+    /// photo is on this computer.
+    pub fn refused(&self) -> HashMap<String, Vec<String>> {
+        self.file.lock().map(|f| f.refused()).unwrap_or_default()
+    }
+
+    pub fn refused_sent(&self, sent: &HashMap<String, Vec<String>>) {
+        if let Ok(mut file) = self.file.lock() {
+            let _ = file.refused_sent(sent);
+        }
+    }
+
+    /// The numbers this computer has of these photos, looked at for searching by description
+    /// (empty for one that can't be opened, none for one not looked at yet). By name, size and
+    /// date.
+    pub fn numbers(&self, photos: &[(String, u64, u64)]) -> Vec<Option<Vec<f32>>> {
+        let Ok(pictures) = self.pictures.lock() else { return vec![None; photos.len()] };
+        photos
+            .iter()
+            .map(|(name, size, changed)| {
+                let key = crate::people::key_of(name, *size, *changed);
+                pictures.get(&key).cloned().or_else(|| pictures.is_unreadable(&key).then(Vec::new))
+            })
+            .collect()
     }
 
     /// Folders where something changed on this computer since this was last asked.
@@ -715,7 +755,7 @@ impl Library {
     /// This is the library in the window: what Develop server knows goes into it.
     pub fn follow_server(&self) {
         if let Ok(mut current) = SERVER_LIST.lock() {
-            *current = Some(ServerList { shared: self.shared.clone(), file: self.file.clone() });
+            *current = Some(ServerList { shared: self.shared.clone(), file: self.file.clone(), pictures: self.pictures.clone() });
         }
     }
 
@@ -1388,6 +1428,46 @@ impl Library {
         }
     }
 
+    /// Goes up when something in the list changes.
+    pub fn revision(&self) -> u64 {
+        crate::freeze::lock(&self.shared, "the library index").map(|s| s.revision).unwrap_or(0)
+    }
+
+    /// The automatic keywords of a photo (see Develop server), without those among its own.
+    pub fn automatic(&self, photo: &Path) -> Vec<develop_engine::library::Automatic> {
+        self.automatic_of(std::slice::from_ref(&photo.to_path_buf())).pop().unwrap_or_default()
+    }
+
+    pub fn automatic_of(&self, photos: &[PathBuf]) -> Vec<Vec<develop_engine::library::Automatic>> {
+        let Ok(s) = crate::freeze::lock(&self.shared, "the library index") else { return Vec::new() };
+        let of = |p: &Photo| develop_engine::library::besides(&p.automatic, &p.keywords).cloned().collect();
+        photos.iter().map(|p| s.list.photos().get(p).map(of).unwrap_or_default()).collect()
+    }
+
+    /// Take an automatic keyword off these photos for good, where they have it. Develop server is
+    /// told when it can be.
+    pub fn refuse(&self, photos: &[PathBuf], word: &str) {
+        let mut off = Vec::new();
+        if let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") {
+            for p in photos {
+                if s.list.photos().get(p).is_some_and(|x| x.automatic.iter().any(|a| a.word.eq_ignore_ascii_case(word))) {
+                    s.list.change(p, |x| x.automatic.retain(|a| !a.word.eq_ignore_ascii_case(word)));
+                    off.push(p.display().to_string());
+                }
+            }
+            s.revision += !off.is_empty() as u64;
+        }
+        if !off.is_empty() {
+            // (The list's file may be busy for a moment, and the window doesn't wait for it.)
+            let (file, word) = (self.file.clone(), word.to_owned());
+            std::thread::spawn(move || {
+                if let Ok(mut file) = file.lock() {
+                    off.iter().for_each(|p| drop(file.refuse(p, &word)));
+                }
+            });
+        }
+    }
+
     /// Note the names of the people in a photo in the index (its other tags as they were).
     pub fn note_people(&self, photo: &Path, people: &[String]) {
         if let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") {
@@ -1576,7 +1656,7 @@ mod tests {
         let (size, time, _) = photos.iter().find(|l| l.path.ends_with("kept.jpg")).unwrap().stamp;
         shared.list.put(top.join("c/gone.jpg"), Photo::default());
         shared.list.changes();
-        let l = ServerList { shared: Arc::new(Mutex::new(shared)), file: Arc::new(Mutex::new(ListFile::in_memory())) };
+        let l = ServerList { shared: Arc::new(Mutex::new(shared)), file: Arc::new(Mutex::new(ListFile::in_memory())), pictures: Default::default() };
         let here = |rel: &str| rel.strip_prefix("photos/").map(|r| r.split('/').fold(top.clone(), |p, part| p.join(part)));
         let theirs = |stamp: Stamp, shot_read: bool| Photo { stamp, taken: "2026:01:01 10:00:00".into(), rating: 4, edited: Some(true), people: vec!["Ana".into()], shot_read, camera: "SONY A".into(), ..Default::default() };
         let page = Page {

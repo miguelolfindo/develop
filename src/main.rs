@@ -763,7 +763,7 @@ fn main() -> eframe::Result<()> {
                     let took = started.elapsed().as_millis();
                     let score = phrase.as_ref().map(|p| clip::similarity(p, &e)).unwrap_or(0.0);
                     let words: Vec<String> = clip::suggest(&e).unwrap_or_default().iter().map(|(w, s)| format!("{w} {s:.3}")).collect();
-                    let mut all: Vec<(String, f32)> = clip::vocabulary_embeddings().unwrap_or_default().iter().map(|(w, v)| (w.clone(), clip::similarity(v, &e))).collect();
+                    let mut all: Vec<(String, f32)> = develop_engine::auto_words::built_in().iter().map(|w| (w.text.clone(), clip::similarity(&w.numbers, &e))).collect();
                     all.sort_by(|a, b| b.1.total_cmp(&a.1));
                     let mut sorted: Vec<f32> = all.iter().map(|x| x.1).collect();
                     sorted.sort_by(f32::total_cmp);
@@ -1477,6 +1477,9 @@ struct App {
     library_was_indexing: bool,
     /// Keyword suggestions for the open photo (CLIP), worked out in the background.
     suggestions: Option<(PathBuf, Vec<(String, f32)>)>,
+    /// The automatic keywords of the photos the Keywords section works on, with how many of them
+    /// have each; for the library's revision they were gathered at.
+    automatic: (u64, Vec<PathBuf>, Vec<(develop_engine::library::Automatic, usize)>),
     suggest_job: Option<(PathBuf, Receiver<Vec<(String, f32)>>)>,
     /// The keyword being typed in the Keywords section.
     keyword_draft: String,
@@ -1747,6 +1750,7 @@ impl App {
             auto_wb_note: None,
             keyword_draft: String::new(),
             suggestions: None,
+            automatic: Default::default(),
             suggest_job: None,
             // Read in the background (see Starting): the window shows the start-up box at once.
             library: library::Library::empty(),
@@ -8642,6 +8646,23 @@ impl App {
                 }
             });
         }
+        let mut mine = None;
+        let mut refuse = None;
+        self.automatic_keywords(ui, &targets, &mut mine, &mut refuse);
+        if let Some(w) = mine {
+            for t in &targets {
+                if self.library.automatic(t).iter().any(|a| a.word == w) {
+                    let mut all = self.store.keywords(t).to_vec();
+                    all.push(w.clone());
+                    self.store.set_keywords(t, all);
+                    self.library.note(t, self.store.rating(t), self.store.keywords(t), self.store.people(t));
+                }
+            }
+        }
+        // (A keyword taken off doesn't come back as an automatic one.)
+        if let Some(w) = remove.as_ref().or(refuse.as_ref()) {
+            self.library.refuse(&targets, w);
+        }
         if let Some(w) = remove {
             for t in &targets {
                 let kept: Vec<String> = self.store.keywords(t).iter().filter(|x| !x.eq_ignore_ascii_case(&w)).cloned().collect();
@@ -8670,6 +8691,51 @@ impl App {
             self.keyword_suggestions(ui, &targets[0]);
             self.photo_people(ui, &targets[0]);
         }
+    }
+
+    /// The keywords Develop server's looking found for these photos, which aren't theirs: a click
+    /// on one makes it a keyword (`mine`), × takes it off for good (`refuse`).
+    fn automatic_keywords(&mut self, ui: &mut egui::Ui, targets: &[PathBuf], mine: &mut Option<String>, refuse: &mut Option<String>) {
+        let revision = self.library.revision();
+        if self.automatic.0 != revision || self.automatic.1 != targets {
+            let mut all: Vec<(develop_engine::library::Automatic, usize)> = Vec::new();
+            for a in self.library.automatic_of(targets).into_iter().flatten() {
+                match all.iter_mut().find(|(x, _)| x.word == a.word) {
+                    // (As sure as the least sure of them.)
+                    Some((x, n)) => (x.sure, *n) = (x.sure.min(a.sure), *n + 1),
+                    None => all.push((a, 1)),
+                }
+            }
+            all.sort_by(|a, b| b.1.cmp(&a.1));
+            all.truncate(30);
+            self.automatic = (revision, targets.to_vec(), all);
+        }
+        if self.automatic.2.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.label(ui::dim("Automatic", 11.5)).on_hover_text("Found by looking at the photo. Searches find them like your own keywords, but they aren't in your edit files.");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
+            for (a, n) in &self.automatic.2 {
+                let some = if targets.len() > 1 && *n < targets.len() { format!(" ({n} of {})", targets.len()) } else { String::new() };
+                let sure = if a.sure >= develop_engine::library::VERY_LIKELY { "" } else { "?" };
+                let hover = format!("{} right. Click to make it {} own keyword.", a.how_sure(), if targets.len() > 1 { "these photos'" } else { "the photo's" });
+                let text = format!("{}{sure}{some}", a.word);
+                // (The × stays beside its word.)
+                let wide = ui.painter().layout_no_wrap(text.clone(), theme::font(11.5), egui::Color32::WHITE).size().x + 40.0;
+                if wide > ui.available_size_before_wrap().x {
+                    ui.end_row();
+                }
+                if ui::button(ui, &text, egui::vec2(0.0, 20.0), ui::Look::secondary(), theme::font(11.5), None).on_hover_text(hover).clicked() {
+                    *mine = Some(a.word.clone());
+                }
+                if ui::button(ui, "×", egui::vec2(20.0, 20.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text("Not right: take it off, and keep it off").clicked() {
+                    *refuse = Some(a.word.clone());
+                }
+                ui.add_space(4.0);
+            }
+        });
     }
 
     /// The photos the Keywords section works on: those picked in the People view while it is
@@ -8724,7 +8790,9 @@ impl App {
             });
             self.suggest_job = Some((photo.to_path_buf(), rx));
         }
-        let have = self.store.keywords(photo).to_vec();
+        let mut have = self.store.keywords(photo).to_vec();
+        // (Those found automatically are above already.)
+        have.extend(self.automatic.2.iter().map(|(a, _)| a.word.clone()));
         let list: Vec<(String, f32)> = match &self.suggestions {
             Some((p, s)) if p == photo => s.iter().filter(|(w, _)| !have.iter().any(|h| h.eq_ignore_ascii_case(w))).cloned().collect(),
             _ => Vec::new(),

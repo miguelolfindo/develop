@@ -127,6 +127,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Keywords and search:** add keywords (Develop suggests them from what is in the photo; you
   click to accept), and search a folder or your whole library by keyword, person, file name or a
   description such as "people eating noodles".
+- **Automatic keywords**, if you turn them on: Develop server and your computers note what is in your photos, so
+  searches find those nobody gave keywords to. They stay apart from your own keywords until you accept one.
 - **Library and people:** add folders to the library; Develop recognises faces across it and
   groups them into people you name. A People view shows each person's photos with their face
   outlined (as whole photos or face close-ups), lets you fix mistakes by dragging, offers possible
@@ -382,7 +384,8 @@ full text.
   `models/LICENSE-CLIP.txt`).
 - User interface: [egui / eframe](https://github.com/emilk/egui); GPU:
   [wgpu](https://github.com/gfx-rs/wgpu); ONNX inference:
-  [ort](https://github.com/pykeio/ort).
+  [ort](https://github.com/pykeio/ort), and on the server
+  [tract](https://github.com/sonos/tract) (MIT or Apache-2.0).
 - In the phone apps: [UniFFI](https://github.com/mozilla/uniffi-rs) (MPL-2.0); on Android also
   [Java Native Access](https://github.com/java-native-access/jna) (Apache-2.0),
   [Android Jetpack](https://developer.android.com/jetpack/androidx) with Compose,

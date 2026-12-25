@@ -29,6 +29,7 @@
 //!   changed, taken, camera, lens}]}`: folders where something changed, and what the computer has
 //!   read from photos already, so the server need not read them itself. `changed` is in seconds.
 //!   Only photos the server knows and hasn't read, and only when they are the same file.
+//!   `words=1`: with the photos' automatic keywords (see auto_words.rs).
 //! - `updating`: the library is being looked through, so there may be more to find shortly. Names
 //!   and keywords come first; dates, cameras and lenses can take a while the first time.
 //!
@@ -49,6 +50,8 @@ use develop_engine::library::{Choices, Library, Photo, Stamp, Tag, Words};
 use develop_engine::list_file::ListFile;
 use develop_engine::search::Asked;
 use develop_engine::{dvlp, files};
+
+use crate::auto_words::{AutoWords, FoundThere};
 
 /// A search looks through the library again when the last time ended longer ago than this.
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
@@ -119,6 +122,8 @@ pub struct Search {
     asks: Mutex<Asks>,
     signal: Condvar,
     updating: AtomicBool,
+    /// Words found by looking at the photos. (Never locked while it waits for `file` or `index`.)
+    pub words: AutoWords,
 }
 
 impl Search {
@@ -141,7 +146,7 @@ impl Search {
             }
         }
         let asks = Asks { all: true, ..Default::default() };
-        Search { file: Mutex::new(file), index: Mutex::new(index), newer: Default::default(), dates: Default::default(), looked: Mutex::new(None), asks: Mutex::new(asks), signal: Condvar::new(), updating: AtomicBool::new(true) }
+        Search { file: Mutex::new(file), index: Mutex::new(index), newer: Default::default(), dates: Default::default(), looked: Mutex::new(None), asks: Mutex::new(asks), signal: Condvar::new(), updating: AtomicBool::new(true), words: AutoWords::new(data) }
     }
 
     /// Someone is searching: have the folders that changed looked at, and the whole library if
@@ -188,11 +193,76 @@ impl Search {
         self.keep();
     }
 
+    /// Go through the whole list for what the automatic keywords are now (they were turned on or
+    /// off, say).
+    pub fn apply_words(&self) {
+        // (One after the other: the last one goes by the settings as they are then.)
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock();
+        let photos: Vec<(String, Photo)> = self.index.lock().unwrap().photos().iter().map(|(k, p)| (k.clone(), Photo { stamp: p.stamp, ..Default::default() })).collect();
+        for part in photos.chunks(1000) {
+            let words: Vec<_> = part.iter().map(|(k, p)| (k, p.stamp, self.words.of(k, p))).collect();
+            let mut index = self.index.lock().unwrap();
+            for (k, stamp, words) in words {
+                if index.photos().get(k).is_some_and(|p| p.stamp == stamp && p.automatic != words) {
+                    index.change(k, |p| p.automatic = words);
+                }
+            }
+        }
+        self.keep();
+    }
+
+    /// Words found in photos that are still as they were then.
+    pub fn found_words(&self, list: &str, found: Vec<FoundThere>, by_computer: bool) -> bool {
+        let there: Vec<(FoundThere, Photo)> = {
+            let index = self.index.lock().unwrap();
+            found.into_iter().filter_map(|f| index.photos().get(&f.path).filter(|p| (p.stamp.0, p.stamp.1 / 1000) == (f.size, f.changed)).cloned().map(|p| (f, p))).collect()
+        };
+        if !self.words.put(list, there.iter().map(|(f, p)| (f.path.as_str(), p, f.words.clone())).collect(), by_computer) {
+            return false;
+        }
+        self.renew_words(there.into_iter().map(|(f, _)| f.path));
+        true
+    }
+
+    fn renew_words(&self, paths: impl Iterator<Item = String>) {
+        for path in paths {
+            let Some(p) = self.photo(&path) else { continue };
+            let words = self.words.of(&path, &p);
+            self.index.lock().unwrap().change(&path, |now| if now.stamp == p.stamp { now.automatic = words });
+        }
+        self.keep();
+    }
+
+    /// Someone took these automatic keywords off photos.
+    pub fn refuse_words(&self, refused: HashMap<String, Vec<String>>) {
+        for (path, words) in &refused {
+            if let Some(p) = self.photo(path) {
+                self.words.refuse(path, &p, words);
+            }
+        }
+        self.renew_words(refused.into_keys());
+    }
+
+    pub fn photo(&self, path: &str) -> Option<Photo> {
+        self.index.lock().unwrap().photos().get(path).cloned()
+    }
+
+    /// Do something with all photos.
+    pub fn with_photos<T>(&self, act: impl FnOnce(&HashMap<String, Photo>) -> T) -> T {
+        act(self.index.lock().unwrap().photos())
+    }
+
     /// Look through the library again now (the folders phones may see have changed, for one).
     pub fn look_again(&self) {
         self.updating.store(true, Ordering::Relaxed);
         self.asks.lock().unwrap().all = true;
         self.signal.notify_all();
+    }
+
+    /// The whole library is about to be looked through, or is.
+    pub fn updating_all(&self) -> bool {
+        self.looked.lock().unwrap().is_none()
     }
 
     pub fn updating(&self) -> bool {
@@ -213,6 +283,9 @@ impl Search {
 
     /// Look through the library, whenever asked, for as long as the server runs.
     pub fn work(&self, around: &Around) {
+        if self.words.on() {
+            self.apply_words();
+        }
         loop {
             let all = {
                 let mut asks = self.asks.lock().unwrap();
@@ -295,6 +368,9 @@ impl Search {
             });
             self.keep();
         }
+        if all {
+            self.with_photos(|p| self.words.tidy(p.iter()));
+        }
         self.looked_at(all, changed);
     }
 
@@ -318,6 +394,14 @@ impl Search {
         // The file's date until the photo is read, or for good when it doesn't say.
         let mut now = Photo::renewed(known.as_ref(), stamp, || words, || files::date_text((photo.changed / 1000) as i64));
         now.raw = files::is_raw(Path::new(&photo.name));
+        // A keyword someone took off doesn't come back as an automatic one.
+        if let Some(k) = known.as_ref().filter(|k| !k.automatic.is_empty()) {
+            let off: Vec<String> = k.automatic.iter().map(|a| a.word.clone()).filter(|w| has(&k.keywords, w) && !has(&now.keywords, w)).collect();
+            if !off.is_empty() {
+                self.words.refuse(path, &now, &off);
+            }
+        }
+        now.automatic = self.words.of(path, &now);
         self.index.lock().unwrap().put(path.to_owned(), now);
         // Perhaps a computer has taken a phone's edit in.
         if self.newer.lock().unwrap().contains_key(path) {
@@ -385,8 +469,8 @@ impl Search {
     }
 
     /// A page of the list, for the copy a phone or computer keeps (see `ListFile::page`). `look`:
-    /// someone is searching there.
-    pub fn page(&self, since: &str, view: &str, look: bool, shown: &dyn Fn(&str) -> bool) -> Result<String, String> {
+    /// someone is searching there; `words`: it knows automatic keywords.
+    pub fn page(&self, since: &str, view: &str, look: bool, words: bool, shown: &dyn Fn(&str) -> bool) -> Result<String, String> {
         if look {
             self.freshen();
         }
@@ -394,7 +478,7 @@ impl Search {
         let shown = once_each(shown);
         let mut file = self.file.lock().unwrap();
         let newer = self.newer.lock().unwrap().clone();
-        file.page(since, view, PAGE, &|p| shown(folder_of(p)), &|p| newer.get(p).cloned(), updating).map_err(|e| e.to_string())
+        file.page(since, view, PAGE, &|p| shown(folder_of(p)), &|p| newer.get(p).cloned(), words, updating).map_err(|e| e.to_string())
     }
 
     /// What the photos phones may see offer to choose from, and their folders.
@@ -413,6 +497,10 @@ impl Search {
         let here = |k: &String| (folder_only.is_empty() || inside(folder_of(k), folder_only)) && shown(folder_of(k));
         self.index.lock().unwrap().find(asked, &self.newer.lock().unwrap(), &here).into_iter().map(|(path, taken)| Hit { path, taken }).collect()
     }
+}
+
+fn has(keywords: &[String], word: &str) -> bool {
+    keywords.iter().any(|k| k.to_lowercase() == word.to_lowercase())
 }
 
 /// A camera's or lens's name as another computer read it: one line, and not endless.
@@ -547,7 +635,7 @@ mod tests {
         look(&s, true);
         let copy = develop_engine::phone_search::ServerCopy::new(String::new());
         let words = |q: &str| Asked { words: q.into(), ..Default::default() };
-        let ask = |shown: &dyn Fn(&str) -> bool, view: &str| copy.take(s.page(copy.request(false).split_once("since=").unwrap().1, view, false, shown).unwrap()).unwrap();
+        let ask = |shown: &dyn Fn(&str) -> bool, view: &str| copy.take(s.page(copy.request(false).split_once("since=").unwrap().1, view, false, true, shown).unwrap()).unwrap();
         let found = |q: &str| copy.find(&words(q)).into_iter().map(|f| (f.place, f.rating)).collect::<Vec<_>>();
         assert!(ask(&shown, "a").changed && !ask(&shown, "a").changed);
         assert_eq!(found("ben"), [("p/Trip 9/a.ARW".to_owned(), 2)]);
@@ -581,6 +669,85 @@ mod tests {
         s.look(&Around { real: &off, ..around }, true);
         assert_eq!(find(&s, "ben"), ["p/Trip 9/a.ARW"]);
         // (Windows removes no file that is open.)
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn automatic_words() {
+        use develop_engine::auto_words::{list_name, BUILT_IN};
+        let dir = std::env::temp_dir().join(format!("develop-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (library, data) = (dir.join("library"), dir.join("data"));
+        std::fs::create_dir_all(library.join("a")).unwrap();
+        std::fs::create_dir_all(library.join("b")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        for n in 0..3 {
+            std::fs::write(library.join(format!("a/{n}.jpg")), vec![b'x'; n + 1]).unwrap();
+        }
+        let real = |rel: &str| library.join(rel.strip_prefix("p").unwrap().trim_start_matches('/'));
+        let around = Around { tops: &|| vec!["p".into()], real: &real, shown: &|_| true, waiting: &|_| HashMap::new(), wait: &|| false };
+        let word = |w: &str, sure| develop_engine::library::Automatic { word: w.into(), sure };
+        let s = Search::new(&data);
+        s.look(&around, true);
+        let waiting = |s: &Search, after: &str| s.with_photos(|p| s.words.waiting(p.iter(), after)).0;
+        let of = |s: &Search, path: &str| s.photo(path).unwrap().automatic.into_iter().map(|a| a.word).collect::<Vec<_>>();
+        let found = |s: &Search, path: &str, words: &[(&str, u8)]| {
+            let (path, size, changed) = waiting(s, "").into_iter().find(|w| w.0 == path).unwrap();
+            FoundThere { path, size, changed, words: words.iter().map(|(w, sure)| word(w, *sure)).collect() }
+        };
+        let list = list_name(&BUILT_IN.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        // Not turned on: nothing is asked for or taken.
+        assert_eq!((s.words.settings().on, s.words.asked()["on"].clone()), (None, serde_json::json!(false)));
+        assert!(!s.found_words(&list, vec![found(&s, "p/a/0.jpg", &[("beach", 2)])], true));
+        s.words.set(crate::auto_words::Settings { on: Some(true), ..Default::default() });
+        s.apply_words();
+        assert_eq!(s.words.asked()["list"], list);
+        assert_eq!(waiting(&s, "p/a/0.jpg").len(), 2);
+        // Another list, or a photo that isn't as it was then.
+        assert!(!s.found_words("other", vec![found(&s, "p/a/0.jpg", &[("beach", 2)])], true));
+        let mut old = found(&s, "p/a/0.jpg", &[("beach", 2)]);
+        old.size += 1;
+        assert!(s.found_words(&list, vec![old], true));
+        assert_eq!(waiting(&s, "").len(), 3);
+        assert!(s.found_words(&list, vec![found(&s, "p/a/0.jpg", &[("beach", 2), ("sea", 1), ("nonsense", 2)]), found(&s, "p/a/1.jpg", &[])], true));
+        assert_eq!(waiting(&s, "").iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["p/a/2.jpg"]);
+        assert_eq!(of(&s, "p/a/0.jpg"), ["beach"], "only the surest, and only words of the list");
+        s.words.set(crate::auto_words::Settings { on: Some(true), likely_too: true, ..Default::default() });
+        s.apply_words();
+        assert_eq!(of(&s, "p/a/0.jpg"), ["beach", "sea"]);
+        // Phones and computers are told.
+        assert!(s.page("", "v", false, true, &|_| true).unwrap().contains("beach"));
+        // It moves to another folder: its words go along, and what was taken off stays off.
+        s.refuse_words(HashMap::from([("p/a/0.jpg".to_owned(), vec!["sea".to_owned()])]));
+        assert_eq!(of(&s, "p/a/0.jpg"), ["beach"]);
+        std::fs::rename(library.join("a/0.jpg"), library.join("b/0.jpg")).unwrap();
+        s.look(&around, true);
+        assert_eq!(of(&s, "p/b/0.jpg"), ["beach"]);
+        // Made a keyword, then taken off: not back as an automatic one.
+        let beside = library.join("b/0.jpg.dvlp");
+        std::fs::write(&beside, format!("{}\nkeywords\tBeach\n", dvlp::SIDECAR_HEADER)).unwrap();
+        s.look(&around, true);
+        assert_eq!(of(&s, "p/b/0.jpg"), ["beach"]);
+        std::fs::write(&beside, format!("{}\nkeywords\tnight and day\n", dvlp::SIDECAR_HEADER)).unwrap();
+        s.look(&around, true);
+        assert!(of(&s, "p/b/0.jpg").is_empty());
+        // Started again: all as it was (settings are the page's to keep).
+        std::fs::write(data.join("settings.json"), r#"{"auto_words":true,"auto_words_likely":true}"#).unwrap();
+        drop(s);
+        let s = Search::new(&data);
+        assert_eq!((waiting(&s, "").len(), s.words.on()), (1, true));
+        // Someone's own words: everything is looked at again, and this machine waits for their numbers.
+        s.words.set(crate::auto_words::Settings { on: Some(true), own: Some(vec!["beach".into(), "scuba diving".into()]), ..Default::default() });
+        assert_eq!(waiting(&s, "").len(), 3);
+        assert_eq!(s.words.asked()["unknown"], serde_json::json!(["scuba diving"]));
+        assert!(s.words.words().is_none());
+        s.words.take_numbers(&serde_json::json!({ "scuba diving": vec![0.5; 512], "other": vec![0.5; 512], "beach": [1.0] }));
+        assert_eq!(s.words.words().unwrap().1.len(), 2);
+        // Off again: gone from every list, but known when it is turned on again.
+        s.words.set(crate::auto_words::Settings { on: Some(false), ..Default::default() });
+        s.apply_words();
+        assert!(!s.page("", "v", false, true, &|_| true).unwrap().contains("beach"));
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -59,14 +59,7 @@ pub fn model_path(model: Model) -> Option<PathBuf> {
 }
 
 /// Any model file by name, looked for as `model_path` does (also used by skin.rs).
-pub fn find_model(file: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .skip(1)
-        .take(4)
-        .flat_map(|dir| [dir.join("models").join(file), dir.join(file), dir.join("Resources").join("models").join(file)])
-        .find(|p| p.is_file())
-}
+pub use crate::files::find_model;
 
 /// The process's ONNX Runtime environment (one per process, shared by every model).
 pub fn environment() -> Result<&'static ort::environment::Environment, String> {

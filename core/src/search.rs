@@ -104,6 +104,8 @@ pub struct About<'a> {
     pub name: &'a str,
     pub people: &'a [String],
     pub keywords: &'a [String],
+    /// Words found by looking at it: they count like its keywords.
+    pub automatic: &'a [crate::library::Automatic],
     pub camera: &'a str,
     pub lens: &'a str,
     pub taken: &'a str,
@@ -160,8 +162,8 @@ impl Wanted {
             && (self.cameras.is_empty() || self.cameras.contains(&p.camera.to_lowercase()))
             && (self.lenses.is_empty() || self.lenses.contains(&p.lens.to_lowercase()))
             && self.people.iter().all(|w| has(p.people, w))
-            && self.keywords.iter().all(|w| has(p.keywords, w))
-            && (self.terms.is_empty() || has_all(&self.terms, p.name, &p.people.iter().chain(p.keywords).collect::<Vec<_>>()))
+            && self.keywords.iter().all(|w| has(p.keywords, w) || p.automatic.iter().any(|a| a.word.to_lowercase() == *w))
+            && (self.terms.is_empty() || has_all(&self.terms, p.name, &p.people.iter().chain(p.keywords).chain(p.automatic.iter().map(|a| &a.word)).collect::<Vec<_>>()))
     }
 }
 

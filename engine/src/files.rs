@@ -776,6 +776,17 @@ pub fn decoder_preview(_path: &Path) -> Option<image::DynamicImage> {
     None
 }
 
+/// A model file by name: in `models` beside the program or in a folder above it (development), or
+/// in the app bundle's Resources (macOS).
+pub fn find_model(file: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .skip(1)
+        .take(4)
+        .flat_map(|dir| [dir.join("models").join(file), dir.join(file), dir.join("Resources").join("models").join(file)])
+        .find(|p| p.is_file())
+}
+
 #[cfg(test)]
 mod name_tests {
     use super::*;

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::settings::TakenIn;
 use develop_engine::helper::{self, Controls, PhoneEdit};
@@ -369,6 +369,9 @@ fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBo
     let mut news: Vec<PathBuf> = Vec::new();
     // Photos the server hasn't read yet: its path of each, and where it is here.
     let mut unread: HashMap<String, PathBuf> = HashMap::new();
+    // When to find words for automatic keywords next.
+    let mut words_again = Instant::now();
+    let mut words_wait = WORDS_AGAIN;
     while !stopped() {
         if let Some(list) = crate::library::ServerList::current() {
             loop {
@@ -407,6 +410,19 @@ fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBo
                 part.iter().for_each(|(rel, _)| drop(unread.remove(rel)));
             }
             news.extend(list.news());
+            let refused = list.refused();
+            if !refused.is_empty() {
+                // (One in a folder the server doesn't have is nothing to it.)
+                let there = refused.iter().filter_map(|(p, w)| Some((server_place(joined, Path::new(p))?, w.clone()))).collect();
+                if helper::words_tell(joined, true, &develop_engine::phone_search::refused_text(&there)).is_ok() {
+                    list.refused_sent(&refused);
+                }
+            }
+            if words_again <= Instant::now() && !stopped() {
+                // (Longer each time while photos wait to be looked at here and none were.)
+                words_wait = if find_words(joined, &list, &stopped) { WORDS_AGAIN } else { (words_wait * 2).min(WORDS_AGAIN * 16) };
+                words_again = Instant::now() + words_wait;
+            }
         }
         for _ in 0..20 {
             if stopped() {
@@ -415,6 +431,62 @@ fn follow_list(joined: &helper::Joined, controls: &Controls, own_stop: &AtomicBo
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+}
+
+/// How long until photos are next asked about for automatic keywords.
+const WORDS_AGAIN: Duration = Duration::from_secs(20);
+
+/// Find the words for the server's automatic keywords, where someone turned them on, in photos
+/// this computer has looked at already for searching by description. False when it could do
+/// nothing for those that wait.
+fn find_words(joined: &helper::Joined, list: &crate::library::ServerList, stopped: &dyn Fn() -> bool) -> bool {
+    if !crate::clip::available() {
+        return false;
+    }
+    let texts = |v: &serde_json::Value| v.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let (mut after, mut left, mut some) = (String::new(), false, false);
+    loop {
+        let asked = match helper::words_asked(joined, &after) {
+            Ok(Some(asked)) if asked["on"] == true => asked,
+            // Off, an older server, or not reached.
+            _ => return true,
+        };
+        let words = match &asked["own"] {
+            serde_json::Value::Null => Ok(develop_engine::auto_words::built_in().to_vec()),
+            own => crate::clip::with_numbers(&texts(own)),
+        };
+        let Ok(words) = words else { return false };
+        // Someone's own words, for the server's own looking.
+        let unknown = texts(&asked["unknown"]);
+        if !unknown.is_empty() {
+            let numbers: serde_json::Map<_, _> = words.iter().filter(|w| unknown.contains(&w.text)).map(|w| (w.text.clone(), serde_json::json!(w.numbers))).collect();
+            if helper::words_tell(joined, false, &serde_json::json!({ "numbers": numbers }).to_string()).is_err() {
+                return true;
+            }
+        }
+        let photos: Vec<(String, u64, u64)> = asked["photos"].as_array().into_iter().flatten().filter_map(|p| Some((p["path"].as_str()?.to_owned(), p["size"].as_u64()?, p["changed"].as_u64()?))).collect();
+        let Some(last) = photos.last().map(|p| p.0.clone()) else { break };
+        let by_name: Vec<_> = photos.iter().map(|(p, size, changed)| (p.rsplit('/').next().unwrap_or("").to_owned(), *size, *changed)).collect();
+        let mut found = Vec::new();
+        for ((path, size, changed), numbers) in photos.iter().zip(list.numbers(&by_name)) {
+            match numbers {
+                Some(n) => {
+                    let words: Vec<_> = develop_engine::auto_words::find(&n, &words).into_iter().map(|a| serde_json::json!([a.word, a.sure])).collect();
+                    found.push(serde_json::json!({ "path": path, "size": size, "changed": changed, "words": words }));
+                }
+                None => left = true,
+            }
+        }
+        some |= !found.is_empty();
+        if !found.is_empty() && helper::words_tell(joined, false, &serde_json::json!({ "list": asked["list"], "found": found }).to_string()).is_err() {
+            return true;
+        }
+        if asked["more"] != true || stopped() {
+            break;
+        }
+        after = last;
+    }
+    some || !left
 }
 
 /// More changed folders than this, and the server looks through the whole library instead.

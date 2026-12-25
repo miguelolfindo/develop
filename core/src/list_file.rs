@@ -17,19 +17,21 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
-use crate::library::{Library, Photo, Photos, Place, Words, SEP};
+use crate::library::{Automatic, Library, Photo, Photos, Place, Words, SEP};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-/// The kind of file this version makes. Another kind is made again from the photos.
-const KIND: i64 = 1;
+/// The kind of file this version makes. Another kind is made again from the photos, but the one
+/// before (up to 0.6.6, without automatic words) is carried on.
+const KIND: i64 = 2;
+const KIND_BEFORE: i64 = 1;
 /// How long to wait for another Develop using the same file.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Photos that are gone are remembered, for copies that still have them, up to this many or as
 /// many as there are photos. A copy that is further behind gets the whole list.
 const GONE_KEPT: i64 = 20_000;
 
-const COLUMNS: &str = "place, size, changed, beside, taken, rating, edited, raw, shot, camera, lens, keywords, people";
+const COLUMNS: &str = "place, size, changed, beside, taken, rating, edited, raw, shot, camera, lens, keywords, people, automatic";
 
 pub struct ListFile {
     db: Connection,
@@ -39,7 +41,7 @@ pub struct ListFile {
 fn table(name: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {name} (place TEXT PRIMARY KEY, size INTEGER, changed INTEGER, beside INTEGER, taken TEXT, rating INTEGER,
-         edited INTEGER, raw INTEGER, shot INTEGER, camera TEXT, lens TEXT, keywords TEXT, people TEXT, n INTEGER) WITHOUT ROWID;"
+         edited INTEGER, raw INTEGER, shot INTEGER, camera TEXT, lens TEXT, keywords TEXT, people TEXT, n INTEGER, automatic TEXT NOT NULL DEFAULT '') WITHOUT ROWID;"
     )
 }
 
@@ -66,12 +68,13 @@ fn photo(r: &Row) -> Result<(String, Photo)> {
         lens: text(10)?,
         keywords: words(11)?,
         people: words(12)?,
+        automatic: Automatic::split(&text(13)?),
     };
     Ok((text(0)?, photo))
 }
 
 fn put(db: &Connection, table: &str, place: &str, p: &Photo, n: i64) -> Result<()> {
-    db.prepare_cached(&format!("INSERT OR REPLACE INTO {table} ({COLUMNS}, n) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"))?.execute(params![
+    db.prepare_cached(&format!("INSERT OR REPLACE INTO {table} ({COLUMNS}, n) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"))?.execute(params![
         place,
         p.stamp.0 as i64,
         p.stamp.1 as i64,
@@ -85,6 +88,7 @@ fn put(db: &Connection, table: &str, place: &str, p: &Photo, n: i64) -> Result<(
         p.lens,
         join(&p.keywords),
         join(&p.people),
+        Automatic::join(&p.automatic),
         n
     ])?;
     Ok(())
@@ -146,13 +150,19 @@ impl ListFile {
         db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;")?;
         let kind: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if kind != KIND {
-            if kind != 0 {
+            if kind != 0 && kind != KIND_BEFORE {
                 return Err(rusqlite::Error::InvalidQuery);
             }
+            let more = if kind == KIND_BEFORE {
+                "ALTER TABLE photos ADD COLUMN automatic TEXT NOT NULL DEFAULT ''; ALTER TABLE incoming ADD COLUMN automatic TEXT NOT NULL DEFAULT '';"
+            } else {
+                ""
+            };
             db.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {} {} CREATE INDEX IF NOT EXISTS photos_n ON photos (n);
+                "BEGIN IMMEDIATE; {} {} {more} CREATE INDEX IF NOT EXISTS photos_n ON photos (n);
                  CREATE TABLE IF NOT EXISTS gone (place TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS gone_n ON gone (n);
                  CREATE TABLE IF NOT EXISTS mine (place TEXT PRIMARY KEY, rating INTEGER, edited INTEGER, keywords TEXT, people TEXT, sent INTEGER) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS refused (place TEXT, word TEXT, PRIMARY KEY (place, word)) WITHOUT ROWID;
                  CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
                  INSERT OR IGNORE INTO notes VALUES ('id', lower(hex(randomblob(8))));
                  PRAGMA user_version = {KIND}; COMMIT;",
@@ -261,8 +271,9 @@ impl ListFile {
     /// What changed for a copy that got as far as `since` (`Page::at` of the last page it has;
     /// empty at first), `most` photos at a time. `view` stands for which photos are shown: when it
     /// is another than before, the whole list is given again. Nothing is said of photos that
-    /// aren't shown, not even that they are gone.
-    pub fn page(&mut self, since: &str, view: &str, most: usize, shown: &dyn Fn(&str) -> bool, newer: &dyn Fn(&str) -> Option<Words>, updating: bool) -> Result<String> {
+    /// aren't shown, not even that they are gone. `automatic`: whoever asks knows automatic words
+    /// (then `view` is another than without them).
+    pub fn page(&mut self, since: &str, view: &str, most: usize, shown: &dyn Fn(&str) -> bool, newer: &dyn Fn(&str) -> Option<Words>, automatic: bool, updating: bool) -> Result<String> {
         self.with(|db| {
             // (All of it as it is at one moment.)
             let db = db.transaction()?;
@@ -288,9 +299,12 @@ impl ListFile {
                     if let Some(w) = newer(&place) {
                         photo.set_words(w);
                     }
+                    if !automatic {
+                        photo.automatic.clear();
+                    }
                     format!("+{}", photo.line(&place))
                 });
-                lines.push((r.get(13)?, line));
+                lines.push((r.get(14)?, line));
             }
             let mut gone = db.prepare_cached("SELECT place, n FROM gone WHERE n > ? ORDER BY n LIMIT ?")?;
             let mut gone = gone.query(params![n.max(began), most as i64 + 1])?;
@@ -337,10 +351,11 @@ impl ListFile {
             }
             let whole = note(&t, "whole")?.as_deref() == Some("1");
             let table = if whole { "incoming" } else { "photos" };
+            let refused = refused(&t)?;
             for change in &page.changes {
                 match change {
                     Change::Photo(place, p) => {
-                        put(&t, table, place, p, 0)?;
+                        put(&t, table, place, &without(p, refused.get(place)), 0)?;
                         // The server has this device's edit now.
                         t.prepare_cached("DELETE FROM mine WHERE place = ? AND sent = 1")?.execute([place])?;
                     }
@@ -394,6 +409,40 @@ impl ListFile {
         read().unwrap_or_default()
     }
 
+    /// Someone took an automatic word off a photo: it is gone here, and the server is to be told
+    /// (see `refused`), which keeps it away for good.
+    pub fn refuse(&mut self, place: &str, word: &str) -> Result<()> {
+        self.with(|db| {
+            let t = db.transaction()?;
+            t.prepare_cached("INSERT OR IGNORE INTO refused VALUES (?, ?)")?.execute([place, word])?;
+            let known: Option<String> = t.prepare_cached("SELECT automatic FROM photos WHERE place = ?")?.query_row([place], |r| r.get(0)).optional()?;
+            if let Some(known) = known {
+                let mut left = Automatic::split(&known);
+                left.retain(|a| a.word != word);
+                t.prepare_cached("UPDATE photos SET automatic = ? WHERE place = ?")?.execute([&Automatic::join(&left), place])?;
+            }
+            t.commit()
+        })
+    }
+
+    /// The words taken off photos here that the server doesn't know of yet.
+    pub fn refused(&self) -> std::collections::HashMap<String, Vec<String>> {
+        refused(&self.db).unwrap_or_default()
+    }
+
+    /// The server knows of these.
+    pub fn refused_sent(&mut self, sent: &std::collections::HashMap<String, Vec<String>>) -> Result<()> {
+        self.with(|db| {
+            let t = db.transaction()?;
+            for (place, words) in sent {
+                for word in words {
+                    t.prepare_cached("DELETE FROM refused WHERE place = ? AND word = ?")?.execute([place, word])?;
+                }
+            }
+            t.commit()
+        })
+    }
+
     pub fn get(&self, place: &str) -> Option<Photo> {
         let read = || self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE place = ?"))?.query_row([place], photo);
         read().ok().map(|(_, p)| p)
@@ -420,8 +469,27 @@ impl ListFile {
 
     /// Everything goes, from the disk too.
     pub fn clear(&mut self) -> Result<()> {
-        self.with(|db| db.execute_batch("PRAGMA secure_delete = ON; DELETE FROM photos; DELETE FROM incoming; DELETE FROM gone; DELETE FROM mine; DELETE FROM notes WHERE name <> 'id'; VACUUM;"))
+        self.with(|db| db.execute_batch("PRAGMA secure_delete = ON; DELETE FROM photos; DELETE FROM incoming; DELETE FROM gone; DELETE FROM mine; DELETE FROM refused; DELETE FROM notes WHERE name <> 'id'; VACUUM;"))
     }
+}
+
+fn refused(db: &Connection) -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut rows = db.prepare_cached("SELECT place, word FROM refused")?;
+    let mut rows = rows.query([])?;
+    while let Some(r) = rows.next()? {
+        all.entry(r.get(0)?).or_default().push(r.get(1)?);
+    }
+    Ok(all)
+}
+
+/// The photo without these automatic words.
+pub fn without(photo: &Photo, refused: Option<&Vec<String>>) -> Photo {
+    let mut photo = photo.clone();
+    if let Some(words) = refused {
+        photo.automatic.retain(|a| !words.contains(&a.word));
+    }
+    photo
 }
 
 /// Searching the file itself, one photo in memory at a time.
@@ -502,7 +570,7 @@ mod tests {
     use crate::search::Asked;
 
     fn photo(taken: &str, rating: u8, people: &[&str]) -> Photo {
-        Photo { stamp: (5, 6, 7), taken: taken.into(), rating, edited: Some(true), raw: true, keywords: vec!["Café".into(), "red car".into()], people: people.iter().map(|p| p.to_string()).collect(), shot_read: true, camera: "SONY A".into(), lens: "50mm".into() }
+        Photo { stamp: (5, 6, 7), taken: taken.into(), rating, edited: Some(true), raw: true, keywords: vec!["Café".into(), "red car".into()], people: people.iter().map(|p| p.to_string()).collect(), shot_read: true, camera: "SONY A".into(), lens: "50mm".into(), automatic: Vec::new() }
     }
 
     fn every(l: &ListFile) -> Vec<(String, u8)> {
@@ -567,6 +635,40 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_list_from_before_automatic_words_is_carried_on() {
+        let dir = folder("before");
+        let file = dir.join("list.db");
+        // As 0.6.6 made it.
+        let old = |name: &str| table(name).replace(", automatic TEXT NOT NULL DEFAULT ''", "");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(&format!("{}{} CREATE TABLE gone (place TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID; CREATE TABLE mine (place TEXT PRIMARY KEY, rating INTEGER, edited INTEGER, keywords TEXT, people TEXT, sent INTEGER) WITHOUT ROWID; CREATE TABLE notes (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID; INSERT INTO notes VALUES ('id', 'abc'), ('at', '1.2'); INSERT INTO photos VALUES ('p/a.ARW', 5, 6, 7, '2026:01:01 10:00:00', 3, 1, 1, 1, 'SONY A', '50mm', 'sea', 'Ana', 9); PRAGMA user_version = 1;", old("photos"), old("incoming"))).unwrap();
+        drop(db);
+        let mut l = ListFile::open(&file);
+        let a = l.get("p/a.ARW").unwrap();
+        assert_eq!((a.rating, a.keywords, a.automatic.len(), l.note("at").as_deref()), (3, vec!["sea".to_owned()], 0, Some("1.2")));
+        // And a whole list still takes the place of the one before, column by column.
+        let mut other = ListFile::in_memory();
+        let words = vec![Automatic { word: "beach".into(), sure: 2 }];
+        other.write(&[("p/b.ARW".to_owned(), Some(Photo { automatic: words.clone(), ..photo("2026:01:01 10:00:00", 1, &[]) }))]).unwrap();
+        l.take(&Page::read(&other.page("", "v", 9, &|_| true, &|_| None, true, false).unwrap()).unwrap()).unwrap();
+        assert!(l.get("p/a.ARW").is_none());
+        assert_eq!((l.get("p/b.ARW").unwrap().automatic, l.get("p/b.ARW").unwrap().lens), (words, "50mm".to_owned()));
+        // An app that doesn't know them isn't given them.
+        let without = other.page("", "v", 9, &|_| true, &|_| None, false, false).unwrap();
+        assert!(!without.contains("beach") && without.lines().nth(1).unwrap().split('\t').count() == 9);
+        // One taken off stays off, also when the server's list still says it, until the server was told.
+        l.refuse("p/b.ARW", "beach").unwrap();
+        l.take(&Page::read(&other.page("", "v", 9, &|_| true, &|_| None, true, false).unwrap()).unwrap()).unwrap();
+        assert!(l.get("p/b.ARW").unwrap().automatic.is_empty());
+        let told = l.refused();
+        assert_eq!(told["p/b.ARW"], ["beach"]);
+        l.refused_sent(&told).unwrap();
+        assert!(l.refused().is_empty());
+        drop(l);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A server and a device, with nothing between them.
     struct Both {
         server: ListFile,
@@ -588,7 +690,7 @@ mod tests {
         fn next(&mut self) -> Page {
             let since = self.device.note("at").unwrap_or_default();
             let (hidden, newer) = (self.hidden, &self.newer);
-            Page::read(&self.server.page(&since, self.view, self.most, &|p| !p.starts_with(hidden), &|p| newer.get(p).cloned(), false).unwrap()).unwrap()
+            Page::read(&self.server.page(&since, self.view, self.most, &|p| !p.starts_with(hidden), &|p| newer.get(p).cloned(), true, false).unwrap()).unwrap()
         }
         /// Bring the device up to date. Returns how many changes were sent, and whether it was the
         /// whole list.
@@ -666,7 +768,7 @@ mod tests {
         assert!(!b.sync().1, "it carries on where it was");
         assert!(b.same());
         // A page cut off anywhere is not a page.
-        let text = b.server.page("", "v", 5, &|_| true, &|_| None, false).unwrap();
+        let text = b.server.page("", "v", 5, &|_| true, &|_| None, true, false).unwrap();
         for cut in 0..text.len() {
             assert_eq!(text.get(..cut).and_then(Page::read), None);
         }

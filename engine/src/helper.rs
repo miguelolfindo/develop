@@ -249,7 +249,7 @@ pub fn phone_edits_since(j: &Joined, since: u64) -> Result<(u64, Vec<PhoneEdit>)
 /// A page of the server's list of the library (see develop-core's list_file.rs): what changed
 /// since `since`. None when the server is too old to have it.
 pub fn library_page(j: &Joined, since: &str) -> Result<Option<crate::list_file::Page>, String> {
-    let mut r = agent().get(format!("{}/v1/library?since={}", j.server, percent_encode(since))).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
+    let mut r = agent().get(format!("{}/v1/library?words=1&since={}", j.server, percent_encode(since))).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
     match r.status().as_u16() {
         200 => {}
         404 => return Ok(None),
@@ -263,6 +263,23 @@ pub fn library_page(j: &Joined, since: &str) -> Result<Option<crate::list_file::
 /// search.rs).
 pub fn library_tell(j: &Joined, news: &serde_json::Value) -> Result<(), String> {
     let r = agent().post(format!("{}/v1/library", j.server)).header("X-Develop-Key", &j.key).send(news.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    if r.status().as_u16() == 200 { Ok(()) } else { Err(format!("server said {}", r.status())) }
+}
+
+/// The photos the server has no automatic keywords of yet, from this path on (see the server's
+/// auto_words.rs). None when it is too old to have them.
+pub fn words_asked(j: &Joined, after: &str) -> Result<Option<serde_json::Value>, String> {
+    let mut r = agent().get(format!("{}/v1/words?after={}", j.server, percent_encode(after))).header("X-Develop-Key", &j.key).call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => serde_json::from_slice(&r.body_mut().read_to_vec().map_err(|e| e.to_string())?).map(Some).map_err(|e| e.to_string()),
+        404 => Ok(None),
+        code => Err(format!("server said {code}")),
+    }
+}
+
+/// Tell the server what was found, or with `refuse` which automatic keywords someone took off.
+pub fn words_tell(j: &Joined, refuse: bool, news: &str) -> Result<(), String> {
+    let r = agent().post(format!("{}/v1/words{}", j.server, if refuse { "/refuse" } else { "" })).header("X-Develop-Key", &j.key).send(news.as_bytes()).map_err(|e| e.to_string())?;
     if r.status().as_u16() == 200 { Ok(()) } else { Err(format!("server said {}", r.status())) }
 }
 

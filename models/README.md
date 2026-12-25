@@ -64,7 +64,8 @@ numbers, so faces of the same person can be grouped (see `src/faces.rs`, `src/pe
 
 # Image understanding model (CLIP)
 
-Keyword suggestions and searching by description use CLIP ViT-B/32 (see `src/clip.rs`): one model
+Keyword suggestions, automatic keywords and searching by description use CLIP ViT-B/32 (see `src/clip.rs`
+and `engine/src/look.rs`; the server has only the first model): one model
 turns a photo into 512 numbers, the other turns words into numbers on the same scale, and photos
 and words that match end up close together.
 

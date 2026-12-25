@@ -83,6 +83,16 @@ footer{color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-
 <p class="dim small">You can change this at any time under Setup, Away from home.</p>
 </section>
 
+<section class="card ask" id="askwords" aria-labelledby="askw" hidden>
+<h2 id="askw">Add automatic keywords?</h2>
+<p>Develop can look at your photos and note what is in them, such as beach, dog or birthday, so you can find photos nobody gave keywords to.</p>
+<p>These words are kept apart from your own keywords and marked as automatic. Your photos and their edit files aren't changed. Everything happens on your own machines: no photo is sent anywhere.</p>
+<p>Not every word will be right. To begin with you get only the surest ones: in a test, more than nine in ten were right. In Develop on your computer you can take a wrong word off for good, or make a right one your own keyword.</p>
+<p>Your computers do the looking while Develop is open on them. When none is, this machine does it, a photo at a time.</p>
+<div class="row"><button class="main" data-do="words-on">Turn on automatic keywords</button><button class="line" data-do="words-off">Leave them off</button></div>
+<p class="dim small">You can change this at any time under Setup, Automatic keywords.</p>
+</section>
+
 <section class="hero" aria-labelledby="title">
 <div>
 <div><h1 id="title">Develop server</h1><p class="dim" id="subtitle" style="font-size:16px;margin-top:8px"></p><div class="warn" id="trouble" style="margin-top:8px" hidden></div><div id="restart" hidden><p class="warn" style="margin:12px 0">Making phone copies is stuck. The server started it again by itself, and that didn't help. Check that the photo folders can be opened, then try this. The photo it is stuck on is skipped; the others stay in line.</p><div class="row"><button class="main" data-do="restart-preparing">Restart preparing photos</button></div></div></div>
@@ -124,6 +134,8 @@ footer{color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-
 <div class="card"><h3>Work this machine does</h3><div class="choices" id="own" role="group" aria-label="Phone copies this machine makes"></div>
 <div class="pair"><span>Small thumbnails</span><span>This machine</span></div><div class="pair"><span>Quick rating</span><span>Your computers</span></div></div>
 <div class="card"><h3>Uploads</h3><p class="dim">Photos sent from your phones and computers go into one folder. It is the only one of your folders the server writes to.</p><div id="uploads" class="choices"></div></div>
+<div class="card"><h3>Automatic keywords</h3><div id="words" class="choices"></div>
+<details id="ownwords" hidden><summary>Words to look for</summary><p class="dim small" style="margin:8px 0">One word or short phrase a line. A list of your own replaces the built-in one, and all photos are looked at again. How sure the words are was tried with the built-in list.</p><textarea id="wordlist" rows="10" aria-label="Words to look for" style="width:100%;box-sizing:border-box;background:#141518;color:inherit;border:1px solid #2c2d31;border-radius:8px;padding:8px;font:inherit;font-size:14px"></textarea><div class="row" style="margin-top:8px"><button data-do="words-list">Save words</button><button class="bare" data-do="words-builtin">Use the built-in list</button></div></details></div>
 <div class="card"><h3>Away from home</h3><div id="remote" class="choices"></div></div>
 </div>
 </section>
@@ -192,7 +204,7 @@ async function refresh(){
  else if(editingLimit)put('limit','<form class="row" id="limitform"><label class="dim" for="gb">Limit in GB</label><input type="number" id="gb" min="1" max="10000" step="any" style="width:110px" value="'+Math.round(s.cache_limit/1e8)/10+'"><button data-do="limit-save">Save</button><button type="button" class="bare" data-do="limit-cancel">Cancel</button></form>');
  else put('limit','<div class="row" style="font-size:14px">Limit: '+size(s.cache_limit)+' <button class="bare" data-do="limit" style="color:var(--link)">Change</button></div>');
  put('own',choice('own',s.own_work,s.on_computer?[['always','Copies, whenever one is needed','Fastest for phones. Your other programs still come first.'],['idle','Copies, while this computer isn\'t busy','Phones wait longer while you work on it.']]:[['idle','Copies, while it isn\'t busy','Other programs on it come first. Your computers help.'],['always','Copies, whenever one is needed','Fastest for phones, but it may slow other programs here.'],['never','No copies: leave them to my computers','Phones wait until a computer with Develop is on.']]));
- uploads(s.uploads);remote(s.remote);
+ uploads(s.uploads);autoWords(s.words);remote(s.remote);
 }
 const PHONE='<span class="icon"><svg width="18" height="24" viewBox="0 0 18 24" aria-hidden="true"><rect x="2" y="1" width="14" height="22" rx="3"/><path d="M7 19h4"/></svg></span>',COMPUTER='<span class="icon"><svg width="22" height="20" viewBox="0 0 24 20" aria-hidden="true"><rect x="2" y="1" width="20" height="13" rx="2"/><path d="M8 19h8M12 14v5"/></svg></span>';
 function devices(seen){
@@ -203,6 +215,22 @@ function devices(seen){
   return card(COMPUTER,c.name,t==null?'Not seen since the server started':on?'Active now':'Active '+ago(t),c.paused?'Paused. It makes no phone copies until you resume.':(busy?'Making a phone copy now':on?'Ready to help':'Helps when Develop is open on it')+(h&&h.made?', '+num(h.made)+' made':''),'<button data-do="'+(c.paused?'computer-resume:':'computer-pause:')+i+'">'+(c.paused?'Resume':'Pause')+'</button>');}).join('')
  +'<div class="card add"><b style="font-weight:600">Add a phone</b>'+(s.code?'<div class="code">'+esc(s.code.slice(0,3)+' '+s.code.slice(3))+'</div><div style="font-size:14px;color:var(--soft)">Type this in Develop on the phone. It works once, for '+many(Math.ceil(s.code_seconds/60),'more minute')+'.</div><div class="row"><button class="line" data-do="code">Make a new code</button></div>'
   :'<div style="font-size:14px;color:var(--soft)">Make a code here, then type it in Develop on the phone. Computers need no code.</div><div class="row"><button class="main" data-do="code">Make a code</button></div>')+'</div>');
+}
+function autoWords(w){
+ const p=t=>'<p class="dim">'+t+'</p>',row=t=>'<div class="row">'+t+'</div>';
+ // Asked once, until answered.
+ $('askwords').hidden=w.on!=null;
+ $('ownwords').hidden=!w.on;
+ if(!w.on){put('words',p('Develop can look at your photos and note what is in them, so searches find photos nobody gave keywords to. They are off.')+row('<button data-do="words-on">Turn on automatic keywords</button>'));return;}
+ const waits=w.waiting||0,far=!waits?'All photos have been looked at':many(waits,'photo')+' still to look at',
+  who=!waits?'':w.computer?'A computer is finding words now':w.looking?'This machine is looking now':w.problem?'':s.paused?'This machine waits while making copies is paused':s.own_work==='never'?'This machine leaves the looking to your computers':'This machine looks when no computer does';
+ const pick=(v,t,d)=>'<button data-do="words-sure:'+v+'" aria-pressed="'+(w.likely_too===(v==='likely'))+'">'+t+'<span>'+d+'</span></button>';
+ put('words','<div class="state"><span class="dot'+(waits&&w.problem?' warn':'')+'"></span>'+far+'</div>'+(who?p(who):'')+(waits&&w.problem?'<p class="warn">'+esc(w.problem)+'</p>':'')
+ +(waits&&w.cannot>=waits?p('This machine can\'t open those. A computer may.'):'')
+ +pick('very','Only the surest words','In a test, more than nine in ten were right')+pick('likely','More words','About eight in ten were right')
+ +row('<button data-do="words-off">Turn off automatic keywords</button>'));
+ const box=$('wordlist'),text=(w.own||w.built_in).join('\n');
+ if(box.dataset.was!==text&&document.activeElement!==box&&(box.dataset.was==null||box.value===box.dataset.was)){box.value=text;box.dataset.was=text;}
 }
 const ANYVPN='If you have a VPN into your home network, such as the one in your router, UniFi Teleport or WireGuard, use that: with it on, Develop reaches this server at the same address as at home, and there is nothing to turn on here.';
 function remote(r){
@@ -287,6 +315,11 @@ document.addEventListener('click',e=>{
  else if(name==='remove'){if(confirm('Remove '+s.phones[v].name+'? It will need a new code to connect again.'))post('/admin/phones/remove',v);}
  else if(name==='computer-pause'||name==='computer-resume')post('/admin/computers/'+name.slice(9),s.computers[v].name);
  else if(name==='restart-preparing')post('/admin/restart-preparing');
+ else if(name==='words-on'){post('/admin/words/on');}
+ else if(name==='words-off')post('/admin/words/off');
+ else if(name==='words-sure')post('/admin/words/sure',v);
+ else if(name==='words-list'){const box=$('wordlist');box.dataset.was=box.value;post('/admin/words/list',box.value);}
+ else if(name==='words-builtin'){const box=$('wordlist');box.value=s.words.built_in.join('\n');box.dataset.was=box.value;post('/admin/words/list','');}
  else if(name==='remote-on'){post('/admin/remote/connect');$('remote').parentElement.scrollIntoView({block:'center'});}
  else if(name==='remote-no'||name==='remote-cancel')post('/admin/remote/off');
  else if(name==='remote-off'){if(confirm('Turn off Tailscale on this server? Another VPN into your home network keeps working.'))post('/admin/remote/off');}

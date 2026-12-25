@@ -2,6 +2,8 @@
 //! renders an edit, Auto, and the `.dvlp` edit format. It needs no window, so the desktop app,
 //! the phone app and the file-server tool all use the same one.
 
+#[cfg(feature = "helper")]
+pub mod auto_words;
 pub mod crop;
 pub mod dcp;
 #[cfg(feature = "ai")]
@@ -16,6 +18,8 @@ pub mod folders;
 pub mod helper;
 pub mod heic;
 pub mod lens;
+#[cfg(feature = "look")]
+pub mod look;
 pub mod looks;
 pub mod map;
 pub mod masks;

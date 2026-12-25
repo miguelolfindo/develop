@@ -12,12 +12,12 @@ use std::sync::{Mutex, OnceLock};
 use ort::session::Session;
 use ort::value::Tensor;
 
-const VISION: &str = "clip_vision_quantized.onnx";
+use develop_engine::auto_words::{self, normalised, picture_input, Word, SIDE};
+pub use develop_engine::auto_words::similarity;
+
+const VISION: &str = auto_words::MODEL;
 const TEXT: &str = "clip_text_quantized.onnx";
 const TOKENIZER: &str = "clip_tokenizer.json";
-const SIDE: usize = 224;
-const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-const STD: [f32; 3] = [0.268_629_54, 0.261_302_58, 0.275_777_1];
 const START: i64 = 49406;
 const END: i64 = 49407;
 const MAX_TOKENS: usize = 77;
@@ -51,30 +51,9 @@ pub fn available() -> bool {
     crate::denoise::find_model(VISION).is_some() && crate::denoise::find_model(TEXT).is_some() && crate::denoise::find_model(TOKENIZER).is_some()
 }
 
-fn normalised(mut v: Vec<f32>) -> Vec<f32> {
-    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
-    v.iter_mut().for_each(|x| *x /= norm);
-    v
-}
-
 /// The picture's 512 numbers (length 1). `rgb` is any size; it is cut to a centred square.
 pub fn image_embedding(rgb: &image::RgbImage) -> Result<Vec<f32>, String> {
-    // Shortest side to 224 (bicubic), then the centre 224 x 224.
-    let (w, h) = rgb.dimensions();
-    let scale = SIDE as f32 / w.min(h).max(1) as f32;
-    let (nw, nh) = (((w as f32 * scale).round() as u32).max(SIDE as u32), ((h as f32 * scale).round() as u32).max(SIDE as u32));
-    let resized = image::imageops::resize(rgb, nw, nh, image::imageops::FilterType::CatmullRom);
-    let (x0, y0) = ((nw - SIDE as u32) / 2, (nh - SIDE as u32) / 2);
-    let mut input = vec![0f32; 3 * SIDE * SIDE];
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let p = resized.get_pixel(x0 + x as u32, y0 + y as u32);
-            for c in 0..3 {
-                input[c * SIDE * SIDE + y * SIDE + x] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
-    }
-    let tensor = Tensor::from_array(([1usize, 3, SIDE, SIDE], input.into_boxed_slice())).map_err(|e| e.to_string())?;
+    let tensor = Tensor::from_array(([1usize, 3, SIDE, SIDE], picture_input(rgb).into_boxed_slice())).map_err(|e| e.to_string())?;
     let mut session = open(&VISION_SESSION, VISION)?.lock().map_err(|_| "CLIP is unavailable.".to_owned())?;
     let outputs = session.run(ort::inputs!["pixel_values" => tensor]).map_err(|e| format!("CLIP failed: {e}"))?;
     let value = outputs.get("image_embeds").ok_or("CLIP gave no image_embeds")?;
@@ -99,10 +78,6 @@ pub fn text_embedding(text: &str) -> Result<Vec<f32>, String> {
     let value = outputs.get("text_embeds").ok_or("CLIP gave no text_embeds")?;
     let (_, data) = value.try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
     Ok(normalised(data.to_vec()))
-}
-
-pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// The models' inputs and outputs (for the `--dump-clip` diagnostic).
@@ -244,69 +219,33 @@ pub fn tokens(text: &str) -> Result<Vec<i64>, String> {
     Ok(ids)
 }
 
-/// The keywords Develop suggests from, unless the user keeps their own list
-/// (`keyword-vocabulary.txt` in the settings folder, one per line).
-pub const DEFAULT_VOCABULARY: &[&str] = &[
-    "portrait", "people", "group", "family", "children", "baby", "couple", "wedding", "bride", "groom", "party", "dinner", "restaurant", "food", "drink", "coffee", "cake",
-    "landscape", "mountain", "beach", "sea", "lake", "river", "waterfall", "forest", "tree", "flower", "garden", "park", "field", "desert", "snow", "sky", "clouds", "sunset", "sunrise",
-    "night", "city", "street", "building", "architecture", "church", "temple", "bridge", "interior", "home", "kitchen", "office", "market", "shop",
-    "car", "motorcycle", "bicycle", "boat", "airplane", "train", "bus", "road",
-    "dog", "cat", "bird", "horse", "animal", "wildlife", "insect",
-    "sport", "running", "swimming", "concert", "music", "stage", "dance", "fire", "candles", "christmas", "birthday",
-    "black and white", "close-up", "macro", "silhouette", "reflection", "rain", "fog",
-];
-
-/// Phrase a keyword the way CLIP was trained to read captions.
-pub fn prompt(word: &str) -> String {
-    format!("a photo of {}", if word.starts_with(|c: char| "aeiou".contains(c)) { format!("an {word}") } else { format!("a {word}") })
+/// The user's own list of words to suggest, if they keep one: `keyword-vocabulary.txt` in the
+/// settings folder, one per line.
+fn own_vocabulary() -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(crate::settings::settings_dir()?.join("keyword-vocabulary.txt")).ok()?;
+    Some(auto_words::read_list(&text))
 }
 
-/// The vocabulary for suggestions: the user's list if they keep one, else the default.
-pub fn vocabulary() -> Vec<String> {
-    let own = crate::settings::settings_dir().and_then(|d| std::fs::read_to_string(d.join("keyword-vocabulary.txt")).ok());
-    match own {
-        Some(text) => text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect(),
-        None => DEFAULT_VOCABULARY.iter().map(|s| s.to_string()).collect(),
-    }
-}
-
-/// The vocabulary's text embeddings, computed once.
-static VOCAB: OnceLock<Mutex<Vec<(String, Vec<f32>)>>> = OnceLock::new();
-
-pub fn vocabulary_embeddings() -> Result<Vec<(String, Vec<f32>)>, String> {
-    let cell = VOCAB.get_or_init(|| Mutex::new(Vec::new()));
-    let mut v = cell.lock().map_err(|_| "CLIP is unavailable.".to_owned())?;
-    if v.is_empty() {
-        for word in vocabulary() {
-            let e = text_embedding(&prompt(&word))?;
-            v.push((word, e));
+/// These words with their numbers, each worked out once.
+pub fn with_numbers(list: &[String]) -> Result<Vec<Word>, String> {
+    static KNOWN: OnceLock<Mutex<HashMap<String, Vec<f32>>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| Mutex::new(auto_words::built_in().iter().map(|w| (w.text.clone(), w.numbers.clone())).collect()));
+    let mut known = known.lock().map_err(|_| "CLIP is unavailable.".to_owned())?;
+    let mut out = Vec::with_capacity(list.len());
+    for word in list {
+        if !known.contains_key(word) {
+            known.insert(word.clone(), text_embedding(&auto_words::phrase(word))?);
         }
+        out.push(Word { text: word.clone(), numbers: known[word].clone() });
     }
-    Ok(v.clone())
+    Ok(out)
 }
 
-/// A word is suggested when it stands out from the vocabulary's typical score for the picture
-/// by `ABOVE_TYPICAL`, and is within `NEAR_BEST` of the best word; at most `MAX_SUGGESTIONS`.
-/// Set on real photos: a restaurant scene gives coffee, restaurant, dinner, food; a woman hugging
-/// a dog gives dog, animal; a beach portrait gives beach, portrait, sea (and a stray boat).
-const ABOVE_TYPICAL: f32 = 0.022;
-const NEAR_BEST: f32 = 0.03;
-const MAX_SUGGESTIONS: usize = 5;
-
-/// Keywords suggested for a picture's embedding, best first, with their scores.
+/// Keywords suggested for a picture's embedding, best first, with how far they stand out.
 pub fn suggest(image: &[f32]) -> Result<Vec<(String, f32)>, String> {
-    let vocab = vocabulary_embeddings()?;
-    let mut scored: Vec<(String, f32)> = vocab.iter().map(|(w, e)| (w.clone(), similarity(image, e))).collect();
-    if scored.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Scores sit in a narrow band for every picture; what matters is standing out from it.
-    let mut sorted: Vec<f32> = scored.iter().map(|s| s.1).collect();
-    sorted.sort_by(f32::total_cmp);
-    let typical = sorted[sorted.len() / 2];
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let best = scored[0].1;
-    Ok(scored.into_iter().filter(|(_, s)| *s >= typical + ABOVE_TYPICAL && *s >= best - NEAR_BEST).take(MAX_SUGGESTIONS).collect())
+    static VOCABULARY: OnceLock<Result<Vec<Word>, String>> = OnceLock::new();
+    let vocabulary = VOCABULARY.get_or_init(|| own_vocabulary().map_or_else(|| Ok(auto_words::built_in().to_vec()), |own| with_numbers(&own)));
+    Ok(auto_words::suggest(image, vocabulary.as_ref().map_err(|e| e.clone())?))
 }
 
 /// Rank pictures for a search phrase: those it describes well enough, best first. Measured on
@@ -605,5 +544,27 @@ mod tests {
         assert_eq!(m[b'a' as usize], 'a');
         assert_eq!(m[b'!' as usize], '!');
         assert_ne!(m[b' ' as usize], ' ');
+    }
+}
+
+#[cfg(test)]
+mod numbers {
+    use super::*;
+
+    /// The built-in words' numbers (engine/src/words.bin) are the text model's. With
+    /// `WRITE_WORDS` set they are written anew: after the words were changed.
+    #[test]
+    fn the_built_in_words_numbers_are_the_text_models() {
+        if !available() {
+            return;
+        }
+        let theirs: Vec<Vec<f32>> = auto_words::BUILT_IN.iter().map(|w| text_embedding(&auto_words::phrase(w)).unwrap()).collect();
+        if std::env::var_os("WRITE_WORDS").is_some() {
+            let bytes: Vec<u8> = theirs.iter().flatten().flat_map(|x| half::f16::from_f32(*x).to_le_bytes()).collect();
+            return std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/engine/src/words.bin"), bytes).unwrap();
+        }
+        for (w, n) in auto_words::built_in().iter().zip(&theirs) {
+            assert!(similarity(&w.numbers, n) > 0.999, "{}", w.text);
+        }
     }
 }

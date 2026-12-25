@@ -290,6 +290,10 @@ pub struct Filmstrip {
     gate: Arc<crate::workers::Gate>,
     dir: Option<PathBuf>,
     items: Vec<Item>,
+    /// The automatic keywords of the folder's photos, for searching it: read again when the library
+    /// (its revision) or the folder (its first photo and how many) changed.
+    automatic: std::collections::HashMap<PathBuf, Vec<String>>,
+    automatic_of: Option<(u64, PathBuf, usize)>,
     /// Bumped whenever the folder changes, so results for the old folder are dropped.
     generation: Arc<AtomicU64>,
     jobs: Arc<(Mutex<JobQueue>, Condvar)>,
@@ -433,7 +437,7 @@ impl Filmstrip {
                 }
             });
         }
-        Self { dir: None, items: Vec::new(), generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), editing: None, grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, clicked: None, scroll_reveal: false, dates_job: None, dates_wanted: false, gate, small: Small::new(ctx) }
+        Self { dir: None, items: Vec::new(), automatic: Default::default(), automatic_of: None, generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), editing: None, grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, clicked: None, scroll_reveal: false, dates_job: None, dates_wanted: false, gate, small: Small::new(ctx) }
     }
 
     /// Start with this search (`--search` on the command line).
@@ -913,7 +917,20 @@ impl Filmstrip {
     fn passes(&self, index: usize, store: &Store) -> bool {
         let path = &self.items[index].path;
         // Library results already match the search.
-        (self.min_stars == 0 || store.rating(path) >= self.min_stars) && (self.results || self.library_scope || matches_search(&self.search, path, store))
+        (self.min_stars == 0 || store.rating(path) >= self.min_stars) && (self.results || self.library_scope || matches_search(&self.search, path, store, self.automatic.get(path).map_or(&[], |a| a)))
+    }
+
+    /// Know the automatic keywords of the folder's photos while it is being searched.
+    fn read_automatic(&mut self) {
+        if self.results || self.library_scope || self.search.trim().is_empty() {
+            return;
+        }
+        let (Some(first), Some(list)) = (self.items.first(), crate::library::ServerList::current()) else { return };
+        let now = Some((list.revision(), first.path.clone(), self.items.len()));
+        if self.automatic_of != now {
+            self.automatic = list.automatic_words(self.items.iter().map(|i| i.path.as_path()));
+            self.automatic_of = now;
+        }
     }
 
     /// The file `step` places after (or before) `current`, among the photos the filter shows.
@@ -976,6 +993,7 @@ impl Filmstrip {
                 self.selected = std::iter::once(index).collect();
             }
         }
+        self.read_automatic();
         let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i, store)).collect();
 
         // Header: where we are on the left, sort / filter / refresh on the right.
@@ -1568,15 +1586,15 @@ pub enum Action {
     Delete(Vec<PathBuf>),
 }
 
-/// Whether the photo has every part of `search` in its file name, keywords or people (see
-/// library::has_all). An empty search matches everything.
-pub fn matches_search(search: &str, path: &Path, store: &Store) -> bool {
+/// Whether the photo has every part of `search` in its file name, keywords, people or automatic
+/// keywords (see library::has_all). An empty search matches everything.
+pub fn matches_search(search: &str, path: &Path, store: &Store, automatic: &[String]) -> bool {
     let terms = crate::library::terms(search);
     if terms.is_empty() {
         return true;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tags: Vec<&String> = store.keywords(path).iter().chain(store.people(path)).collect();
+    let tags: Vec<&String> = store.keywords(path).iter().chain(store.people(path)).chain(automatic).collect();
     crate::library::has_all(&terms, &name, &tags)
 }
 

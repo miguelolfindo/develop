@@ -15,7 +15,9 @@
 //! The library is only ever read. Everything the server keeps (working copies, the edits made on
 //! the phone, paired phones and computers, Tailscale's sign-in) goes in the data folder.
 
+mod auto_words;
 mod cull;
+mod looking;
 mod machine;
 mod overview;
 mod phones;
@@ -331,6 +333,10 @@ pub fn run(o: Options) -> ! {
                 wait: &|| s.paused.load(Ordering::Relaxed),
             })
         });
+    }
+    {
+        let server = server.clone();
+        std::thread::spawn(move || looking::work(&server, idle_below));
     }
     {
         // "Don't keep copies": every few minutes, those not used for a while go.
@@ -959,7 +965,7 @@ fn from_here(r: &Request) -> bool {
     local && matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
-fn handle(s: &Server, mut r: Request) {
+fn handle(s: &Arc<Server>, mut r: Request) {
     let url = r.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let method = r.method().clone();
@@ -973,7 +979,7 @@ fn handle(s: &Server, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "library", "search", "thumbs", "tiny"] })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "library", "search", "thumbs", "tiny", "words"] })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {
@@ -1033,6 +1039,15 @@ fn handle(s: &Server, mut r: Request) {
             library_page(s, &url, small)
         }
         (Method::Post, ["v1", "library"]) => helper_only(library_told(s, &body)),
+        (Method::Get, ["v1", "words"]) => helper_only(words_asked(s, &url)),
+        (Method::Post, ["v1", "words"]) => helper_only(words_told(s, &body)),
+        (Method::Post, ["v1", "words", "refuse"]) => {
+            let refused = develop_engine::phone_search::read_refused(&String::from_utf8_lossy(&body));
+            // (A phone only for photos it may see.)
+            let place = |p: String| canonical(s, &p.trim_matches(['/', '\\']).replace('\\', "/"));
+            s.search.refuse_words(refused.into_iter().map(|(p, w)| (place(p), w)).filter(|(p, _)| who == Who::Helper || shown(s, p)).collect());
+            json(200, serde_json::json!({}))
+        }
         (Method::Get, ["v1", "copy"]) => {
             let rel = query(&url, "path").unwrap_or_default();
             if who != Who::Helper && shown(s, &rel) {
@@ -1203,7 +1218,7 @@ fn handle(s: &Server, mut r: Request) {
 }
 
 /// The setup page and what its buttons do.
-fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+fn admin(s: &Arc<Server>, method: &Method, parts: &[&str], url: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let ok = || json(200, serde_json::json!({ "ok": true }));
     match (method, parts) {
         (Method::Get, [""]) => Response::from_data(PAGE.as_bytes().to_vec()).with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap()),
@@ -1236,6 +1251,7 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
             if let Some(b) = o.last_batch(PAGE_RECENT) {
                 v["arrived"] = serde_json::json!({ "by": b.by, "seconds_ago": ago(b.at), "count": b.count, "at_least": b.count >= overview::SENT_KEPT, "paths": b.paths });
             }
+            v["words"] = s.search.words.status(&|waits| s.search.with_photos(|p| p.iter().filter(|(k, p)| waits(k, p)).count()));
             v["remote"] = serde_json::json!({ "available": t.available, "chosen": t.chosen, "looking": t.looking, "starting": t.starting, "port": s.port, "running": t.running, "login_url": t.login_url, "name": t.name, "address": t.address, "problem": t.problem });
             json(200, v)
         }
@@ -1375,6 +1391,21 @@ fn admin(s: &Server, method: &Method, parts: &[&str], url: &str, body: &[u8]) ->
             if let Ok(i) = String::from_utf8_lossy(body).trim().parse() {
                 s.phones.remove(i);
             }
+            ok()
+        }
+        (Method::Post, ["admin", "words", what @ ("on" | "off")]) => {
+            set_words(s, |w| w.on = Some(*what == "on"));
+            ok()
+        }
+        (Method::Post, ["admin", "words", "sure"]) => {
+            let likely_too = String::from_utf8_lossy(body).trim() == "likely";
+            set_words(s, |w| w.likely_too = likely_too);
+            ok()
+        }
+        (Method::Post, ["admin", "words", "list"]) => {
+            // One word a line; nothing, or the built-in words: the built-in ones.
+            let own = auto_words::own_list(&String::from_utf8_lossy(body));
+            set_words(s, |w| w.own = own);
             ok()
         }
         (Method::Post, ["admin", "remote", "connect"]) => {
@@ -1621,7 +1652,11 @@ fn library_page(s: &Server, url: &str, small: bool) -> Response<std::io::Cursor<
         develop_engine::dvlp::fields_check(&format!("{}\n\n{}", chosen.join("\n"), hidden.join("\n")))
     };
     let look = query(url, "look").is_some_and(|l| l == "1");
-    let page = match s.search.page(&query(url, "since").unwrap_or_default(), &view, look, &|f| shown(s, f)) {
+    // (With automatic keywords the list is another one: an app that begins to ask for them gets
+    // it all once.)
+    let words = query(url, "words").is_some_and(|w| w == "1");
+    let view = if words { format!("{view}w") } else { view };
+    let page = match s.search.page(&query(url, "since").unwrap_or_default(), &view, look, words, &|f| shown(s, f)) {
         Ok(p) => p.into_bytes(),
         Err(e) => return json(500, serde_json::json!({ "error": format!("the list of photos can't be read just now ({e})") })),
     };
@@ -1654,6 +1689,49 @@ fn library_told(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
         s.search.read_elsewhere(read);
     }
     json(200, serde_json::json!({}))
+}
+
+/// The photos a computer may find words for (see auto_words.rs).
+fn words_asked(s: &Server, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let words = &s.search.words;
+    let mut v = words.asked();
+    if v["on"] == true {
+        let after = query(url, "after").unwrap_or_default();
+        let (photos, more) = s.search.with_photos(|p| words.waiting(p.iter(), &after));
+        v["photos"] = photos.into_iter().map(|(path, size, changed)| serde_json::json!({ "path": path, "size": size, "changed": changed })).collect();
+        v["more"] = serde_json::json!(more);
+    }
+    json(200, v)
+}
+
+/// The words a computer found, or the numbers of someone's own words.
+fn words_told(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    if v["numbers"].is_object() {
+        s.search.words.take_numbers(&v["numbers"]);
+    }
+    let found = auto_words::read_found(&v, &|p| canonical(s, &p.trim_matches(['/', '\\']).replace('\\', "/")));
+    if !found.is_empty() && !s.search.found_words(v["list"].as_str().unwrap_or(""), found, true) {
+        return json(409, serde_json::json!({ "error": "other words are looked for now" }));
+    }
+    json(200, serde_json::json!({}))
+}
+
+/// Change something about the automatic keywords; the list is gone through afterwards, which can
+/// take a while in a big library.
+fn set_words(s: &Arc<Server>, change: impl FnOnce(&mut auto_words::Settings)) {
+    let mut now = s.search.words.settings();
+    let before = now.clone();
+    change(&mut now);
+    if now == before {
+        return;
+    }
+    save_setting(s, "auto_words", serde_json::json!(now.on));
+    save_setting(s, "auto_words_likely", serde_json::json!(now.likely_too));
+    save_setting(s, "auto_words_list", serde_json::json!(now.own));
+    s.search.words.set(now);
+    let s = s.clone();
+    std::thread::spawn(move || s.search.apply_words());
 }
 
 /// What a photo's edit file will say once a computer has taken in the edit a phone sent, for the

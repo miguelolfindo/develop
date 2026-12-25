@@ -62,6 +62,8 @@ From that page you can:
 - **Choose the work the file server does itself** (see below).
 - **Choose the upload folder** (the writable one you added), where photos sent from your phone
   or computer go (see below).
+- **Turn on automatic keywords**, so searches find photos nobody gave keywords to (see "Automatic
+  keywords").
 - **Turn on Tailscale**, to use your photos away from home if you have no VPN (see "Remote access").
 
 If something goes wrong with a photo, the server skips it and carries on with the others; the page
@@ -122,6 +124,19 @@ If the page says the server can't write to the folder you chose, it was added re
 writable upload folder as in "Adding or removing folders later". With Docker Compose, add a
 line without `:ro`, for example `- /volume1/photo/Uploads:/uploads`, and run
 `docker compose up -d` again.
+
+## Automatic keywords
+
+Develop can note what is in your photos, such as beach, dog or birthday, so searches find photos nobody
+gave keywords to. The words are kept apart from your own keywords, in the server's data folder; your
+photos and edit files aren't changed. They are off until you turn them on. The server's page asks once, the
+first time you open it; you can change your answer at any time under **Setup > Automatic keywords**.
+There you also choose how sure a word has to be, and can use your own list of words.
+
+Your computers do the looking while Develop is open on them. When none has for ten minutes, the server does
+it itself: one photo at a time, only while the machine isn't busy (or as you chose under **Work this machine
+does**), with about 1 GB of memory while it looks and none afterwards. If less than 1.2 GB is free, it leaves the
+looking to your computers and the page says so.
 
 ## Remote access
 

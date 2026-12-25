@@ -24,6 +24,8 @@ serde_json = "1"
 # Reading working copies on the desktop (open on the copy while the raw loads). Pure Rust, and
 # already used by rawler for JPEG XL DNGs, so it adds nothing new to the build.
 jxl-oxide = "0.12"
+# Looking at photos on the server (see src/look.rs). Pure Rust (MIT or Apache-2.0).
+tract-onnx = { version = "0.22", optional = true }
 # Desktop helper: talking to the file server.
 ureq = { version = "3", optional = true }
 sha1 = { version = "0.10", optional = true }
@@ -36,6 +38,8 @@ ai = ["dep:ort"]
 raws = ["dep:rawler"]
 # Compressing working copies (the server). Helpers send theirs back uncompressed.
 encode = ["dep:jpegxl-rs", "raws"]
+# Looking at photos for automatic keywords (the server; the desktop app has its own way).
+look = ["dep:tract-onnx"]
 # Helping a file server make working copies (desktop app; the server uses it for tests).
 helper = ["dep:ureq", "dep:sha1", "raws"]
 

@@ -58,6 +58,43 @@ impl Place for std::path::PathBuf {
 /// without one). The times are as the app counts them. All 0: read it again.
 pub type Stamp = (u64, u64, u64);
 
+/// A word Develop found by looking at a photo, kept apart from the photo's own keywords: nobody
+/// wrote it, and it isn't in the photo's edit file.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct Automatic {
+    pub word: String,
+    /// How sure that is: `LIKELY` or `VERY_LIKELY`.
+    pub sure: u8,
+}
+
+/// About three in four of these words are right.
+pub const LIKELY: u8 = 1;
+/// More than nine in ten of these words are right.
+pub const VERY_LIKELY: u8 = 2;
+
+impl Automatic {
+    /// How sure it is, to show with the word.
+    pub fn how_sure(&self) -> &'static str {
+        if self.sure >= VERY_LIKELY { "Very likely" } else { "Likely" }
+    }
+
+    /// One after the other in one field of the list, each word followed by how sure it is.
+    pub(crate) fn join(all: &[Automatic]) -> String {
+        all.iter().map(|a| format!("{}{SEP}{}", a.word, a.sure)).collect::<Vec<_>>().join(&SEP.to_string())
+    }
+
+    pub(crate) fn split(field: &str) -> Vec<Automatic> {
+        let parts: Vec<&str> = field.split(SEP).collect();
+        parts.chunks_exact(2).filter(|p| !p[0].is_empty()).map(|p| Automatic { word: p[0].to_owned(), sure: p[1].parse().unwrap_or(LIKELY) }).collect()
+    }
+}
+
+/// The automatic words that aren't among these keywords: one that was made a keyword is that.
+pub fn besides<'a>(automatic: &'a [Automatic], keywords: &'a [String]) -> impl Iterator<Item = &'a Automatic> {
+    automatic.iter().filter(|a| !keywords.iter().any(|k| k.to_lowercase() == a.word.to_lowercase()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Photo {
     pub stamp: Stamp,
@@ -74,6 +111,8 @@ pub struct Photo {
     pub shot_read: bool,
     pub camera: String,
     pub lens: String,
+    /// Words found by looking at it, as Develop server says (also those among its keywords).
+    pub automatic: Vec<Automatic>,
 }
 
 /// What an edit file says that a photo can be found by.
@@ -125,6 +164,13 @@ impl Photo {
     /// file, the photo's date. A photo the server hasn't read is only half known: found at once,
     /// and read on this computer next time it looks.
     pub fn with_server(known: Option<&Photo>, theirs: &Photo) -> Option<Photo> {
+        // (The automatic words are the server's alone.)
+        let mut new = Self::read_by_either(known, theirs).or_else(|| known.cloned())?;
+        new.automatic = theirs.automatic.clone();
+        (Some(&new) != known).then_some(new)
+    }
+
+    fn read_by_either(known: Option<&Photo>, theirs: &Photo) -> Option<Photo> {
         let half = || {
             let mut p = theirs.clone();
             if !p.shot_read {
@@ -154,7 +200,7 @@ impl Photo {
         } else {
             half()
         };
-        (new != *k).then_some(new)
+        Some(new)
     }
 
     pub fn set_words(&mut self, w: Words) {
@@ -162,18 +208,20 @@ impl Photo {
     }
 
     /// The photo as a line of text, `place` first. Up to 0.6.5 this was how lists were kept; now
-    /// it is how a list travels.
+    /// it is how a list travels. The automatic words come last, when there are any: only apps that
+    /// know them can read such a line.
     pub fn line(&self, place: &str) -> String {
         let j = |w: &[String]| w.join(&SEP.to_string());
         let more = format!("{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}", self.edited.map_or("", |e| if e { "1" } else { "0" }), self.shot_read as u8, tidy(&self.camera), tidy(&self.lens), self.raw as u8);
-        format!("{place}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{more}", self.stamp.0, self.stamp.1, self.stamp.2, tidy(&self.taken), self.rating, j(&self.keywords), j(&self.people))
+        let found = if self.automatic.is_empty() { String::new() } else { format!("\t{}", Automatic::join(&self.automatic)) };
+        format!("{place}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{more}{found}", self.stamp.0, self.stamp.1, self.stamp.2, tidy(&self.taken), self.rating, j(&self.keywords), j(&self.people))
     }
 
     pub fn read_line(line: &str) -> Option<(String, Photo)> {
         let num = |s: &str| s.parse::<u64>().unwrap_or(0);
         let words = |s: &str| s.split(SEP).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 9 {
+        if f.len() != 9 && f.len() != 10 {
             return None;
         }
         // The last field was empty up to 0.6.5.
@@ -191,6 +239,7 @@ impl Photo {
             shot_read: known && more[1] == "1",
             camera: if known { more[2].to_owned() } else { String::new() },
             lens: if known { more[3].to_owned() } else { String::new() },
+            automatic: f.get(9).map(|a| Automatic::split(a)).unwrap_or_default(),
         };
         Some((f[0].to_owned(), photo))
     }
@@ -386,8 +435,10 @@ pub fn choices<K: Place>(list: &dyn Photos<K>, newer: &HashMap<K, Words>, shown:
         }
         let one = std::slice::from_ref::<String>;
         let (people, keywords) = newer.get(k).map_or((&p.people, &p.keywords), |w| (&w.people, &w.keywords));
-        for (words, all) in [&people[..], keywords, one(&p.camera), one(&p.lens)].into_iter().zip(&mut all) {
-            for w in words.iter().filter(|w| !w.is_empty()) {
+        // (An automatic word is found like a keyword, so it counts as one.)
+        let automatic: Vec<String> = besides(&p.automatic, keywords).map(|a| a.word.clone()).collect();
+        for (words, more, all) in [&people[..], keywords, one(&p.camera), one(&p.lens)].into_iter().zip([&[][..], &automatic, &[], &[]]).zip(&mut all).map(|((w, m), a)| (w, m, a)) {
+            for w in words.iter().chain(more).filter(|w| !w.is_empty()) {
                 let c = all.entry(w.to_lowercase()).or_insert_with(|| Count { text: w.clone(), photos: 0, cover: Newest::of(k, &p.taken) });
                 c.photos += 1;
                 c.cover.see(k, &p.taken);
@@ -463,7 +514,7 @@ pub fn find<K: Place>(list: &dyn Photos<K>, asked: &Asked, newer: &HashMap<K, Wo
             None => (&p.people, &p.keywords, p.rating, p.edited == Some(true)),
         };
         let name = k.name();
-        let about = About { name: &name, people, keywords, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
+        let about = About { name: &name, people, keywords, automatic: &p.automatic, camera: &p.camera, lens: &p.lens, taken: &p.taken, rating, edited, raw: p.raw };
         if wanted.fits(&about) && shown(k) {
             found.push((k.clone(), p.taken.clone()));
         }
@@ -575,7 +626,7 @@ mod tests {
     use super::*;
 
     fn photo(taken: &str, camera: &str, lens: &str, rating: u8, edited: bool, people: &[&str]) -> Photo {
-        Photo { stamp: (1, 2, 3), taken: taken.into(), camera: camera.into(), lens: lens.into(), rating, edited: Some(edited), raw: false, shot_read: true, people: people.iter().map(|p| p.to_string()).collect(), keywords: vec![] }
+        Photo { stamp: (1, 2, 3), taken: taken.into(), camera: camera.into(), lens: lens.into(), rating, edited: Some(edited), raw: false, shot_read: true, people: people.iter().map(|p| p.to_string()).collect(), keywords: vec![], automatic: Vec::new() }
     }
 
     fn library() -> Library<String> {

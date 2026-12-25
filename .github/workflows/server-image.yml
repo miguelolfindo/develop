@@ -31,8 +31,16 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake
           cargo build --release --locked -p develop-server
           cargo test --release --locked -p develop-core
-          cargo test --release --locked -p develop-engine --no-default-features --features encode,helper
+          cargo test --release --locked -p develop-engine --no-default-features --features encode,helper,look
           cp target/release/develop-server server/docker/
+      # The picture model for automatic keywords: the same file, checked the same way, as in the
+      # desktop app (release.yml).
+      - name: Fetch the picture model
+        run: |
+          mkdir -p server/docker/models
+          curl -L --fail --retry 3 -o server/docker/models/clip_vision_quantized.onnx "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
+          echo "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299  server/docker/models/clip_vision_quantized.onnx" | sha256sum -c -
+          cp models/LICENSE-CLIP.txt server/docker/models/
       - name: Image tags
         id: tags
         env:

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::library::{self, suggest_in, Choices, Photo, Tag, Words};
+use crate::library::{self, besides, suggest_in, Automatic, Choices, Photo, Tag, Words};
 use crate::list_file::{ListFile, Page};
 use crate::search::Asked;
 
@@ -293,7 +293,7 @@ impl ServerCopy {
     /// every so often, which would keep its disks awake.
     pub fn request(&self, searching: bool) -> String {
         let at = self.list.lock().unwrap().note("at").unwrap_or_default();
-        format!("/v1/library?since={at}{}", if searching { "&look=1" } else { "" })
+        format!("/v1/library?words=1&since={at}{}", if searching { "&look=1" } else { "" })
     }
 
     pub fn take(&self, answer: String) -> Result<ListTaken, ListError> {
@@ -323,6 +323,33 @@ impl ServerCopy {
         let _ = self.list.lock().unwrap().mine_sent(&path);
     }
 
+    /// The words Develop found by looking at this photo, without those it has as keywords, to show
+    /// apart from them. To make one a keyword, add it to the photo's keywords like any other.
+    pub fn automatic(&self, path: String) -> Vec<Automatic> {
+        let list = self.list.lock().unwrap();
+        let Some(p) = list.get(&path) else { return Vec::new() };
+        let keywords = list.mine().remove(&path).map_or(p.keywords, |w| w.keywords);
+        besides(&p.automatic, &keywords).cloned().collect()
+    }
+
+    /// Take an automatic word off a photo for good; also when a keyword is taken off that is an
+    /// automatic word too. The server is told with `refused`.
+    pub fn refuse(&self, path: String, word: String) {
+        let _ = self.list.lock().unwrap().refuse(&path, &word);
+    }
+
+    /// What to tell the server about the words taken off, if anything: `POST /v1/words/refuse`,
+    /// then `refused_sent` with the same when it answered 200. (An older server answers 404: it has
+    /// no automatic words.)
+    pub fn refused(&self) -> Option<String> {
+        let all = self.list.lock().unwrap().refused();
+        (!all.is_empty()).then(|| refused_text(&all))
+    }
+
+    pub fn refused_sent(&self, told: String) {
+        let _ = self.list.lock().unwrap().refused_sent(&read_refused(&told));
+    }
+
     /// The folders with photos, by name, each counting those in the folders inside it too.
     pub fn folders(&self) -> Vec<Choice> {
         library::folders(&*self.list.lock().unwrap(), &|_| true).into_iter().map(|t| Choice::of(t, false)).collect()
@@ -339,6 +366,17 @@ impl ServerCopy {
         let _ = self.list.lock().unwrap().clear();
         crate::clock::set_difference(0);
     }
+}
+
+/// Words taken off photos, by the photo's path on the server, as the server is told.
+pub fn refused_text(all: &HashMap<String, Vec<String>>) -> String {
+    serde_json::json!({ "refuse": all }).to_string()
+}
+
+pub fn read_refused(text: &str) -> HashMap<String, Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let words = |w: &serde_json::Value| w.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_owned)).collect();
+    v["refuse"].as_object().into_iter().flatten().map(|(place, w)| (place.clone(), words(w))).collect()
 }
 
 impl ServerCopy {
@@ -414,7 +452,9 @@ pub fn find_photos(asked: Asked, phone: Option<Arc<PhoneLibrary>>, server: Optio
 /// people, keywords, cameras and lenses.
 fn in_both(phone: &PhoneLibrary, server: &ServerCopy) -> [HashMap<String, u32>; 4] {
     let words = |people: &[String], keywords: &[String], p: &Photo| {
-        [people, keywords, std::slice::from_ref(&p.camera), std::slice::from_ref(&p.lens)].map(|w| w.iter().filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect::<Vec<_>>())
+        let mut all = [people, keywords, std::slice::from_ref(&p.camera), std::slice::from_ref(&p.lens)].map(|w| w.iter().filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect::<Vec<_>>());
+        all[1].extend(besides(&p.automatic, keywords).map(|a| a.word.to_lowercase()));
+        all
     };
     let mut own: HashMap<(String, String), [Vec<String>; 4]> = HashMap::new();
     library::Photos::each(&*phone.list.lock().unwrap(), &mut |k, p| {
@@ -460,6 +500,12 @@ pub fn search_choices(phone: Option<Arc<PhoneLibrary>>, server: Option<Arc<Serve
         first: a.first.into_iter().chain(b.first).min(),
         last: a.last.into_iter().chain(b.last).max(),
     }
+}
+
+/// How sure an automatic keyword is, to show with it: "Very likely" or "Likely".
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn how_sure(automatic: Automatic) -> String {
+    automatic.how_sure().to_owned()
 }
 
 /// The one quiet line about the server, or none when all is well. `reached`: it answered just now;
@@ -578,8 +624,8 @@ mod tests {
         let photo = |rating: u8, person: &str| Some(Photo { stamp: (1, 1, 1), taken: "2026:01:01 10:00:00".into(), rating, edited: Some(false), people: vec![person.into()], ..Default::default() });
         server.write(&[("p/x/a.jpg".to_owned(), photo(1, "Ana")), ("p/xy/b.jpg".into(), photo(2, "Ana"))]).unwrap();
         let c = ServerCopy { list: Mutex::new(ListFile::in_memory()) };
-        assert_eq!(c.request(true), "/v1/library?since=&look=1");
-        let mut ask = |c: &ServerCopy| server.page(c.request(false).split_once("since=").unwrap().1, "v", 100, &|_| true, &|_| None, false).unwrap();
+        assert_eq!(c.request(true), "/v1/library?words=1&since=&look=1");
+        let mut ask = |c: &ServerCopy| server.page(c.request(false).split_once("since=").unwrap().1, "v", 100, &|_| true, &|_| None, true, false).unwrap();
         let answer = ask(&c);
         assert_eq!(c.take(answer[..answer.len() - 9].into()), Err(ListError::NotAList));
         assert_eq!(c.take(answer), Ok(ListTaken { more: false, changed: true, updating: false }));
@@ -594,6 +640,35 @@ mod tests {
         assert_eq!(c.folders().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["p", "p/x", "p/xy"]);
         c.forget();
         assert_eq!((c.photos(), find(Asked { stars: 1, ..Default::default() }).len()), (0, 0));
+    }
+
+    #[test]
+    fn automatic_words_are_found_and_taken_off() {
+        let word = |w: &str, sure| Automatic { word: w.into(), sure };
+        let mut server = ListFile::in_memory();
+        let photo = Photo { keywords: vec!["Sea".into()], automatic: vec![word("sea", 2), word("beach", 2), word("dog", 1)], ..Default::default() };
+        server.write(&[("p/a.jpg".to_owned(), Some(photo.clone())), ("p/b.jpg".into(), Some(Photo { keywords: vec!["Beach".into()], ..Default::default() }))]).unwrap();
+        let c = ServerCopy { list: Mutex::new(ListFile::in_memory()) };
+        c.take(server.page("", "v", 100, &|_| true, &|_| None, true, false).unwrap()).unwrap();
+        let words = |c: &ServerCopy| c.automatic("p/a.jpg".into()).into_iter().map(|a| a.word).collect::<Vec<_>>();
+        assert_eq!(words(&c), ["beach", "dog"], "not the one it has as a keyword");
+        // They count like keywords, each photo once.
+        assert_eq!(c.choices().keywords.iter().map(|t| (t.name.as_str(), t.photos)).collect::<Vec<_>>(), [("Beach", 2), ("Sea", 1), ("dog", 1)]);
+        let find = |a: Asked| c.find(&a).len();
+        assert_eq!(find(Asked { keywords: vec!["beach".into()], ..Default::default() }), 2);
+        assert_eq!(find(Asked { words: "dog sea".into(), ..Default::default() }), 1);
+        // Made a keyword: no longer apart.
+        c.edited("p/a.jpg".into(), format!("{}\nkeywords\tSea\tbeach\n", crate::dvlp::SIDECAR_HEADER));
+        assert_eq!(words(&c), ["dog"]);
+        assert_eq!(c.refused(), None);
+        c.refuse("p/a.jpg".into(), "dog".into());
+        assert!(words(&c).is_empty());
+        let told = c.refused().unwrap();
+        assert_eq!(read_refused(&told), HashMap::from([("p/a.jpg".to_owned(), vec!["dog".to_owned()])]));
+        c.refused_sent(told);
+        assert_eq!(c.refused(), None);
+        // As a line of text and back.
+        assert_eq!(Photo::read_line(&photo.line("p/a.jpg")).unwrap().1.automatic, photo.automatic);
     }
 
     #[test]
