@@ -373,7 +373,7 @@ mod mac {
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
         }
         let not_allowed = said.contains("Operation not permitted") || said.contains("Permission denied");
-        Err(Why(if said.is_empty() { format!("{program} failed") } else { said.lines().last().unwrap_or_default().to_owned() }, not_allowed))
+        Err(Why(if said.is_empty() { format!("{program} failed") } else { said.lines().last().unwrap_or_default().trim_end_matches('.').to_owned() }, not_allowed))
     }
 
     fn app_in(dir: &Path) -> Result<PathBuf, Why> {
