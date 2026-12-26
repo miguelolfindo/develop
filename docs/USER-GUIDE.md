@@ -280,7 +280,7 @@ one whose picture can't be made says *no preview*.
 - **Click** a card to open that photo. **Ctrl-click** (Cmd-click) adds or removes photos from the
   selection; **Shift-click** selects everything from the open photo to the one clicked.
 - **Select all** (or **Ctrl+A**, Cmd+A on a Mac) selects every photo shown, also in the grid. When you
-  then filter or search, the photos that no longer show are no longer selected.
+  then filter, search or change stars, the photos that no longer show are no longer selected.
 - **Left and right arrow keys** move to the previous or next photo.
 - **Sort** by Capture Date, File Name or File Type, ascending or descending (the arrow button).
 - **Filter** to show only rated photos, a minimum number of stars, or five stars only.

@@ -995,7 +995,6 @@ impl Filmstrip {
         }
         self.read_automatic();
         let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i, store)).collect();
-        let filter = (self.min_stars, self.search.clone());
         let mut select_all = !shown.is_empty() && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
 
         // Header: where we are on the left, sort / filter / refresh on the right.
@@ -1190,13 +1189,11 @@ impl Filmstrip {
         if select_all {
             self.selected = shown.iter().copied().collect();
         }
-        // A photo the filter or the search now hides is no longer selected: what is done to the
-        // selection is only done to photos in sight.
-        if filter != (self.min_stars, self.search.clone()) {
-            let mut kept = std::mem::take(&mut self.selected);
-            kept.retain(|&i| self.passes(i, store));
-            self.selected = kept;
-        }
+        // A photo the filter or the search now hides (its stars may have changed too) is no longer
+        // selected: what is done to the selection is only done to photos in sight.
+        let mut kept = std::mem::take(&mut self.selected);
+        kept.retain(|&i| i < self.items.len() && self.passes(i, store));
+        self.selected = kept;
         ui::hairline(ui);
         ui.add_space(8.0);
 
