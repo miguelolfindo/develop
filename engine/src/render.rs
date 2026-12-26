@@ -278,7 +278,7 @@ impl<'a> Photo<'a> {
         }
         if !self.edit.masks.is_empty() {
             let drawn = &mut self.drawn;
-            drawn.sync(&self.edit.masks, None, &self.preview);
+            drawn.sync(&self.edit.masks, None, false, &self.preview);
             let (w, h) = drawn.size;
             if w > 0 && h > 0 {
                 let mut pending = std::mem::take(&mut drawn.pending);

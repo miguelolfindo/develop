@@ -5053,7 +5053,7 @@ impl App {
             return;
         }
         let started = std::time::Instant::now();
-        state.sync(&self.masks, painting, &self.spot_preview);
+        state.sync(&self.masks, painting, self.mask_areas.changing(), &self.spot_preview);
         if std::env::var_os("DEVELOP_DEBUG_MASKS").is_some() && !state.pending.is_empty() {
             eprintln!("masks: {} uploads after {:.1} ms", state.pending.len(), started.elapsed().as_secs_f64() * 1000.0);
         }
@@ -5357,9 +5357,15 @@ impl App {
         if self.mask_areas.tool != Tool::Brush {
             self.mask_areas.draw(&self.masks, self.mask_selected, ui, response, map, &painter, space);
             let name = self.mask_selected.and_then(|i| self.masks.get(i)).map_or("New mask", |m| m.name.as_str());
+            // Where the next one goes is easy to miss in the panel, or scrolled out of sight there.
+            let to = match masks::goes(&self.masks, self.mask_selected, self.mask_areas.into) {
+                masks::Where::NewMask => "New mask".to_owned(),
+                masks::Where::Add => format!("Adds to {name}"),
+                masks::Where::Erase => format!("Erases from {name}"),
+            };
             let hint = match self.mask_areas.tool {
-                Tool::Gradient => "Gradient  ·  Drag from where it should be strongest to where it should end  ·  Shift keeps it straight  ·  Space+drag pans  ·  Esc done".to_owned(),
-                Tool::Round => "Round  ·  Drag from the middle outwards  ·  Shift makes a circle  ·  Space+drag pans  ·  Esc done".to_owned(),
+                Tool::Gradient => format!("{to}  ·  Drag from where it should be strongest to where it should end  ·  Shift keeps it straight  ·  Space+drag pans  ·  Esc done"),
+                Tool::Round => format!("{to}  ·  Drag from the middle outwards  ·  Shift makes a circle  ·  Space+drag pans  ·  Esc done"),
                 _ => format!("{name}  ·  Drag an area or its dots to change it  ·  Delete removes it  ·  Shift+[ ] feather  ·  O overlay  ·  Esc done"),
             };
             Self::hint_over(&painter, rect, hint);

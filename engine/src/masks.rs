@@ -302,23 +302,81 @@ pub fn draw(strokes: &[Stroke], features: Option<&Features>, width: usize, heigh
 
 /// Draw `strokes` onto a mask's picture so far.
 fn draw_on(mut data: Vec<u8>, strokes: &[Stroke], features: Option<&Features>, width: usize, height: usize) -> Vec<u8> {
-    for s in strokes {
-        if s.shape != Shape::Brush {
-            lay_on(&mut data, s, width, height);
-            continue;
-        }
-        let mut stamper = Stamper::new(width, height);
-        stamper.advance(s, features, width, height);
-        if let Some(area) = stamper.take_dirty() {
+    each_coverage(strokes, features, width, height, |s, stamped| match stamped {
+        None => lay_on(&mut data, s, width, height),
+        Some((coverage, area)) => {
             for y in area[1]..area[3] {
-                for x in area[0]..area[2] {
-                    let i = y * width + x;
-                    data[i] = blend(data[i], stamper.coverage[i], s);
+                for i in y * width + area[0]..y * width + area[2] {
+                    data[i] = blend(data[i], coverage[i], s);
+                }
+            }
+        }
+    });
+    data
+}
+
+/// How many strokes are stamped at the same time, at most: each needs a buffer of its own.
+const AT_ONCE: usize = 8;
+
+/// Go through `strokes` in order with what each covers and where (None: an area with a shape). A
+/// stroke's coverage doesn't depend on the ones before it, so several are stamped at a time.
+fn each_coverage(strokes: &[Stroke], features: Option<&Features>, width: usize, height: usize, mut then: impl FnMut(&Stroke, Option<(&[f32], [usize; 4])>)) {
+    use rayon::prelude::*;
+    for some in strokes.chunks(rayon::current_num_threads().clamp(1, AT_ONCE)) {
+        let stamped: Vec<Option<Stamper>> = some
+            .par_iter()
+            .map(|s| {
+                (s.shape == Shape::Brush).then(|| {
+                    let mut stamper = Stamper::new(width, height);
+                    stamper.advance(s, features, width, height);
+                    stamper
+                })
+            })
+            .collect();
+        for (s, stamper) in some.iter().zip(stamped) {
+            match stamper {
+                None => then(s, None),
+                Some(mut stamper) => {
+                    if let Some(area) = stamper.take_dirty() {
+                        then(s, Some((&stamper.coverage, area)));
+                    }
                 }
             }
         }
     }
-    data
+}
+
+/// What `strokes` together do to a mask's picture at each point, whatever is there: times the
+/// first number, plus the second (0..1). Each stroke does just that, so any row of them does too.
+fn together(strokes: &[Stroke], features: Option<&Features>, width: usize, height: usize) -> Vec<[f32; 2]> {
+    use rayon::prelude::*;
+    let mut out = vec![[1.0f32, 0.0]; width * height];
+    let add = |v: &mut [f32; 2], c: f32, erase: bool| *v = [v[0] * (1.0 - c), v[1] * (1.0 - c) + if erase { 0.0 } else { c }];
+    each_coverage(strokes, features, width, height, |s, stamped| match stamped {
+        None => {
+            let of = coverage(s.shape, s.feather, width as f32 / height.max(1) as f32);
+            out.par_chunks_mut(width.max(1)).enumerate().for_each(|(y, row)| {
+                let y = (y as f32 + 0.5) / height as f32;
+                for (x, v) in row.iter_mut().enumerate() {
+                    add(v, of((x as f32 + 0.5) / height as f32, y), s.erase);
+                }
+            });
+        }
+        Some((coverage, area)) => {
+            for y in area[1]..area[3] {
+                for i in y * width + area[0]..y * width + area[2] {
+                    add(&mut out[i], coverage[i] * s.flow, s.erase);
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Which one of `now` differs from `before`, when only one does and it is an area with a shape.
+fn area_changed(before: &[Stroke], now: &[Stroke]) -> Option<usize> {
+    let at = before.iter().zip(now).position(|(a, b)| a != b)?;
+    (before.len() == now.len() && now[at].shape != Shape::Brush && before[at + 1..] == now[at + 1..]).then_some(at)
 }
 
 /// The masks' pictures as drawn for the open photo, and what still has to go to the GPU.
@@ -334,6 +392,11 @@ pub struct Drawn {
     /// A mask's picture of only its first strokes (how many, and their key): those before the area
     /// being dragged, which stay the same meanwhile.
     first: Option<(usize, u64, Vec<u8>)>,
+    /// What the strokes after that area do together (see `together`), and their key.
+    after: Option<(u64, Vec<[f32; 2]>)>,
+    /// The mask whose picture was made with `after`: quicker, but a hair off in the rounding. It is
+    /// drawn properly when the drag is over.
+    quick: Option<usize>,
     /// Rows to upload: layer, first row, end row.
     pub pending: Vec<(usize, usize, usize)>,
     /// Size of the GPU texture as last made ((0, 0) = make it again, empty).
@@ -350,8 +413,9 @@ struct Painting {
 
 impl Drawn {
     /// Bring every layer up to date with `masks`, and paint the newest part of the stroke
-    /// being painted (`painting`: on which mask, and the stroke).
-    pub fn sync(&mut self, masks: &[Mask], painting: Option<(usize, &Stroke)>, preview: &crate::spots::Preview) {
+    /// being painted (`painting`: on which mask, and the stroke). `dragging`: an area with a shape is
+    /// being dragged.
+    pub fn sync(&mut self, masks: &[Mask], painting: Option<(usize, &Stroke)>, dragging: bool, preview: &crate::spots::Preview) {
         let (w, h) = (preview.width, preview.height);
         if self.size != (w, h) {
             *self = Drawn { size: (w, h), gpu_size: self.gpu_size, ..Default::default() };
@@ -367,13 +431,13 @@ impl Drawn {
                 Some((pi, stroke)) if pi == i => {
                     let fresh = !matches!(&self.painting, Some(p) if p.mask == i && p.base_key == want);
                     if fresh {
-                        self.bring(i, want, masks);
+                        self.bring(i, want, masks, false);
                         let base = if self.layers[i].data.is_empty() { vec![0; w * h] } else { self.layers[i].data.clone() };
                         self.painting = Some(Painting { mask: i, base_key: want, base, stamper: Stamper::new(w, h) });
                     }
                     self.paint(i, stroke);
                 }
-                _ => self.bring(i, want, masks),
+                _ => self.bring(i, want, masks, dragging),
             }
         }
         if painting.is_none() {
@@ -382,33 +446,51 @@ impl Drawn {
     }
 
     /// Make layer `i` show `masks[i]` as stored (`want` = its key).
-    fn bring(&mut self, i: usize, want: u64, masks: &[Mask]) {
+    fn bring(&mut self, i: usize, want: u64, masks: &[Mask], dragging: bool) {
         let (w, h) = self.size;
-        if self.layers[i].key == want {
+        if self.layers[i].key == want && (dragging || self.quick != Some(i)) {
             return;
         }
+        let quick = std::mem::take(&mut self.quick).filter(|&q| q != i);
+        self.quick = quick;
         if want == 0 {
             self.layers[i] = Layer::default();
-        } else if let Some(j) = (0..self.layers.len()).find(|&j| j != i && self.layers[j].key == want) {
+        } else if let Some(j) = (0..self.layers.len()).find(|&j| j != i && self.layers[j].key == want && quick != Some(j)) {
             // The same mask, moved in the list.
             self.layers[i] = self.layers[j].clone();
         } else {
             let strokes = &masks[i].strokes;
-            // The strokes that are as they were the last time.
-            let same = match &self.last {
-                Some((l, old)) if *l == i => old.iter().zip(strokes).take_while(|(a, b)| a == b).count(),
-                _ => 0,
+            let features = self.features.as_ref();
+            let moved = match &self.last {
+                Some((l, old)) if dragging && *l == i => area_changed(old, strokes),
+                _ => None,
             };
-            let data = if same == 0 {
-                self.first = None;
-                draw(strokes, self.features.as_ref(), w, h)
-            } else {
-                let key = strokes_key(&strokes[..same], w, h);
-                if !matches!(&self.first, Some((n, k, _)) if (*n, *k) == (same, key)) {
-                    self.first = Some((same, key, draw(&strokes[..same], self.features.as_ref(), w, h)));
+            let data = if let Some(at) = moved {
+                // Only that area is laid on again, between what comes before and after it.
+                let key = strokes_key(&strokes[..at], w, h);
+                if !matches!(&self.first, Some((n, k, _)) if (*n, *k) == (at, key)) {
+                    self.first = Some((at, key, draw(&strokes[..at], features, w, h)));
                 }
-                let first = self.first.as_ref().map(|f| f.2.clone()).unwrap_or_default();
-                draw_on(first, &strokes[same..], self.features.as_ref(), w, h)
+                let mut data = self.first.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+                lay_on(&mut data, &strokes[at], w, h);
+                let after = &strokes[at + 1..];
+                if !after.is_empty() {
+                    use rayon::prelude::*;
+                    let key = strokes_key(after, w, h);
+                    if !matches!(&self.after, Some((k, _)) if *k == key) {
+                        self.after = Some((key, together(after, features, w, h)));
+                    }
+                    if let Some((_, after)) = &self.after {
+                        data.par_iter_mut().zip(after).with_min_len(1 << 14).for_each(|(v, a)| *v = (*v as f32 * a[0] + a[1] * 255.0 + 0.5) as u8);
+                    }
+                    self.quick = Some(i);
+                }
+                data
+            } else {
+                if !dragging {
+                    (self.first, self.after) = (None, None);
+                }
+                draw(strokes, features, w, h)
             };
             self.last = Some((i, strokes.clone()));
             self.layers[i] = Layer { key: want, data };
@@ -510,6 +592,32 @@ mod tests {
         assert_eq!((at(&d, 0.2, 0.1), at(&d, 0.8, 0.1)), (0, 255));
     }
 
+    /// How long a drag takes with many strokes after the area (run by hand, with --ignored).
+    #[test]
+    #[ignore]
+    fn time_a_drag() {
+        let (w, h) = (2400, 1600);
+        let preview = crate::spots::Preview { width: w, height: h, rgb: vec![0.3; w * h * 3] };
+        let area = |x: f32| Stroke::area(Shape::Gradient { from: [x, 0.1], to: [0.5, 0.8] }, 0.5, false);
+        for strokes in [0, 40, 200] {
+            let mut mask = Mask::new("A".into());
+            mask.strokes.push(area(0.3));
+            mask.strokes.extend((0..strokes).map(|k| {
+                let (x, y) = ((k * 37 % 70) as f32 / 100.0, (k * 53 % 70) as f32 / 100.0);
+                Stroke { points: vec![[x, y], [x + 0.15, y + 0.1]], radius: 0.08, flow: 0.2, ..Stroke::brush() }
+            }));
+            let mut drawn = Drawn::default();
+            let mut time = |mask: &Mask, dragging| {
+                let t = std::time::Instant::now();
+                drawn.sync(std::slice::from_ref(mask), None, dragging, &preview);
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            let whole = time(&mask, false);
+            let steps: Vec<f64> = (0..20).map(|k| { mask.strokes[0] = area(0.31 + k as f32 * 0.01); time(&mask, true) }).collect();
+            println!("{strokes} strokes: whole {whole:.0} ms, first step {:.0}, steps {:.1} (worst {:.1}), let go {:.0}", steps[0], steps[1..].iter().sum::<f64>() / 19.0, steps[1..].iter().cloned().fold(0.0, f64::max), time(&mask, false));
+        }
+    }
+
     #[test]
     fn dragging_an_area_draws_the_same_as_from_scratch() {
         let (w, h) = (240, 160);
@@ -521,10 +629,15 @@ mod tests {
         masks[1].strokes = vec![round(0.2), line(0.6, false)];
         let mut drawn = Drawn::default();
         let mut check = |masks: &[Mask]| {
-            drawn.sync(masks, None, &preview);
             let fresh = Features::new(&preview);
-            for (i, m) in masks.iter().enumerate() {
-                assert!(drawn.layers[i].data == draw(&m.strokes, Some(&fresh), w, h), "mask {i}");
+            for dragging in [true, false] {
+                drawn.sync(masks, None, dragging, &preview);
+                for (i, m) in masks.iter().enumerate() {
+                    let whole = draw(&m.strokes, Some(&fresh), w, h);
+                    let off = drawn.layers[i].data.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max();
+                    // While dragging a hair off is fine; afterwards nothing is.
+                    assert!(off <= Some(if dragging { 2 } else { 0 }), "mask {i}: {off:?}");
+                }
             }
         };
         check(&masks);

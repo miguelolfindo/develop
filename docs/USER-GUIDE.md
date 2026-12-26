@@ -1010,7 +1010,8 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   to darken the edges of the photo.
 - A gradient or round area becomes a new mask of its own. To combine it with the selected mask,
   choose **Add to this mask** or **Erase from this mask** before you drag: add a round area to a
-  gradient, or take a mountain out of a sky.
+  gradient, or take a mountain out of a sky. The line above the photo says where it will go. With
+  8 masks already, it is added to the selected one.
 - Drag an area to move it, or its dots to change it: a gradient's ends; a round area's sides, and
   the open dot outside it to turn it. Hold **Shift** to keep a round area's proportions. The
   selected mask's areas are listed under its name: click one to show its dots, **×** (or the

@@ -120,13 +120,24 @@ pub enum Where {
     Erase,
 }
 
-/// The mask a new area goes into, made when it needs one of its own: which it is, whether it was
-/// made, and whether the area erases. An empty selected mask takes the area whatever was chosen,
-/// and there erasing would do nothing, so it adds. None when there is no room for another mask.
+/// Where a new area really goes, whatever was chosen: an empty selected mask takes it (erasing
+/// there would do nothing, so it adds), and so does the selected one when there is no room for
+/// another mask.
+pub fn goes(list: &[Mask], selected: Option<usize>, into: Where) -> Where {
+    match selected.and_then(|i| list.get(i)) {
+        None => Where::NewMask,
+        Some(m) if m.strokes.is_empty() || (into == Where::NewMask && list.len() >= MAX_MASKS) => Where::Add,
+        Some(_) => into,
+    }
+}
+
+/// The mask a new area goes into (see `goes`), made when it needs one of its own: which it is,
+/// whether it was made, and whether the area erases. None when none is selected and there is no
+/// room for another.
 pub fn receiving(list: &mut Vec<Mask>, selected: Option<usize>, into: Where) -> Option<(usize, bool, bool)> {
-    match selected.filter(|&i| i < list.len()) {
-        Some(i) if list[i].strokes.is_empty() => Some((i, false, false)),
-        Some(i) if into != Where::NewMask => Some((i, false, into == Where::Erase)),
+    match (goes(list, selected, into), selected) {
+        (Where::Add, Some(i)) => Some((i, false, false)),
+        (Where::Erase, Some(i)) => Some((i, false, true)),
         _ if list.len() >= MAX_MASKS => None,
         _ => {
             list.push(Mask::new(next_name(list)));
@@ -261,7 +272,8 @@ mod tests {
         assert_eq!(receiving(&mut list, Some(0), Where::Erase), Some((0, false, true)));
         assert_eq!(receiving(&mut list, Some(0), Where::NewMask), Some((3, true, false)));
         list.resize(MAX_MASKS, list[0].clone());
-        assert_eq!(receiving(&mut list, Some(0), Where::NewMask), None);
+        assert_eq!(receiving(&mut list, Some(0), Where::NewMask), Some((0, false, false)));
+        assert_eq!(receiving(&mut list, None, Where::Add), None);
         list.truncate(3);
         list[0].strokes.clear();
         // Only an erasing area: nothing to show.

@@ -40,6 +40,8 @@ pub struct Areas {
     /// The area selected: which of the selected mask's strokes.
     pub selected: Option<usize>,
     drag: Option<Drag>,
+    /// The mouse button is down: an area may be changing, on the photo or with a slider.
+    pressed: bool,
 }
 
 /// How near a handle the pointer takes hold of it, in screen points.
@@ -48,6 +50,11 @@ const NEAR: f32 = 11.0;
 impl Areas {
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// An area is or may be changing from frame to frame, so it should be drawn the quick way.
+    pub fn changing(&self) -> bool {
+        self.dragging() || (self.pressed && self.tool == Tool::Areas)
     }
 
     /// Nothing is being dragged or selected any more (another photo, undo, a mask deleted).
@@ -97,7 +104,8 @@ impl Areas {
                 self.selected = self.under(masks, *mask, map.to_texture(p), map).map(|u| u.0);
             }
         }
-        let released = !ui.input(|i| i.pointer.primary_down());
+        self.pressed = ui.input(|i| i.pointer.primary_down());
+        let released = !self.pressed;
         let Some(drag) = &self.drag else { return };
         let (i, j) = drag.at;
         let Some(area) = masks.get_mut(i).and_then(|m| m.strokes.get_mut(j)).filter(|s| s.shape != Shape::Brush) else {
