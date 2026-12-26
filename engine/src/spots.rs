@@ -97,6 +97,30 @@ pub fn simplify(points: &[[f32; 2]], step: f32, aspect: f32) -> Vec<[f32; 2]> {
     out
 }
 
+/// Add a spot along `path` (one point: a circle) with the brush's settings and a source chosen by
+/// itself, thinning the stroke to what there is room for (none: `full_line` says why). `grids`: the healing of the spots there
+/// already. Its place in the list; None when the photo has as many as it can have.
+pub fn add(spots: &mut Vec<Spot>, path: &[[f32; 2]], brush: &Spot, preview: &Preview, grids: &[Option<HealGrid>], aspect: f32) -> Option<usize> {
+    if path.is_empty() || spots.len() >= MAX_SPOTS {
+        return None;
+    }
+    let room = room(spots);
+    let mut step = 0.3 * brush.radius;
+    let mut points = simplify(path, step, aspect);
+    // (A stroke never gets shorter than its two ends.)
+    while points.len() > room && points.len() > 2 {
+        step *= 1.6;
+        points = simplify(path, step, aspect);
+    }
+    if points.len() > room {
+        return None;
+    }
+    let [dx, dy] = preview.find_offset(&points, brush.radius, &preview.layers(spots, grids));
+    let [x, y] = points[0];
+    spots.push(Spot { x, y, sx: x + dx, sy: y + dy, path: points[1..].to_vec(), ..brush.clone() });
+    Some(spots.len() - 1)
+}
+
 /// A small linear copy of the photo (camera colour, as in the GPU texture), for measuring
 /// surroundings and choosing sources.
 #[derive(Clone, Default)]
@@ -581,6 +605,26 @@ pub fn fill_uniforms(spots: &[Spot], grids: &[Option<&HealGrid>], aspect: f32, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stroke_there_is_no_room_for_is_left_out() {
+        let (w, h) = (60usize, 40usize);
+        let preview = Preview { width: w, height: h, rgb: vec![0.3; w * h * 3] };
+        let brush = Spot { radius: MIN_RADIUS, ..Spot::brush() };
+        let line: Vec<[f32; 2]> = (0..100).map(|k| [0.2 + k as f32 * 0.005, 0.5]).collect();
+        // Points left for the new one: none, one, two, five.
+        for (room, most) in [(0, None), (1, None), (2, Some(2)), (5, Some(5))] {
+            let full = Spot { path: vec![[0.1, 0.1]; MAX_POINTS - room - 1], ..Spot::brush() };
+            let mut spots = vec![Spot { x: 0.1, y: 0.1, sx: 0.1, sy: 0.3, ..full }];
+            let added = add(&mut spots, &line, &brush, &preview, &[None], 1.5);
+            assert_eq!(added, most.map(|_| 1), "{room}");
+            assert_eq!(full_line(&spots[..1], true).is_some(), most.is_none());
+            assert_eq!(full_line(&spots[..1], false).is_some(), room == 0);
+            if let Some(most) = most {
+                assert!((2..=most).contains(&(1 + spots[1].path.len())));
+            }
+        }
+    }
 
     fn spot(x: f32, sx: f32, clone: bool) -> Spot {
         Spot { x, y: 0.5, sx, sy: 0.5, path: vec![], radius: 0.1, feather: 0.2, opacity: 1.0, clone }

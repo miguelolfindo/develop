@@ -252,15 +252,29 @@ impl<'a> Photo<'a> {
         self.sync_profile(gpu);
 
         let n = self.edit.spots.len().min(spots::MAX_SPOTS);
-        self.grids.resize_with(n, || None);
+        // Found by what they depend on, not by place: taking an early spot away moves the later
+        // ones up without changing them.
+        let mut had = std::mem::take(&mut self.grids);
         for i in 0..n {
             if self.edit.spots[i].clone {
-                self.grids[i] = None;
-            } else if self.grids[i].as_ref().map(|g| g.key) != Some(spots::heal_key(&self.edit.spots, i, &self.preview)) {
-                let grid = self.preview.heal_grid(&self.edit.spots, i, &self.grids[..i]);
-                self.renderer.write_heal_grid(&gpu.queue, i, &grid);
-                self.grids[i] = Some(grid);
+                self.grids.push(None);
+                continue;
             }
+            let key = spots::heal_key(&self.edit.spots, i, &self.preview);
+            let same = |g: &Option<spots::HealGrid>| g.as_ref().is_some_and(|g| g.key == key);
+            let grid = if had.get(i).is_some_and(same) {
+                had[i].take()
+            } else {
+                let grid = match had.iter().position(same) {
+                    Some(j) => had[j].clone(),
+                    None => Some(self.preview.heal_grid(&self.edit.spots, i, &self.grids)),
+                };
+                if let Some(grid) = &grid {
+                    self.renderer.write_heal_grid(&gpu.queue, i, grid);
+                }
+                grid
+            };
+            self.grids.push(grid);
         }
         if !self.edit.masks.is_empty() {
             let drawn = &mut self.drawn;
@@ -389,6 +403,19 @@ impl<'a> Photo<'a> {
     /// Where points of the picture lie, stored and shown.
     pub fn map(&self) -> crate::map::PictureMap {
         crate::map::PictureMap::new(&self.uniforms([1.0, 1.0, 0.5, 0.5]), self.width / self.height.max(1.0))
+    }
+
+    /// `spots::add` on this photo: `list` is any list of spots, not only the ones drawn now.
+    pub fn add_spot(&self, list: &mut Vec<spots::Spot>, path: &[[f32; 2]], brush: &spots::Spot) -> Option<usize> {
+        let mut grids: Vec<Option<spots::HealGrid>> = Vec::with_capacity(list.len());
+        for i in 0..list.len() {
+            let grid = (!list[i].clone).then(|| {
+                let key = spots::heal_key(list, i, &self.preview);
+                self.grids.iter().flatten().find(|g| g.key == key).cloned().unwrap_or_else(|| self.preview.heal_grid(list, i, &grids))
+            });
+            grids.push(grid);
+        }
+        spots::add(list, path, brush, &self.preview, &grids, self.width / self.height.max(1.0))
     }
 
     /// Upright: the Vertical, Horizontal and angle that make the photo's lines stand straight, from

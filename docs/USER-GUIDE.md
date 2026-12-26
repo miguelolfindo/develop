@@ -20,7 +20,7 @@ covers everything the app does, in the order you would use it.
      · [Color mixer](#color-mixer) · [Black and white mix](#black-and-white-mix)
      · [Detail](#detail) · [Lens correction](#lens-correction) · [Transform](#transform)
      · [Masks](#masks)
-     · [Retouch](#retouch)
+     · [Heal](#heal)
 6. [Undo, reset, copy and paste](#6-undo-reset-copy-and-paste)
 7. [Exporting](#7-exporting)
 8. [Converting to DNG](#8-converting-to-dng)
@@ -1021,9 +1021,9 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
 Masks are kept with the photo's other edits, in versions, and in Undo; they are copied with
 **Copy settings**. Presets leave them alone.
 
-### Retouch
+### Heal
 
-Remove dust spots, blemishes and small distractions. Click **Remove Spots** (or press **Q**):
+Remove dust spots, blemishes and small distractions. Click **Heal Spots** (or press **Q**):
 
 - **Click** a spot to remove it with a circle, or **drag** to paint over a longer one (a wire, a
   branch, a scratch). Develop picks a nearby area to copy from.
@@ -1041,7 +1041,8 @@ Remove dust spots, blemishes and small distractions. Click **Remove Spots** (or 
 Spots are layered in order: each copies from, and a Heal blends into, the photo as the spots before it
 left it. So you can heal from an area you already healed, or clone out an awkward edge first and heal
 over it. Healing is worked out across
-the whole painted shape, so wide patches blend smoothly. A photo can have up to 64 spots.
+the whole painted shape, so wide patches blend smoothly. A photo can have up to 64 spots, fewer when
+many are long painted ones; the panel says when there is no room for more.
 
 ---
 
@@ -1235,26 +1236,26 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Enter | Finish cropping |
 | W | White balance eyedropper (Esc cancels) |
 | F | Show / hide the faces on the photo, to name them |
-| Q | Retouch (spot removal) on / off |
+| Q | Heal (spot removal) on / off |
 | K | Mask brush on / off |
 | I | Show / hide the photo info in the top bar |
 | Ctrl+, | Settings |
 | O | With the mask brush: show / hide the red overlay |
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
-| [ / ] | Show / hide the folder panel / inspector; in Retouch or with the mask brush, brush smaller / bigger |
-| Shift+[ / Shift+] | In Retouch or with the mask brush: feather harder / softer |
-| Delete, Backspace | In Retouch: remove the selected spot |
-| H | In Retouch: hide / show the outlines |
-| Space+drag | In Retouch or with the mask brush: pan |
-| Esc | In Retouch: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |
+| [ / ] | Show / hide the folder panel / inspector; in Heal or with the mask brush, brush smaller / bigger |
+| Shift+[ / Shift+] | In Heal or with the mask brush: feather harder / softer |
+| Delete, Backspace | In Heal: remove the selected spot |
+| H | In Heal: hide / show the outlines |
+| Space+drag | In Heal or with the mask brush: pan |
+| Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |
 | Delete | Move the selected photos (or the open one) to the Recycle Bin / Trash, after asking; in the People view: take the picked photos out of the set |
 
 | Mouse | Action |
 |---|---|
 | Scroll / pinch | Zoom around the pointer |
-| Drag | Pan (in Retouch: paint, or move an outline; with the mask brush: paint; in Guided: draw a line) |
+| Drag | Pan (in Heal: paint, or move an outline; with the mask brush: paint; in Guided: draw a line) |
 | Double-click the photo | Fit / 100% (in crop mode: finish) |
-| Middle-button drag | Pan (also in Retouch and with the mask brush) |
+| Middle-button drag | Pan (also in Heal and with the mask brush) |
 | Double-click a slider's name | Back to its default |
 | Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Delete, Show in File Explorer / Finder |
 | Right-click a folder | Add to / Remove from Library, Move to… |

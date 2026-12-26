@@ -10,7 +10,9 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
   JPEG, HEIC, PNG or TIFF (`open_picture`). `set_edits` takes the settings by name, `draw` gives the
   pixels for the screen; `draw_moving` does both in one, faster, for a slider being dragged (finish
   with the other two). The crop's limits and Upright are here as well.
-
+- Heal: `add_spot` for a tap or a stroke (it chooses where to copy from), `spot_at` for what is under
+  a finger, `move_spot` for a drag, `spot_outlines` to draw over the photo, and `spot_looks`,
+  `change_spot` and `remove_spot`. Each takes the `spots` setting and gives the whole new one back.
 - `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
   search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
 

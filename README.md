@@ -105,7 +105,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     per photo, each with its own sliders. Add and Erase brushes with size, feather and flow,
     and **Auto Mask**, which keeps the brush to areas like the one under its centre so it
     stops at edges. A red overlay shows the mask being painted.
-  - **Retouch** (Q): click a dust spot or blemish to remove it, or paint over a longer
+  - **Heal** (Q): click a dust spot or blemish to remove it, or paint over a longer
     one (a wire, a branch, a scratch). Develop picks a nearby area to copy from; **Heal**
     blends it into the surroundings, **Clone** copies it as it is. Spots are layered in
     order: each copies from the photo as the spots before it left it, so

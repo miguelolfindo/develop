@@ -20,7 +20,9 @@ use develop_engine::render::{Gpu, Photo};
 use develop_engine::{crop, lens, raw, transform, wgpu};
 
 mod details;
+mod heal;
 pub use details::{read_photo_details, PhotoDetails, PhotoFile};
+pub use heal::{change_spot, new_spot_look, remove_spot, spot_looks, spot_sizes, AddedSpot, SpotLook, SpotOutline, SpotSizes, TouchedSpot};
 
 uniffi::setup_scaffolding!("develop_phones");
 // The edit file's calls (develop-core) are in this library too.
@@ -542,5 +544,97 @@ mod tests {
         let bad = Settings { values: [("exposuer".to_string(), "1".to_string())].into(), newer: Vec::new() };
         assert!(matches!(photo.set_edits(bad), Err(DrawError::BadSettings { .. })));
         assert_eq!(photo.histogram().unwrap().red.iter().sum::<u32>(), 100 * 210);
+    }
+
+    /// Skipped on a computer without usable graphics.
+    #[test]
+    fn a_tap_mends_a_speck() {
+        let Ok(drawing) = Drawing::new() else { return };
+        // A smooth picture with one dark speck, taken with the camera on its side.
+        let (width, height) = (600u32, 400u32);
+        let speck = |x: u32, y: u32| (x as f32 - 200.0).hypot(y as f32 - 120.0) < 5.0;
+        let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| if speck(x, y) { [10, 10, 10, 255] } else { [(90 + x / 10) as u8, (100 + y / 10) as u8, 120, 255] })).collect();
+        let picture = Picture { name: "a.jpg".into(), rgba, width, height, full_width: width, full_height: height, quarter_turns: 1, make: String::new(), model: String::new(), lens_make: String::new(), lens_model: String::new(), focal_length: 0.0, f_number: 0.0 };
+        let photo = drawing.open_picture(picture, None).unwrap();
+        let edit = |changes: &[(&str, &str)]| {
+            let mut s = phone::read_edits(phone::starting_edits(0.0, true)).unwrap().settings.unwrap();
+            s.values.extend(changes.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            s
+        };
+        // Also straightened, and with perspective.
+        for more in [&[][..], &[("angle", "6"), ("transform", "20,-10,0,100,0,0")][..]] {
+            photo.set_edits(edit(more)).unwrap();
+            // Where the speck is on the frame: the darkest place.
+            let whole = Area { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
+            let size = photo.photo().map().aspect();
+            let (w, h) = (400u32, (400.0 * size) as u32);
+            let level = |d: &Drawn, i: usize| if d.rgba[i * 4 + 3] == 255 { d.rgba[i * 4] } else { 255 };
+            let before = photo.draw(whole, w, h, false).unwrap();
+            let dark = (0..(w * h) as usize).filter(|&i| level(&before, i) < 40).collect::<Vec<_>>();
+            assert!(!dark.is_empty());
+            let middle = dark[dark.len() / 2];
+            let at = Point { x: ((middle as u32 % w) as f32 + 0.5) / w as f32, y: ((middle as u32 / w) as f32 + 0.5) / h as f32 };
+            let look = SpotLook { size: 0.03, ..new_spot_look() };
+            assert_eq!(photo.add_spot(String::new(), vec![Point { x: -0.2, y: 0.5 }], look), AddedSpot::Outside);
+            assert_eq!(photo.add_spot(String::new(), vec![], look), AddedSpot::Outside);
+            let AddedSpot::Added { spots: added, index: 0 } = photo.add_spot(String::new(), vec![at], look) else { panic!() };
+            assert_eq!(spot_looks(added.clone()).len(), 1);
+            let with = |spots: &str| edit(&[more, &[("spots", spots)][..]].concat());
+            photo.set_edits(with(&added)).unwrap();
+            let after = photo.draw(whole, w, h, false).unwrap();
+            assert!(dark.iter().all(|&i| level(&after, i) > 80), "the speck is gone");
+            // The outline goes around it.
+            let edges = photo.spot_outlines(added.clone());
+            let ring = &edges[0].target;
+            let mid = ring.iter().fold([0.0, 0.0], |m, p| [m[0] + p.x / ring.len() as f32, m[1] + p.y / ring.len() as f32]);
+            assert!((mid[0] - at.x).abs() < 0.01 && (mid[1] - at.y).abs() < 0.01, "{mid:?} {at:?}");
+            // A finger beside it finds it; one far away doesn't.
+            // (On the side away from the place it copies from.)
+            let from = &edges[0].source;
+            let away = if from.iter().map(|p| p.y).sum::<f32>() / from.len() as f32 > at.y { -1.0 } else { 1.0 };
+            let near = Point { x: at.x, y: at.y + away * 0.06 };
+            let on = photo.spot_at(added.clone(), Some(0), near, 0.05).unwrap();
+            assert_eq!(on, TouchedSpot { index: 0, source: false });
+            assert_eq!(photo.spot_at(added.clone(), Some(0), near, 0.0), None);
+            // Dragged away and back in small steps: exactly as it was, and drawn as it was.
+            for step in [0.05, 0.1, 0.0] {
+                let moved = photo.move_spot(added.clone(), on, at, Point { y: at.y + step, ..at });
+                assert_eq!(moved == added, step == 0.0);
+                photo.draw_moving(with(&moved), whole, w, h, false).unwrap();
+            }
+            photo.set_edits(with(&added)).unwrap();
+            assert_eq!(photo.draw(whole, w, h, false).unwrap(), after);
+            // Taken away again: as before.
+            assert_eq!(remove_spot(added.clone(), 0), "");
+            photo.set_edits(with("")).unwrap();
+            assert_eq!(photo.draw(whole, w, h, false).unwrap(), before);
+            // Strokes, up to as many as a photo can have.
+            let line = |i: usize| (0..200).map(|k| Point { x: 0.3 + k as f32 * 0.002, y: 0.15 + i as f32 * 0.011 }).collect::<Vec<_>>();
+            let thin = SpotLook { size: spot_sizes().smallest, ..look };
+            assert!(photo.stroke_outline(line(0), thin.size).len() > 20);
+            let mut list = String::new();
+            let mut n = 0;
+            let full = loop {
+                match photo.add_spot(list.clone(), line(n), thin) {
+                    AddedSpot::Added { spots, index } => {
+                        assert_eq!(index as usize, n);
+                        (list, n) = (spots, n + 1);
+                        photo.set_edits(with(&list)).unwrap();
+                    }
+                    other => break other,
+                }
+            };
+            assert!(n > 5 && n <= 64 && matches!(&full, AddedSpot::Full { line } if !line.is_empty()), "{n} {full:?}");
+            // With the first taken away the others move up, and are drawn as in a photo opened with them.
+            let fewer = remove_spot(list, 0);
+            photo.set_edits(with(&fewer)).unwrap();
+            let moved_up = photo.draw(whole, w, h, false).unwrap();
+            photo.set_edits(with("")).unwrap();
+            photo.set_edits(with(&fewer)).unwrap();
+            assert_eq!(photo.draw(whole, w, h, false).unwrap(), moved_up);
+        }
+        let one = change_spot("0.5,0.5,0.6,0.5,0.01,0.5,1,0".into(), 0, SpotLook { size: 9.0, feather: f32::NAN, opacity: 0.5, clone: true });
+        assert_eq!(spot_looks(one), [SpotLook { size: spot_sizes().biggest, feather: 0.5, opacity: 0.5, clone: true }]);
+        assert_eq!(change_spot("".into(), 3, new_spot_look()), "");
     }
 }

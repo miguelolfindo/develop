@@ -7,6 +7,9 @@ pub const MAX_SPOTS: usize = 64;
 pub const MAX_POINTS: usize = 1024;
 /// The most points one stroke keeps (longer strokes are thinned out).
 pub const STROKE_POINTS: usize = 192;
+/// The smallest and biggest a spot can be: its radius as a fraction of the picture's height.
+pub const MIN_RADIUS: f32 = 0.002;
+pub const MAX_RADIUS: f32 = 0.2;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spot {
@@ -28,6 +31,11 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// The brush new spots are made with, until someone changes it.
+    pub fn brush() -> Self {
+        Self { x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, path: Vec::new(), radius: 0.012, feather: 0.5, opacity: 1.0, clone: false }
+    }
+
     /// The target's points: the first, then the rest of the stroke.
     pub fn points(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
         std::iter::once([self.x, self.y]).chain(self.path.iter().copied())
@@ -59,6 +67,66 @@ impl Spot {
     pub fn source_distance(&self, t: [f32; 2], aspect: f32) -> f32 {
         let [dx, dy] = self.offset();
         self.distance([t[0] - dx, t[1] - dy], aspect)
+    }
+}
+
+/// How many more points a photo with these spots has room for (a circle is one point).
+pub fn room(spots: &[Spot]) -> usize {
+    MAX_POINTS.saturating_sub(spots.iter().map(|s| 1 + s.path.len()).sum::<usize>())
+}
+
+/// Why no more can be added, for the person to read; None when there is room. `stroke`: for a
+/// painted one, which needs more room than a circle.
+pub fn full_line(spots: &[Spot], stroke: bool) -> Option<String> {
+    let room = room(spots);
+    if spots.len() >= MAX_SPOTS {
+        Some(format!("This photo has {MAX_SPOTS} spots, the most it can have. Delete one to add another."))
+    } else if room == 0 {
+        Some("The painted spots leave no room for another. Delete one first.".into())
+    } else if stroke && room < 2 {
+        Some("The painted spots leave no room for another painted one. A single tap or click still works.".into())
+    } else {
+        None
+    }
+}
+
+/// Which spot is under `t` (texture coordinates): the spot, and whether it is the source. The
+/// selected spot is looked at first, then the newest. `reach` is for a finger, which can't be put
+/// exactly on a small spot (0 for a pointer): with nothing right under it, the nearest outline
+/// within `reach` picture heights counts. Only the selected spot's source shows, so only that one
+/// counts then.
+pub fn hit(spots: &[Spot], selected: Option<usize>, t: [f32; 2], aspect: f32, reach: f32) -> Option<(usize, bool)> {
+    let order = selected.into_iter().chain((0..spots.len()).rev());
+    for i in order.clone() {
+        let Some(s) = spots.get(i) else { continue };
+        if s.distance(t, aspect) <= s.radius {
+            return Some((i, false));
+        }
+        if s.source_distance(t, aspect) <= s.radius {
+            return Some((i, true));
+        }
+    }
+    let mut best = (reach, None);
+    for i in order {
+        let Some(s) = spots.get(i) else { continue };
+        let target = (s.distance(t, aspect) - s.radius, false);
+        let source = (selected == Some(i)).then(|| (s.source_distance(t, aspect) - s.radius, true));
+        for (d, is_source) in std::iter::once(target).chain(source) {
+            if d < best.0 {
+                best = (d, Some((i, is_source)));
+            }
+        }
+    }
+    best.1
+}
+
+/// Go on with a stroke being painted with a brush of `radius`: `t` is kept once it is far enough
+/// from the last point kept.
+pub fn paint_on(path: &mut Vec<[f32; 2]>, t: [f32; 2], radius: f32, aspect: f32) {
+    let t = [t[0].clamp(0.0, 1.0), t[1].clamp(0.0, 1.0)];
+    let last = *path.last().unwrap_or(&t);
+    if ((t[0] - last[0]) * aspect).hypot(t[1] - last[1]) >= 0.1 * radius {
+        path.push(t);
     }
 }
 
@@ -123,6 +191,30 @@ pub fn from_field(text: &str) -> Vec<Spot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finger_finds_a_small_spot_and_a_pointer_only_what_is_under_it() {
+        let at = |x: f32, sx: f32| Spot { x, y: 0.5, sx, sy: 0.5, radius: 0.01, ..Spot::brush() };
+        let spots = [at(0.2, 0.4), at(0.24, 0.6)];
+        let hit = |x: f32, selected, reach| hit(&spots, selected, [x, 0.5], 1.0, reach);
+        assert_eq!(hit(0.205, None, 0.0), Some((0, false)));
+        assert_eq!(hit(0.402, None, 0.0), Some((0, true)));
+        assert_eq!(hit(0.218, None, 0.0), None);
+        assert_eq!(hit(0.218, None, 0.03), Some((0, false)), "the nearest");
+        assert_eq!(hit(0.223, None, 0.03), Some((1, false)));
+        assert_eq!(hit(0.42, None, 0.03), None, "a source that doesn't show");
+        assert_eq!(hit(0.42, Some(0), 0.03), Some((0, true)));
+        assert_eq!(hit(0.9, Some(7), 0.03), None);
+    }
+
+    #[test]
+    fn a_stroke_keeps_points_a_little_apart_and_inside() {
+        let mut path = vec![[0.5, 0.5]];
+        paint_on(&mut path, [0.5004, 0.5], 0.01, 1.0);
+        assert_eq!(path.len(), 1);
+        paint_on(&mut path, [0.52, 1.4], 0.01, 1.0);
+        assert_eq!(path[1], [0.52, 1.0]);
+    }
 
     #[test]
     fn field_round_trip() {

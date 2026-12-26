@@ -1223,10 +1223,6 @@ struct History {
     committed: Option<settings::Saved>,
 }
 
-/// Smallest and largest spot radius, as fractions of the picture height (the Size slider
-/// shows thousandths).
-const SPOT_MIN: f32 = 0.002;
-const SPOT_MAX: f32 = 0.2;
 /// Mask brush radius limits, as fractions of the picture height.
 const MASK_MIN: f32 = 0.003;
 const MASK_MAX: f32 = 0.3;
@@ -1588,7 +1584,7 @@ struct App {
     spot_hide: bool,
     spot_brush: spots::Spot,
     spot_preview: spots::Preview,
-    /// Open the Spot Removal section on the next frame (the tool was just switched on).
+    /// Open the Heal section on the next frame (the tool was just switched on).
     spot_reveal: bool,
     /// Masks: the open photo's masks, the brush switched on (K), the mask selected, the
     /// brush for new strokes (size, feather, flow, erase, Auto Mask; its points hold a stroke
@@ -1882,7 +1878,7 @@ impl App {
             spot_outlines: Default::default(),
             heal_grids: Default::default(),
             spot_hide: false,
-            spot_brush: spots::Spot { x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, path: Vec::new(), radius: 0.012, feather: 0.5, opacity: 1.0, clone: false },
+            spot_brush: spots::Spot::brush(),
             spot_preview: spots::Preview::default(),
             spot_reveal: false,
             masks: Vec::new(),
@@ -2586,7 +2582,7 @@ impl App {
                         "--spot-r" => {
                             let mut spot = std::mem::take(&mut self.spot_brush.path);
                             spot.insert(0, [self.spot_brush.x, self.spot_brush.y]);
-                            let radius = value.clamp(SPOT_MIN, SPOT_MAX);
+                            let radius = value.clamp(spots::MIN_RADIUS, spots::MAX_RADIUS);
                             self.sync_heal();
                             let [dx, dy] = self.spot_preview.find_offset(&spot, radius, &self.spot_preview.layers(&self.spots, &self.heal_grids.borrow()));
                             let (x, y) = (spot[0][0], spot[0][1]);
@@ -5479,7 +5475,7 @@ impl App {
     /// [ / ] (smaller / bigger) and Shift+[ / Shift+] (harder / softer edge): the brush, and
     /// the selected spot if there is one.
     fn spot_keys(&mut self, up: bool, shift: bool) {
-        let size = |r: f32| (if up { r * 1.15 } else { r / 1.15 }).clamp(SPOT_MIN, SPOT_MAX);
+        let size = |r: f32| (if up { r * 1.15 } else { r / 1.15 }).clamp(spots::MIN_RADIUS, spots::MAX_RADIUS);
         let soft = |f: f32| ((f + if up { 0.1 } else { -0.1 }) * 10.0).round().clamp(0.0, 10.0) / 10.0;
         let selected = self.spot_selected.filter(|&i| i < self.spots.len());
         for spot in std::iter::once(&mut self.spot_brush).chain(selected.map(|i| &mut self.spots[i])) {
@@ -5492,7 +5488,7 @@ impl App {
     }
 
     fn spot_hit(&self, map: &spots::ScreenMap, t: [f32; 2]) -> Option<(usize, bool)> {
-        spot_hit(&self.spots, self.spot_selected, map, t)
+        spots::hit(&self.spots, self.spot_selected, t, map.aspect(), 0.0)
     }
 
     /// The spots' outlines, the brush under the pointer (or the stroke being painted), and a
@@ -5600,7 +5596,7 @@ impl App {
         self.spot_selected.and_then(|i| self.spots.get(i)).unwrap_or(&self.spot_brush)
     }
 
-    /// The "Spot Removal" section: the tool, Heal or Clone, and the size, feather and opacity
+    /// The "Heal" section: the tool, Heal or Clone, and the size, feather and opacity
     /// of the selected spot (or of new spots when none is selected).
     fn spot_panel(&mut self, ui: &mut egui::Ui) {
         let amber = theme::ACCENT;
@@ -5608,7 +5604,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let clear_width = 58.0;
-                let (text, look) = if self.spot_tool { ("Done", ui::Look::teal()) } else { ("Remove Spots", ui::Look::raised()) };
+                let (text, look) = if self.spot_tool { ("Done", ui::Look::teal()) } else { ("Heal Spots", ui::Look::raised()) };
                 let width = ui.available_width() - clear_width - 6.0;
                 let hint = "Q. Click a spot, or paint over a longer one, to remove it; Develop picks a nearby area to copy from. Drag either outline to move it. Later spots see earlier Clone spots, so you can clone an edge first and heal over it.";
                 if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), None).on_hover_text(hint).clicked() {
@@ -5637,8 +5633,8 @@ impl App {
             self.spot_target().clone = clone;
             let target = self.spot_target().clone();
             let (mut size, mut feather, mut opacity) = (target.radius * 1000.0, target.feather * 100.0, target.opacity * 100.0);
-            if ui::pro_slider_with(ui, "Size", &mut size, SPOT_MIN * 1000.0..=SPOT_MAX * 1000.0, 12.0, "", amber, 0, 1.0, true) {
-                self.spot_target().radius = (size / 1000.0).clamp(SPOT_MIN, SPOT_MAX);
+            if ui::pro_slider_with(ui, "Size", &mut size, spots::MIN_RADIUS * 1000.0..=spots::MAX_RADIUS * 1000.0, 12.0, "", amber, 0, 1.0, true) {
+                self.spot_target().radius = (size / 1000.0).clamp(spots::MIN_RADIUS, spots::MAX_RADIUS);
             }
             if ui::pro_slider_with(ui, "Feather", &mut feather, 0.0..=100.0, 50.0, "", amber, 0, 1.0, true) {
                 self.spot_target().feather = (feather / 100.0).clamp(0.0, 1.0);
@@ -5653,6 +5649,9 @@ impl App {
             };
             ui.add_space(4.0);
             ui.label(ui::dim(&status, 11.5));
+            if let Some(line) = spots::full_line(&self.spots, true) {
+                ui.label(ui::dim(&line, 11.5));
+            }
             ui.label(ui::dim("Click or paint  ·  Space+drag pans  ·  [ ] size  ·  Shift+[ ] feather  ·  H hide", 11.5));
         });
     }
@@ -9158,9 +9157,9 @@ impl App {
         // Switching the spot tool on opens this section and scrolls it into view.
         let reveal = std::mem::take(&mut self.spot_reveal);
         if reveal {
-            ui::set_section_open("Retouch", true);
+            ui::set_section_open("Heal", true);
         }
-        ui::section(ui, "Retouch", false, "Remove dust spots and blemishes by healing or cloning  (Q)", |ui| self.spot_panel(ui));
+        ui::section(ui, "Heal", false, "Remove dust spots and blemishes by healing or cloning  (Q)", |ui| self.spot_panel(ui));
         if reveal {
             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
         }
@@ -10621,22 +10620,6 @@ fn ui_size_file() -> Option<PathBuf> {
     settings::settings_dir().map(|d| d.join("ui-size.txt"))
 }
 
-/// Which spot is under `t` (texture coordinates): the spot, and whether it is the source.
-/// The selected spot is checked first, then the newest.
-fn spot_hit(spots: &[spots::Spot], selected: Option<usize>, map: &spots::ScreenMap, t: [f32; 2]) -> Option<(usize, bool)> {
-    let order = selected.into_iter().chain((0..spots.len()).rev());
-    for i in order {
-        let Some(s) = spots.get(i) else { continue };
-        if s.distance(t, map.aspect()) <= s.radius {
-            return Some((i, false));
-        }
-        if s.source_distance(t, map.aspect()) <= s.radius {
-            return Some((i, true));
-        }
-    }
-    None
-}
-
 /// Add an empty mask and select it.
 fn new_mask(list: &mut Vec<masks::Mask>, selected: &mut Option<usize>) {
     if list.len() >= masks::MAX_MASKS {
@@ -10733,7 +10716,7 @@ impl SpotInput<'_> {
         if response.drag_started_by(egui::PointerButton::Primary) && !pan {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 let t = map.to_texture(origin);
-                match spot_hit(self.spots, *self.selected, map, t) {
+                match spots::hit(self.spots, *self.selected, t, aspect, 0.0) {
                     Some((i, source)) => {
                         let s = &self.spots[i];
                         let anchor = if source { [s.sx, s.sy] } else { [s.x, s.y] };
@@ -10762,12 +10745,7 @@ impl SpotInput<'_> {
         }
         if let Some(path) = self.paint.as_mut() {
             if let Some(p) = response.interact_pointer_pos() {
-                let t = map.to_texture(p);
-                let t = [t[0].clamp(0.0, 1.0), t[1].clamp(0.0, 1.0)];
-                let last = *path.last().unwrap_or(&t);
-                if ((t[0] - last[0]) * aspect).hypot(t[1] - last[1]) >= 0.1 * brush.radius {
-                    path.push(t);
-                }
+                spots::paint_on(path, map.to_texture(p), brush.radius, aspect);
             }
             if released {
                 let path = self.paint.take().unwrap_or_default();
@@ -10780,33 +10758,17 @@ impl SpotInput<'_> {
             if !inside(t) {
                 return;
             }
-            match spot_hit(self.spots, *self.selected, map, t) {
+            match spots::hit(self.spots, *self.selected, t, aspect, 0.0) {
                 Some((i, _)) => *self.selected = Some(i),
                 None => self.add(vec![t], brush, preview, aspect),
             }
         }
     }
 
-    /// Add a spot along `path` (one point = a circle) with the brush's settings and an
-    /// automatically chosen source, thinning the stroke to fit what the shader can hold.
     fn add(&mut self, path: Vec<[f32; 2]>, brush: &spots::Spot, preview: &spots::Preview, aspect: f32) {
-        if path.is_empty() || self.spots.len() >= spots::MAX_SPOTS {
-            return;
+        if let Some(i) = spots::add(self.spots, &path, brush, preview, &self.grids.borrow(), aspect) {
+            *self.selected = Some(i);
         }
-        let room = spots::MAX_POINTS.saturating_sub(self.spots.iter().map(|s| 1 + s.path.len()).sum::<usize>());
-        let mut step = 0.3 * brush.radius;
-        let mut points = spots::simplify(&path, step, aspect);
-        while points.len() > room && points.len() > 1 {
-            step *= 1.6;
-            points = spots::simplify(&path, step, aspect);
-        }
-        if points.len() > room {
-            return;
-        }
-        let [dx, dy] = preview.find_offset(&points, brush.radius, &preview.layers(self.spots, &self.grids.borrow()));
-        let (x, y) = (points[0][0], points[0][1]);
-        self.spots.push(spots::Spot { x, y, sx: x + dx, sy: y + dy, path: points[1..].to_vec(), ..brush.clone() });
-        *self.selected = Some(self.spots.len() - 1);
     }
 }
 
