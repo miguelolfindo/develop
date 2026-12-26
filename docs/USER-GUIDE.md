@@ -279,6 +279,8 @@ one whose picture can't be made says *no preview*.
 
 - **Click** a card to open that photo. **Ctrl-click** (Cmd-click) adds or removes photos from the
   selection; **Shift-click** selects everything from the open photo to the one clicked.
+- **Select all** (or **Ctrl+A**, Cmd+A on a Mac) selects every photo shown, also in the grid. When you
+  then filter or search, the photos that no longer show are no longer selected.
 - **Left and right arrow keys** move to the previous or next photo.
 - **Sort** by Capture Date, File Name or File Type, ascending or descending (the arrow button).
 - **Filter** to show only rated photos, a minimum number of stars, or five stars only.
@@ -624,6 +626,9 @@ says when it is done; click it to bring the window back. Click **Add the stars**
 - Stars from Quick rating show in teal on the cards. Right after adding them, **Undo** takes them
   back. Later, **Remove Quick rating stars** in the right-click menu takes off only those stars.
 - Changing a photo's rating yourself makes all its stars your own.
+
+**A quick start on a new folder:** **Select all**, add a **Quick rating**, **Filter** to the higher
+ratings, **Select all** again and click an [Auto](#auto) look. Then finish the best ones by hand.
 
 With Develop server, the phone can ask for a Quick rating too: a computer running Develop that has
 joined the server does the work and the stars show on the phone. Develop must be open there, or stay
@@ -1036,7 +1041,8 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   cross), so it stops at edges: paint along a skyline with the cross in the sky and the trees or
   roofs below are left out. Keep the centre on what you want: where it passes over something
   else, that is painted in instead.
-- **Show Overlay** (or **O**) shows the selected mask in red while the brush is on.
+- **Show Overlay** (or **O**) shows the selected mask in red while the brush is on. For Dodge and Burn
+  it is off until you turn it on, so you see the tones you are changing.
 - The tick beside a mask switches it off and on, to compare; the **×** deletes it. You can rename
   the selected mask under the list.
 - **Space**+drag (or the middle mouse button) pans while the brush is on.
@@ -1254,6 +1260,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Ctrl+O | Open a file |
 | ← / → | Previous / next photo in the filmstrip |
 | 1-5, 0 | Rate the selected photos (0 removes the rating) |
+| Ctrl+A | Select every photo shown |
 | Ctrl+C / Ctrl+V | Copy / paste settings |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |

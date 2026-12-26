@@ -995,6 +995,8 @@ impl Filmstrip {
         }
         self.read_automatic();
         let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i, store)).collect();
+        let filter = (self.min_stars, self.search.clone());
+        let mut select_all = !shown.is_empty() && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
 
         // Header: where we are on the left, sort / filter / refresh on the right.
         ui.horizontal(|ui| {
@@ -1159,6 +1161,17 @@ impl Filmstrip {
                         let on = !self.grid;
                         self.set_grid(on);
                     }
+                    if shown.len() > 1 {
+                        let all = self.selected.len() == shown.len() && shown.iter().all(|i| self.selected.contains(i));
+                        let (label, tip) = if all { ("Clear selection", "Select only the open photo") } else { ("Select all", "Select every photo shown here (Ctrl+A)") };
+                        if ui::button(ui, label, egui::vec2(0.0, 22.0), Look::ghost(), theme::font(11.5), None).on_hover_text(tip).clicked() {
+                            if all {
+                                self.selected = current_index.into_iter().collect();
+                            } else {
+                                select_all = true;
+                            }
+                        }
+                    }
                     // Work in the background (a library search, edits being read): said first,
                     // with a spinner, so a wait never looks like a hang.
                     if let Some(busy) = &self.busy {
@@ -1174,6 +1187,16 @@ impl Filmstrip {
                 });
             });
         });
+        if select_all {
+            self.selected = shown.iter().copied().collect();
+        }
+        // A photo the filter or the search now hides is no longer selected: what is done to the
+        // selection is only done to photos in sight.
+        if filter != (self.min_stars, self.search.clone()) {
+            let mut kept = std::mem::take(&mut self.selected);
+            kept.retain(|&i| self.passes(i, store));
+            self.selected = kept;
+        }
         ui::hairline(ui);
         ui.add_space(8.0);
 

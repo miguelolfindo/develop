@@ -1643,6 +1643,8 @@ struct App {
     /// The brush as it was before Dodge or Burn made it a gentle one.
     mask_brush_usual: Option<masks::Stroke>,
     mask_overlay: bool,
+    /// The same for Dodge and Burn, where the red would hide what is being judged.
+    mask_overlay_gentle: bool,
     mask_reveal: bool,
     /// The panel is in its selection mode (it goes to its top when that begins).
     mask_panel_on: bool,
@@ -1940,6 +1942,7 @@ impl App {
             mask_areas: Default::default(),
             mask_brush_usual: None,
             mask_overlay: true,
+            mask_overlay_gentle: false,
             mask_reveal: false,
             mask_panel_on: false,
             mask_state: Default::default(),
@@ -2692,7 +2695,7 @@ impl App {
                             }
                         }
                         "--mask-tool" => self.set_mask_tool(value > 0.5),
-                        "--mask-overlay" => self.mask_overlay = value > 0.5,
+                        "--mask-overlay" => *self.overlay_on() = value > 0.5,
                         "--mask-auto" => self.mask_brush.auto = value > 0.5,
                         "--mask-erase" => self.mask_brush.erase = value > 0.5,
                         "--mask-feather" => self.mask_brush.feather = value.clamp(0.0, 1.0),
@@ -5159,6 +5162,7 @@ impl App {
             ui::set_section_open("Masks", true);
             if self.mask_selected.filter(|&i| i < self.masks.len()).is_none() {
                 self.mask_selected = self.masks.len().checked_sub(1);
+                self.mask_chosen();
             }
         }
         if !on {
@@ -5172,6 +5176,15 @@ impl App {
     fn new_mask(&mut self) {
         new_mask(&mut self.masks, &mut self.mask_selected);
         self.mask_chosen();
+    }
+
+    /// Whether the selected mask is shown in red: Dodge and Burn have a switch of their own.
+    fn overlay_on(&mut self) -> &mut bool {
+        if self.mask_brush_usual.is_some() {
+            &mut self.mask_overlay_gentle
+        } else {
+            &mut self.mask_overlay
+        }
     }
 
     /// Another mask is selected: no area of it yet, and the brush the way that mask is painted.
@@ -5450,7 +5463,7 @@ impl App {
                 ui.add_space(2.0);
                 ui::toggle(ui, &mut self.mask_brush.auto, "Auto Mask").on_hover_text("Keep the brush to areas that look like the one under its centre, so it stops at edges (a sky against trees, a face against its background)");
             }
-            ui::toggle(ui, &mut self.mask_overlay, "Show Overlay  (O)").on_hover_text("Show the selected mask in red while the brush is on");
+            ui::toggle(ui, self.overlay_on(), "Show Overlay  (O)").on_hover_text("Show the selected mask in red while the brush is on. Off to begin with for Dodge and Burn, so the photo's own tones can be judged");
 
             ui.add_space(8.0);
             match selected {
@@ -9574,6 +9587,7 @@ impl App {
                 }
             });
         }
+        let overlay = *self.overlay_on();
         let Some(loaded) = &self.loaded else {
             let text = if self.loading.is_some() { "Opening…" } else { "Choose a folder on the left, or drop a photo here" };
             ui.painter().text(outer.center(), egui::Align2::CENTER_CENTER, text, theme::font(15.0), theme::FADED);
@@ -9716,7 +9730,7 @@ impl App {
                 uniforms.input[1] = 1.0;
             }
             // The selected mask in red while the brush is on (on screen only).
-            if self.mask_tool && self.mask_overlay && self.mask_state.borrow().gpu_size.0 > 0 {
+            if self.mask_tool && overlay && self.mask_state.borrow().gpu_size.0 > 0 {
                 if let Some(i) = self.mask_selected.filter(|&i| i < self.masks.len()) {
                     uniforms.mask_info[1] = (i + 1) as f32;
                 }
@@ -10635,7 +10649,8 @@ impl App {
                     self.set_mask_tool(false);
                 }
                 if o {
-                    self.mask_overlay = !self.mask_overlay;
+                    let on = self.overlay_on();
+                    *on = !*on;
                 }
                 if delete && self.mask_areas.tool == Tool::Areas && !self.mask_areas.dragging() && self.mask_areas.area(&mut self.masks, self.mask_selected).is_some() {
                     if let (Some(i), Some(j)) = (self.mask_selected, self.mask_areas.selected.take()) {
