@@ -4,7 +4,9 @@
 //! Every call takes the photo's settings and gives the whole new settings back; draw, save and undo
 //! them like any other change. With them comes a `LookOn`: keep its `note` with the photo's other
 //! notes and hand it back when the person moves Strength, takes the look off or picks another one.
-//! Once the photo is closed or another edit put on it, forget the note, as the computer does.
+//! Once another edit is put on the photo, forget the note. An app may keep it with an edit it saved,
+//! so that the look is still on when the photo is opened again, but only while the photo's settings
+//! are exactly those it was saved with: edited elsewhere, or another version, and it is forgotten.
 
 use develop_core::dvlp::Saved;
 use develop_core::phone::{self, Settings};
@@ -190,5 +192,47 @@ impl DrawnPhoto {
         let mut edit = Edit::new(&settings, self.photo().color.as_shot_kelvin)?;
         auto::take_off(on, &mut edit);
         Ok(edit.settings())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Drawing, Picture};
+
+    /// Skipped on a computer without usable graphics.
+    #[test]
+    fn a_looks_curve_follows_it() {
+        std::thread::Builder::new().stack_size(512 << 10).spawn(curve_follows).unwrap().join().unwrap();
+    }
+
+    fn curve_follows() {
+        let Ok(drawing) = Drawing::new() else { return };
+        // As flat as a log picture: De-log bends the curve.
+        let (width, height) = (320u32, 200u32);
+        let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [(112 + (x * 7 + y * 3) % 28) as u8; 3].into_iter().chain([255]))).collect();
+        let picture = Picture { name: "a.jpg".into(), rgba, width, height, full_width: width, full_height: height, quarter_turns: 0, make: String::new(), model: String::new(), lens_make: String::new(), lens_model: String::new(), focal_length: 0.0, f_number: 0.0 };
+        let photo = drawing.open_picture(picture, None).unwrap();
+        let start = phone::read_edits(phone::starting_edits(0.0, true)).unwrap().settings.unwrap();
+        let curve = |s: &Settings| read(s).unwrap().curve;
+        let straight = |s: &Settings| curve(s).iter().all(|p| (p[0] - p[1]).abs() < 2e-4);
+
+        let full = photo.put_look_on(start.clone(), AutoLook::DeLog, 100.0, None).unwrap();
+        assert!(!straight(&full.settings), "this picture is meant to need the curve");
+        // Strength moves it, there and back.
+        let half = photo.set_look_strength(full.settings.clone(), full.on.note.clone(), 50.0).unwrap();
+        let bend = |s: &Settings| curve(s).iter().map(|p| (p[1] - p[0]).abs()).sum::<f32>();
+        assert!((bend(&half.settings) * 2.0 - bend(&full.settings)).abs() < 2e-3);
+        let none = photo.set_look_strength(half.settings.clone(), half.on.note.clone(), 0.0).unwrap();
+        assert!(straight(&none.settings));
+        let again = photo.set_look_strength(none.settings, none.on.note, 100.0).unwrap();
+        assert_eq!(curve(&again.settings), curve(&full.settings));
+        // Taken off, or another look in its place: gone.
+        assert!(straight(&photo.take_look_off(half.settings.clone(), half.on.note.clone()).unwrap()));
+        assert!(straight(&photo.put_look_on(full.settings.clone(), AutoLook::Portrait, 100.0, Some(full.on.note.clone())).unwrap().settings));
+        // Changed by hand since: it stays as it is.
+        let mut by_hand = full.settings;
+        by_hand.values.insert("curve".into(), "0,0;0.3,0.2;1,1".into());
+        assert_eq!(curve(&photo.take_look_off(by_hand.clone(), full.on.note).unwrap()), curve(&by_hand));
     }
 }

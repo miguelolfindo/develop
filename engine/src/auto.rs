@@ -134,10 +134,16 @@ fn is_straight(curve: &[[f32; 2]]) -> bool {
     curve.iter().all(|p| (p[0] - p[1]).abs() < 1e-4)
 }
 
+/// Whether the photo's point curve is the one this look set, not changed by hand since. (A saved
+/// edit keeps a curve's points to 4 decimals, so they are not quite the look's own.)
+fn has_curve(active: &Active, curve: &[[f32; 2]]) -> bool {
+    active.curve_points().is_some_and(|ours| ours.len() == curve.len() && ours.iter().flatten().zip(curve.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-4))
+}
+
 /// Take off the tone curve a look set, unless it was changed by hand since.
 fn take_curve(active: &Active, c: &mut dyn Canvas) {
     let curve = c.dials().curve;
-    if active.curve_points().is_some_and(|c| c == *curve) {
+    if has_curve(active, curve) {
         *curve = tone::identity_curve();
     }
 }
@@ -154,7 +160,7 @@ pub fn take_off(mut active: Active, c: &mut dyn Canvas) {
 
 /// Move a look's strength (0..100). Its tone curve follows, unless it was changed by hand.
 pub fn set_strength(active: &mut Active, strength: f32, c: &mut dyn Canvas) {
-    let ours = active.curve_points().is_some_and(|p| p == *c.dials().curve);
+    let ours = has_curve(active, c.dials().curve);
     let now = sliders(c);
     let set = active.with_strength(strength, now);
     write(c, set);
