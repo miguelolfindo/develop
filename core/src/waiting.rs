@@ -216,6 +216,25 @@ impl WaitingEdits {
         self.items().len() as u32
     }
 
+    /// What to say above the waiting edits, as it is; none when none wait. One the server refused
+    /// isn't waiting for its answer.
+    pub fn line(&self) -> Option<String> {
+        let items = self.items();
+        let refused = items.iter().filter(|i| i.trouble.is_some()).count();
+        let waits = match items.len() - refused {
+            0 => None,
+            1 => Some("1 edit goes to your server when it answers.".to_owned()),
+            n => Some(format!("{n} edits go to your server when it answers.")),
+        };
+        let refused = match refused {
+            0 => None,
+            1 => Some("1 edit couldn't be sent. The reason is with its photo.".to_owned()),
+            n => Some(format!("{n} edits couldn't be sent. The reasons are with their photos.")),
+        };
+        let both: Vec<String> = waits.into_iter().chain(refused).collect();
+        (!both.is_empty()).then(|| both.join(" "))
+    }
+
     /// The photos whose edits to send now, one after the other: all but those the server refused
     /// in the last ten minutes.
     pub fn due(&self) -> Vec<String> {
@@ -397,6 +416,27 @@ mod tests {
         let w = WaitingEdits::new(at.clone());
         let send = w.to_send("a".into(), file("keywords\tsea\tboat\tsun"), "Phone".into()).unwrap().unwrap();
         assert_eq!(keywords(&send.text), ["sea", "sun"]);
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn a_refused_edit_isnt_said_to_wait_for_an_answer() {
+        let at = folder("line");
+        let w = WaitingEdits::new(at.clone());
+        assert_eq!(w.line(), None);
+        for p in ["a", "b", "c"] {
+            w.put(p.into(), None, file("rating\t3")).unwrap();
+        }
+        assert_eq!(w.line().unwrap(), "3 edits go to your server when it answers.");
+        w.refused("a".into(), Refused::Gone);
+        w.refused("b".into(), Refused::Gone);
+        assert_eq!(w.line().unwrap(), "1 edit goes to your server when it answers. 2 edits couldn't be sent. The reasons are with their photos.");
+        w.remove("b".into());
+        w.remove("c".into());
+        assert_eq!(w.line().unwrap(), "1 edit couldn't be sent. The reason is with its photo.");
+        // Being tried again doesn't make it one that only waits.
+        w.try_again();
+        assert_eq!(w.line().unwrap(), "1 edit couldn't be sent. The reason is with its photo.");
         std::fs::remove_dir_all(at).unwrap();
     }
 
