@@ -5,6 +5,7 @@ use develop_engine::find_server::{find_servers, NetworkAnswer, ServerNetwork, Se
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,18 @@ impl ServerNetwork for Here {
     }
 }
 
+/// A port nothing uses, below those the system hands out by itself: one of those can go to any
+/// connection between looking for it here and the server's start. (Each run of the tests has eight.)
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let port = 12000 + ((std::process::id().wrapping_mul(8) + NEXT.fetch_add(1, Ordering::Relaxed)) % 18000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() && UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 struct Running(Child);
 
 impl Drop for Running {
@@ -51,11 +64,7 @@ impl Drop for Running {
 fn a_phone_finds_its_server_again() {
     let dir = std::env::temp_dir().join(format!("develop-moved-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("library/Trip")).unwrap();
-    // Free ports, held until all are known.
-    let held: Vec<TcpListener> = (0..2).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
-    let ports: Vec<u16> = held.iter().map(|l| l.local_addr().unwrap().port()).collect();
-    let discovery = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    drop(held);
+    let (ports, discovery) = ([free_port(), free_port()], free_port());
     let start = |port: u16| {
         let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
             .arg("--library")
@@ -108,8 +117,7 @@ fn a_computer_makes_the_pictures_a_server_cannot() {
     std::fs::create_dir_all(dir.join("library/Scans")).unwrap();
     // One no system can open, so it is asked for wherever this runs.
     std::fs::write(dir.join("library/Phone/a.HEIC"), vec![7u8; helper::PROOF_BYTES as usize * 3]).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let discovery = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (port, discovery) = (free_port(), free_port());
     let at = format!("http://127.0.0.1:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
         .arg("--library")
