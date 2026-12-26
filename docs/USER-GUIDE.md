@@ -57,15 +57,20 @@ When Develop starts it checks GitHub for a newer release (in the background, nev
 you). If there is one, a dialog shows what is new, with three choices:
 
 - **Download and install**: downloads the installer with a progress bar, then closes Develop
-  and installs the update (on a Mac it replaces the app and opens the new version).
+  and installs the update. On a Mac it puts the new version in place first, then closes Develop and
+  opens the new one.
 - **Later**: asks again next time.
 - **Skip this version**: does not offer this version again (a later one will be offered).
 
 An update is only offered once its installer for your system is ready to download.
 
+If an update can't be put in place on a Mac, the dialog says why, and the version you have stays as it
+is. When macOS doesn't allow it, turn Develop on in **System Settings > Privacy & Security > App
+Management** and try again. Or click **Download it yourself**, open the downloaded file and drag
+Develop into Applications.
+
 When the AI models on your computer are already the ones the new version uses, Develop downloads
-a small update package (about 26 MB) instead of the full installer (about 228 MB), and installs it
-once Develop has closed. Otherwise it downloads the full installer, as before.
+a small update package (about 26 MB) instead of the full installer (about 228 MB). Otherwise it downloads the full installer, as before.
 
 **Starting up:** while Develop reads your library, a box shows its name, version and a progress
 bar saying what it is reading. The full window follows a few seconds later.

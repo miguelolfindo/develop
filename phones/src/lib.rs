@@ -22,7 +22,7 @@ use develop_engine::{crop, lens, raw, transform, wgpu};
 mod details;
 mod heal;
 pub use details::{read_photo_details, PhotoDetails, PhotoFile};
-pub use heal::{change_spot, new_spot_look, remove_spot, spot_looks, spot_sizes, AddedSpot, SpotLook, SpotOutline, SpotSizes, TouchedSpot};
+pub use heal::{change_spot, new_spot_look, remove_spot, spot_looks, spot_sizes, AddedSpot, SpotLook, SpotOutline, SpotSizes, Touch, TouchedSpot};
 
 uniffi::setup_scaffolding!("develop_phones");
 // The edit file's calls (develop-core) are in this library too.
@@ -593,9 +593,9 @@ mod tests {
             let from = &edges[0].source;
             let away = if from.iter().map(|p| p.y).sum::<f32>() / from.len() as f32 > at.y { -1.0 } else { 1.0 };
             let near = Point { x: at.x, y: at.y + away * 0.06 };
-            let on = photo.spot_at(added.clone(), Some(0), near, 0.05).unwrap();
+            let on = photo.touch(added.clone(), Some(0), near, 0.05).drag.unwrap();
             assert_eq!(on, TouchedSpot { index: 0, source: false });
-            assert_eq!(photo.spot_at(added.clone(), Some(0), near, 0.0), None);
+            assert_eq!(photo.touch(added.clone(), Some(0), near, 0.0), Touch { drag: None, tap: None });
             // Dragged away and back in small steps: exactly as it was, and drawn as it was.
             for step in [0.05, 0.1, 0.0] {
                 let moved = photo.move_spot(added.clone(), on, at, Point { y: at.y + step, ..at });

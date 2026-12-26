@@ -3,8 +3,9 @@
 //!
 //! - Windows: the setup .exe is downloaded and started, and Develop closes so the installer
 //!   can replace it.
-//! - macOS: the .dmg is downloaded and mounted, Develop.app is replaced in place, and the new
-//!   version starts once this one has quit.
+//! - macOS: the .dmg (or the small package) is downloaded and the new Develop.app takes this one's
+//!   place while Develop still runs, so that what goes wrong is said in the dialog. Then this one
+//!   quits and the new version starts.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,8 @@ pub struct Release {
 pub enum Progress {
     /// Fraction done, 0..1 (or negative when the size is unknown).
     Downloading(f32),
+    /// Downloaded; being put in place.
+    Installing,
     Ready(PathBuf),
     Failed(String),
 }
@@ -165,7 +168,8 @@ pub fn check() -> Result<Option<Release>, String> {
     Ok(Some(release))
 }
 
-/// Download the release's installer into a temporary folder, reporting progress.
+/// Download the release's installer into a temporary folder, reporting progress, and on a Mac put
+/// the new version in place.
 pub fn download(release: &Release, progress: &Sender<Progress>) {
     let result = (|| -> Result<PathBuf, String> {
         let dir = std::env::temp_dir().join("develop-update");
@@ -196,6 +200,9 @@ pub fn download(release: &Release, progress: &Sender<Progress>) {
         if total > 0 && done != total {
             return Err(format!("Download incomplete ({done} of {total} bytes)"));
         }
+        drop(file);
+        let _ = progress.send(Progress::Installing);
+        put_in_place(&path)?;
         Ok(path)
     })();
     let _ = progress.send(match result {
@@ -229,28 +236,7 @@ pub fn install(installer: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        // The app bundle this copy runs from (…/Develop.app/Contents/MacOS/develop).
-        let bundle = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("/Applications/Develop.app"));
-        let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
-        let mount = std::env::temp_dir().join("develop-update-mount");
-        // Wait for this copy to quit, swap the bundle, clean up and start the new one.
-        let script = format!(
-            "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
-             mkdir -p {mount} && hdiutil attach -nobrowse -readonly -mountpoint {mount} {dmg} >/dev/null && \
-             src=$(ls -d {mount}/*.app | head -1) && [ -n \"$src\" ] && \
-             rm -rf {bundle} && ditto \"$src\" {bundle}; \
-             hdiutil detach {mount} >/dev/null 2>&1; \
-             xattr -cr {bundle} 2>/dev/null; open {bundle}",
-            pid = std::process::id(),
-            mount = quote(&mount),
-            dmg = quote(installer),
-            bundle = quote(&bundle),
-        );
-        std::process::Command::new("/bin/sh").arg("-c").arg(script).spawn().map_err(|e| format!("Could not start the update: {e}"))?;
-        Ok(())
+        restart()
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -300,31 +286,155 @@ fn install_small(package: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let _ = version;
-        let bundle = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("/Applications/Develop.app"));
-        let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
-        // Wait for this copy to quit; unpack the new app; give it this one's AI models (the
-        // package has none); swap it in, and start it. If unpacking fails, nothing is replaced.
-        let script = format!(
-            "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
-             tmp=$(mktemp -d) && ditto -x -k {zip} \"$tmp\" && new=$(ls -d \"$tmp\"/*.app | head -1) && [ -n \"$new\" ] && \
-             mkdir -p \"$new/Contents/Resources/models\" && \
-             for f in {bundle}/Contents/Resources/models/*; do [ -e \"$new/Contents/Resources/models/$(basename \"$f\")\" ] || cp -p \"$f\" \"$new/Contents/Resources/models/\"; done && \
-             rm -rf {bundle} && ditto \"$new\" {bundle}; rm -rf \"$tmp\"; \
-             xattr -cr {bundle} 2>/dev/null; open {bundle}",
-            pid = std::process::id(),
-            zip = quote(package),
-            bundle = quote(&bundle),
-        );
-        std::process::Command::new("/bin/sh").arg("-c").arg(script).spawn().map_err(|e| format!("Could not start the update: {e}"))?;
-        Ok(())
+        restart()
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (package, version);
         Err("Automatic updates are not available on this system".into())
+    }
+}
+
+/// Put the new app in the place of the one at `bundle`. The old one goes to `aside`, and comes back
+/// when the new one can't take its place.
+#[cfg(any(target_os = "macos", test))]
+fn swap(new: &Path, bundle: &Path, aside: &Path) -> std::io::Result<()> {
+    std::fs::rename(bundle, aside)?;
+    std::fs::rename(new, bundle).inspect_err(|_| {
+        let _ = std::fs::rename(aside, bundle);
+    })
+}
+
+/// Elsewhere than on a Mac the installer does this once Develop has quit.
+#[cfg(not(target_os = "macos"))]
+pub fn put_in_place(_package: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::put_in_place;
+#[cfg(target_os = "macos")]
+use mac::restart;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::process::Command;
+
+    /// The app this copy runs from (…/Develop.app/Contents/MacOS/develop).
+    fn bundle() -> Option<PathBuf> {
+        std::env::current_exe().ok()?.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+    }
+
+    /// Where the new app is made ready: beside this one, so that changing places is one step.
+    fn workplace(bundle: &Path) -> PathBuf {
+        bundle.with_file_name(".Develop-update")
+    }
+
+    /// Put the downloaded version in this one's place, while this one runs. What went wrong is for
+    /// the person to read; the app is then as it was. `update.log`, beside the download, has the steps.
+    pub fn put_in_place(package: &Path) -> Result<(), String> {
+        let bundle = bundle().ok_or("This copy of Develop is not an app that can be updated.")?;
+        // macOS runs an app that was opened from where it was downloaded from a read-only copy.
+        if bundle.starts_with("/Volumes") || bundle.components().any(|c| c.as_os_str() == "AppTranslocation") {
+            return Err("Develop was opened from where it was downloaded, and can't be updated there. Quit it, drag Develop into Applications and open it from there. From then on updates work.".into());
+        }
+        let work = workplace(&bundle);
+        let mut log = std::fs::File::create(package.with_file_name("update.log")).ok();
+        let result = replace(package, &bundle, &work, &mut |line| {
+            if let Some(f) = &mut log {
+                let _ = writeln!(f, "{line}");
+            }
+        });
+        let Err(why) = result else { return Ok(()) };
+        let _ = std::fs::remove_dir_all(&work);
+        if let Some(f) = &mut log {
+            let _ = writeln!(f, "failed: {}", why.0);
+        }
+        Err(if why.1 {
+            format!("macOS didn't let Develop replace itself. Allow Develop in System Settings, under Privacy & Security > App Management, and try again. Or download it yourself and drag it into Applications. ({})", why.0)
+        } else {
+            format!("The new version could not be put in place: {}. Nothing has changed. You can download it yourself and drag it into Applications.", why.0)
+        })
+    }
+
+    /// What went wrong, and whether macOS refused it.
+    struct Why(String, bool);
+
+    fn refused(what: &str, e: std::io::Error) -> Why {
+        Why(format!("{what}: {e}"), e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    fn run(log: &mut dyn FnMut(&str), program: &str, args: &[&std::ffi::OsStr]) -> Result<String, Why> {
+        let out = Command::new(program).args(args).output().map_err(|e| refused(program, e))?;
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        log(&format!("{program} {args:?}: {} {said}", out.status));
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        }
+        let not_allowed = said.contains("Operation not permitted") || said.contains("Permission denied");
+        Err(Why(if said.is_empty() { format!("{program} failed") } else { said.lines().last().unwrap_or_default().to_owned() }, not_allowed))
+    }
+
+    fn app_in(dir: &Path) -> Result<PathBuf, Why> {
+        let found = std::fs::read_dir(dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app") && p.is_dir()));
+        found.ok_or_else(|| Why("the download has no app in it".into(), false))
+    }
+
+    fn replace(package: &Path, bundle: &Path, work: &Path, log: &mut dyn FnMut(&str)) -> Result<(), Why> {
+        log(&format!("{} -> {}", package.display(), bundle.display()));
+        if work.exists() {
+            std::fs::remove_dir_all(work).map_err(|e| refused("an earlier update is in the way", e))?;
+        }
+        std::fs::create_dir(work).map_err(|e| refused("the folder Develop is in can't be written to", e))?;
+        let ready = work.join("new");
+        std::fs::create_dir(&ready).map_err(|e| refused("preparing", e))?;
+        if package.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            run(log, "/usr/bin/ditto", &["-x".as_ref(), "-k".as_ref(), package.as_ref(), ready.as_ref()])?;
+            // The small package has no AI models: this version's go along.
+            let models = Path::new("Contents/Resources/models");
+            let to = app_in(&ready)?.join(models);
+            std::fs::create_dir_all(&to).map_err(|e| refused("the AI models", e))?;
+            for f in std::fs::read_dir(bundle.join(models)).into_iter().flatten().flatten() {
+                let to = to.join(f.file_name());
+                if !to.exists() {
+                    std::fs::copy(f.path(), to).map_err(|e| refused("the AI models", e))?;
+                }
+            }
+        } else {
+            let mount = work.join("disk");
+            std::fs::create_dir(&mount).map_err(|e| refused("preparing", e))?;
+            run(log, "/usr/bin/hdiutil", &["attach".as_ref(), "-nobrowse".as_ref(), "-readonly".as_ref(), "-mountpoint".as_ref(), mount.as_ref(), package.as_ref()])?;
+            let copied = app_in(&mount).and_then(|app| run(log, "/usr/bin/ditto", &[app.as_ref(), ready.join("Develop.app").as_ref()]));
+            let _ = run(log, "/usr/bin/hdiutil", &["detach".as_ref(), "-force".as_ref(), mount.as_ref()]);
+            copied?;
+        }
+        let new = app_in(&ready)?;
+        // Only the version that was offered, and complete.
+        let plist = new.join("Contents/Info.plist");
+        let version = run(log, "/usr/bin/plutil", &["-extract".as_ref(), "CFBundleShortVersionString".as_ref(), "raw".as_ref(), "-o".as_ref(), "-".as_ref(), plist.as_ref()])?;
+        let wanted = package.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('_').nth(1)).unwrap_or_default();
+        if version != wanted || !new.join("Contents/MacOS/develop").is_file() {
+            return Err(Why(format!("the download is version {version}, not a whole {wanted}"), false));
+        }
+        let _ = run(log, "/usr/bin/xattr", &["-cr".as_ref(), new.as_ref()]);
+        swap(&new, bundle, &work.join("old.app")).map_err(|e| refused("replacing the app", e))?;
+        log("in place");
+        Ok(())
+    }
+
+    /// Start the new version once this copy has quit, and clear the old one away.
+    pub fn restart() -> Result<(), String> {
+        let bundle = bundle().ok_or("Could not find where Develop is installed")?;
+        let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        let script = format!(
+            "while kill -0 {} 2>/dev/null; do sleep 0.2; done; open -n {}; rm -rf {}",
+            std::process::id(),
+            quote(&bundle),
+            quote(&workplace(&bundle)),
+        );
+        Command::new("/bin/sh").arg("-c").arg(script).spawn().map_err(|e| format!("Could not start the new version: {e}"))?;
+        Ok(())
     }
 }
 
@@ -425,7 +535,7 @@ pub fn show_notes(ui: &mut egui::Ui, markdown: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, swap};
 
     #[test]
     fn versions() {
@@ -433,5 +543,24 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("v0.2.1", "0.2.1"));
         assert!(!is_newer("0.2.0", "0.2.1"));
+    }
+
+    #[test]
+    fn the_old_app_stays_unless_the_new_one_is_there() {
+        let dir = std::env::temp_dir().join(format!("develop-swap-{}", std::process::id()));
+        let (new, bundle, aside) = (dir.join("new.app"), dir.join("Develop.app"), dir.join("old.app"));
+        let make = |p: &std::path::Path, text: &str| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("which"), text).unwrap();
+        };
+        let which = |p: &std::path::Path| std::fs::read_to_string(p.join("which")).unwrap_or_default();
+        make(&bundle, "old");
+        assert!(swap(&new, &bundle, &aside).is_err());
+        assert_eq!(which(&bundle), "old");
+        assert!(!aside.exists());
+        make(&new, "new");
+        swap(&new, &bundle, &aside).unwrap();
+        assert_eq!((which(&bundle), which(&aside), new.exists()), ("new".into(), "old".into(), false));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

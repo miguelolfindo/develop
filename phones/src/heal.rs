@@ -43,7 +43,15 @@ pub enum AddedSpot {
     Full { line: String },
 }
 
-/// What is under a finger.
+/// What a finger on the photo means.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct Touch {
+    /// What a drag from there moves. None: it paints.
+    pub drag: Option<TouchedSpot>,
+    /// What a tap there is on. None: it adds a spot.
+    pub tap: Option<TouchedSpot>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct TouchedSpot {
     pub index: u32,
@@ -163,18 +171,20 @@ impl DrawnPhoto {
         }
     }
 
-    /// The spot under a finger at `point`. `selected`: the selected one, whose source shows too.
-    /// `reach`: how far from an outline still counts, as a part of the frame's height (22 points of
-    /// screen, say, at the zoom there is now).
-    pub fn spot_at(&self, spots: String, selected: Option<u32>, point: Point, reach: f32) -> Option<TouchedSpot> {
+    /// What a finger at `point` means. `selected`: the selected spot, whose source shows too.
+    /// `reach`: how far beside the selected spot a drag still takes hold of it, as a part of the
+    /// frame's height (a finger's width, 22 points of screen say, at the zoom there is now). A tap
+    /// finds spots within half of it, and beside other spots a drag paints.
+    pub fn touch(&self, spots: String, selected: Option<u32>, point: Point, reach: f32) -> Touch {
         let map = self.photo().map();
-        let t = to_texture(&map, point)?;
+        let Some(t) = to_texture(&map, point) else { return Touch { drag: None, tap: None } };
         // How far `reach` is on the stored picture, here: straightening and perspective change it.
         let near = [Point { y: point.y + reach, ..point }, Point { y: point.y - reach, ..point }];
         let far = near.iter().filter_map(|&p| to_texture(&map, p)).map(|n| ((n[0] - t[0]) * map.aspect()).hypot(n[1] - t[1])).fold(f32::MAX, f32::min);
         let reach = if far < f32::MAX { far } else { 0.0 };
-        let (index, source) = spots::hit(&spots::from_field(&spots), selected.map(|i| i as usize), t, map.aspect(), reach)?;
-        Some(TouchedSpot { index: index as u32, source })
+        let (drag, tap) = spots::touched(&spots::from_field(&spots), selected.map(|i| i as usize), t, map.aspect(), reach);
+        let spot = |(index, source)| TouchedSpot { index: index as u32, source };
+        Touch { drag: drag.map(spot), tap: tap.map(spot) }
     }
 
     /// The spots with one moved by a drag: `spots` as they were when the finger came down, at

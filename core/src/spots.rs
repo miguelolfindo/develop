@@ -90,14 +90,10 @@ pub fn full_line(spots: &[Spot], stroke: bool) -> Option<String> {
     }
 }
 
-/// Which spot is under `t` (texture coordinates): the spot, and whether it is the source. The
-/// selected spot is looked at first, then the newest. `reach` is for a finger, which can't be put
-/// exactly on a small spot (0 for a pointer): with nothing right under it, the nearest outline
-/// within `reach` picture heights counts. Only the selected spot's source shows, so only that one
-/// counts then.
-pub fn hit(spots: &[Spot], selected: Option<usize>, t: [f32; 2], aspect: f32, reach: f32) -> Option<(usize, bool)> {
-    let order = selected.into_iter().chain((0..spots.len()).rev());
-    for i in order.clone() {
+/// Which spot is under a pointer at `t` (texture coordinates): the spot, and whether it is the
+/// source. The selected spot is looked at first, then the newest.
+pub fn hit(spots: &[Spot], selected: Option<usize>, t: [f32; 2], aspect: f32) -> Option<(usize, bool)> {
+    for i in selected.into_iter().chain((0..spots.len()).rev()) {
         let Some(s) = spots.get(i) else { continue };
         if s.distance(t, aspect) <= s.radius {
             return Some((i, false));
@@ -106,18 +102,31 @@ pub fn hit(spots: &[Spot], selected: Option<usize>, t: [f32; 2], aspect: f32, re
             return Some((i, true));
         }
     }
-    let mut best = (reach, None);
-    for i in order {
-        let Some(s) = spots.get(i) else { continue };
-        let target = (s.distance(t, aspect) - s.radius, false);
-        let source = (selected == Some(i)).then(|| (s.source_distance(t, aspect) - s.radius, true));
-        for (d, is_source) in std::iter::once(target).chain(source) {
-            if d < best.0 {
-                best = (d, Some((i, is_source)));
-            }
-        }
-    }
-    best.1
+    None
+}
+
+/// What a finger at `t` means, which can't be put exactly on a small spot: what a drag from there
+/// moves (None: it paints), and what a tap there is on (None: it adds a spot). Each is a spot and
+/// whether it is the source; only the selected spot's source shows, so only that one counts.
+/// A spot right under the finger comes first. Beside one, a drag takes only the selected spot,
+/// within `reach` picture heights, and a tap the nearest within half of it: so there is room to
+/// heal and paint next to spots.
+#[allow(clippy::type_complexity)]
+pub fn touched(spots: &[Spot], selected: Option<usize>, t: [f32; 2], aspect: f32, reach: f32) -> (Option<(usize, bool)>, Option<(usize, bool)>) {
+    let selected = selected.filter(|&i| i < spots.len());
+    // How far outside each outline that shows the finger is: the selected spot's, then the newest's.
+    let all: Vec<(f32, usize, bool)> = selected
+        .into_iter()
+        .flat_map(|i| [(spots[i].distance(t, aspect), i, false), (spots[i].source_distance(t, aspect), i, true)])
+        .chain((0..spots.len()).rev().filter(|&i| Some(i) != selected).map(|i| (spots[i].distance(t, aspect), i, false)))
+        .map(|(d, i, source)| (d - spots[i].radius, i, source))
+        .collect();
+    let on = all.iter().find(|a| a.0 <= 0.0).map(|a| (a.1, a.2));
+    let nearest = |reach: f32, only: Option<usize>| {
+        let near = all.iter().filter(|a| a.0 <= reach && (only.is_none() || only == Some(a.1)));
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|a| (a.1, a.2))
+    };
+    (on.or_else(|| nearest(reach, Some(selected?))), on.or_else(|| nearest(0.5 * reach, None)))
 }
 
 /// Go on with a stroke being painted with a brush of `radius`: `t` is kept once it is far enough
@@ -193,18 +202,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_finger_finds_a_small_spot_and_a_pointer_only_what_is_under_it() {
+    fn a_finger_finds_small_spots_and_can_work_beside_them() {
         let at = |x: f32, sx: f32| Spot { x, y: 0.5, sx, sy: 0.5, radius: 0.01, ..Spot::brush() };
-        let spots = [at(0.2, 0.4), at(0.24, 0.6)];
-        let hit = |x: f32, selected, reach| hit(&spots, selected, [x, 0.5], 1.0, reach);
-        assert_eq!(hit(0.205, None, 0.0), Some((0, false)));
-        assert_eq!(hit(0.402, None, 0.0), Some((0, true)));
-        assert_eq!(hit(0.218, None, 0.0), None);
-        assert_eq!(hit(0.218, None, 0.03), Some((0, false)), "the nearest");
-        assert_eq!(hit(0.223, None, 0.03), Some((1, false)));
-        assert_eq!(hit(0.42, None, 0.03), None, "a source that doesn't show");
-        assert_eq!(hit(0.42, Some(0), 0.03), Some((0, true)));
-        assert_eq!(hit(0.9, Some(7), 0.03), None);
+        // Two close together, copying from 0.4 and 0.6.
+        let spots = [at(0.2, 0.4), at(0.26, 0.6)];
+        assert_eq!(hit(&spots, None, [0.402, 0.5], 1.0), Some((0, true)));
+        assert_eq!(hit(&spots, None, [0.22, 0.5], 1.0), None);
+        let touched = |x: f32, selected| touched(&spots, selected, [x, 0.5], 1.0, 0.04);
+        let (first, second, source) = (Some((0, false)), Some((1, false)), Some((0, true)));
+        // Right on one.
+        assert_eq!(touched(0.205, None), (first, first));
+        assert_eq!(touched(0.255, Some(0)), (second, second));
+        // Beside one that isn't selected: a tap finds it, a drag paints.
+        assert_eq!(touched(0.175, None), (None, first));
+        // Between the two, nearer the other one: a drag still moves the selected one.
+        assert_eq!(touched(0.235, Some(0)), (first, second));
+        assert_eq!(touched(0.235, None), (None, second));
+        // Further than half the reach: a tap adds a spot, a drag moves the selected one.
+        assert_eq!(touched(0.165, Some(0)), (first, None));
+        assert_eq!(touched(0.14, Some(0)), (None, None));
+        // The place copied from counts only when it shows.
+        assert_eq!(touched(0.402, None), (None, None));
+        assert_eq!(touched(0.402, Some(0)), (source, source));
+        assert_eq!(touched(0.435, Some(0)), (source, None));
+        assert_eq!(touched(0.9, Some(7)), (None, None));
     }
 
     #[test]

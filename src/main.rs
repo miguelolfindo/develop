@@ -369,7 +369,7 @@ fn main() -> eframe::Result<()> {
     }
     // `--apply-update <package>`: install a downloaded update, as the Update button does.
     if args.len() >= 3 && args[1] == "--apply-update" {
-        if let Err(e) = update::install(Path::new(&args[2])) {
+        if let Err(e) = update::put_in_place(Path::new(&args[2])).and_then(|_| update::install(Path::new(&args[2]))) {
             eprintln!("{e}");
         }
         return Ok(());
@@ -2062,6 +2062,8 @@ impl App {
             while let Ok(progress) = rx.try_recv() {
                 match progress {
                     update::Progress::Downloading(fraction) => self.update_fraction = fraction,
+                    // Past the end: putting it in place.
+                    update::Progress::Installing => self.update_fraction = 2.0,
                     other => finished = Some(other),
                 }
             }
@@ -2116,7 +2118,8 @@ impl App {
                 }
                 if self.update_download.is_some() {
                     let bar = if self.update_fraction >= 0.0 { egui::ProgressBar::new(self.update_fraction).show_percentage() } else { egui::ProgressBar::new(0.0).animate(true) };
-                    ui.add(bar.text(format!("Downloading {}...", release.asset_name)));
+                    let bar = if self.update_fraction > 1.5 { egui::ProgressBar::new(1.0).animate(true).text("Installing...") } else { bar.text(format!("Downloading {}...", release.asset_name)) };
+                    ui.add(bar);
                 } else {
                     ui.horizontal(|ui| {
                         if ui::button(ui, "Download and install", egui::vec2(0.0, 30.0), ui::Look::primary(), theme::bold(13.0), None)
@@ -2124,6 +2127,11 @@ impl App {
                             .clicked()
                         {
                             start = true;
+                        }
+                        if self.update_status.is_some()
+                            && ui::button(ui, "Download it yourself", egui::vec2(0.0, 30.0), ui::Look::raised(), theme::font(13.0), None).on_hover_text("Opens the download page in your browser").clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(format!("https://github.com/{}/releases/latest", update::REPOSITORY)));
                         }
                         if ui::button(ui, "Later", egui::vec2(0.0, 30.0), ui::Look::ghost(), theme::font(13.0), None).clicked() {
                             later = true;
@@ -5488,7 +5496,7 @@ impl App {
     }
 
     fn spot_hit(&self, map: &spots::ScreenMap, t: [f32; 2]) -> Option<(usize, bool)> {
-        spots::hit(&self.spots, self.spot_selected, t, map.aspect(), 0.0)
+        spots::hit(&self.spots, self.spot_selected, t, map.aspect())
     }
 
     /// The spots' outlines, the brush under the pointer (or the stroke being painted), and a
@@ -10716,7 +10724,7 @@ impl SpotInput<'_> {
         if response.drag_started_by(egui::PointerButton::Primary) && !pan {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 let t = map.to_texture(origin);
-                match spots::hit(self.spots, *self.selected, t, aspect, 0.0) {
+                match spots::hit(self.spots, *self.selected, t, aspect) {
                     Some((i, source)) => {
                         let s = &self.spots[i];
                         let anchor = if source { [s.sx, s.sy] } else { [s.x, s.y] };
@@ -10758,7 +10766,7 @@ impl SpotInput<'_> {
             if !inside(t) {
                 return;
             }
-            match spots::hit(self.spots, *self.selected, t, aspect, 0.0) {
+            match spots::hit(self.spots, *self.selected, t, aspect) {
                 Some((i, _)) => *self.selected = Some(i),
                 None => self.add(vec![t], brush, preview, aspect),
             }
