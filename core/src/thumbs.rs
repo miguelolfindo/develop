@@ -136,6 +136,32 @@ pub fn phone_makes_thumbnail(path: String) -> bool {
     path.rsplit_once('.').is_some_and(|(_, end)| ["heic", "heif"].iter().any(|h| end.eq_ignore_ascii_case(h)))
 }
 
+/// A few colours of a photo, to show until its thumbnail comes.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct TinyPreview {
+    pub width: u32,
+    pub height: u32,
+    /// Row by row, four bytes for each pixel: red, green, blue, and 255.
+    pub pixels: Vec<u8>,
+}
+
+/// Read a photo's `tiny` in the server's answer to `/v1/list`: `6x4:`, then each pixel's red, green
+/// and blue in hexadecimal. None for anything else (a newer kind, say): show the plain card.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn read_tiny_preview(tiny: String) -> Option<TinyPreview> {
+    let (size, colours) = tiny.split_once(':')?;
+    let (w, h) = size.split_once('x')?;
+    let side = |s: &str| s.parse::<u32>().ok().filter(|n| (1..=64).contains(n));
+    let (width, height) = (side(w)?, side(h)?);
+    if colours.len() != (width * height * 6) as usize || !colours.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&colours[at..at + 2], 16).ok();
+    let pixels = (0..colours.len()).step_by(6).map(|at| Some([byte(at)?, byte(at + 2)?, byte(at + 4)?, 255])).collect::<Option<Vec<_>>>()?.concat();
+    Some(TinyPreview { width, height, pixels })
+}
+
 /// The thumbnails in a server's answer to `POST /v1/thumbs`. Ones cut short (the connection
 /// dropped) are left out: ask for those again.
 #[cfg_attr(feature = "phones", uniffi::export)]
@@ -147,6 +173,15 @@ pub fn read_thumbnails(answer: Vec<u8>) -> Result<Vec<Thumbnail>, ThumbnailsErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_previews() {
+        let t = read_tiny_preview("2x1:cad0db0000FF".into()).unwrap();
+        assert_eq!((t.width, t.height, t.pixels), (2, 1, vec![0xca, 0xd0, 0xdb, 255, 0, 0, 0xff, 255]));
+        for bad in ["", "2x1", "2x1:cad0db", "0x0:", "2x1:cad0db0000fg", "2x1:cad0db0000+f", "999x999:00", "x:", "2x1x3:00", "1x1:éééééé", "1x1:ééé"] {
+            assert_eq!(read_tiny_preview(bad.into()), None, "{bad}");
+        }
+    }
 
     fn sample() -> Vec<u8> {
         let mut b = MAGIC.to_vec();

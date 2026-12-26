@@ -9,6 +9,8 @@ The part of Develop that every app shares, the phone apps included:
 - the library list and its file: searching, counting, and the copy of Develop server's list
   that a phone or computer keeps (`src/library.rs`, `src/list_file.rs`, `src/phone_search.rs`);
 - edits made on a phone while the server can't be reached, kept and sent later (`src/waiting.rs`);
+- getting the photos a phone keeps offline: what to ask for, what went wrong and what to say (`src/offline.rs`);
+- going on with changes that weren't saved when a phone closed the app (`src/unsaved.rs`);
 - finding the server on the home network, and again when its address changed (`src/find_server.rs`);
 - the time as the server has it (`src/clock.rs`).
 

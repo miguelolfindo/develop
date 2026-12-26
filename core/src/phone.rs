@@ -247,6 +247,12 @@ pub fn write_edits(file: EditFile) -> Result<String, EditsError> {
     Ok(lines.join("\n") + "\n")
 }
 
+/// One line that is the same for the same settings, to see whether anyone changed them since.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn settings_line(settings: Settings) -> Result<String, EditsError> {
+    to_fields(&settings)
+}
+
 /// The edit file of a photo nobody has edited. `kelvin` is its as-shot temperature (0 = worked
 /// out when the photo opens); `picture`: a JPEG, HEIC, PNG or TIFF rather than a raw.
 #[cfg_attr(feature = "phones", uniffi::export)]

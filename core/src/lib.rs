@@ -14,6 +14,7 @@ pub mod find_server;
 pub mod library;
 pub mod list_file;
 pub mod masks;
+pub mod offline;
 pub mod phone;
 pub mod phone_search;
 pub mod search;
@@ -21,6 +22,7 @@ pub mod spots;
 pub mod thumbs;
 pub mod tone;
 pub mod transform;
+pub mod unsaved;
 pub mod waiting;
 
 #[cfg(feature = "phones")]

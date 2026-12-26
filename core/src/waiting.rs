@@ -5,9 +5,12 @@
 //! These are the only copy of someone's work, so each is a file of its own, written whole before
 //! the one it replaces goes, and one that can't be read is left where it is.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 use crate::phone::{merge_offline_edit, EditsError, OfflineMerge};
 
@@ -46,6 +49,8 @@ pub struct EditToSend {
     pub save: bool,
     /// See `OfflineMerge`.
     pub aside: Option<String>,
+    /// Which sending this is, for `sent`.
+    pub number: u64,
 }
 
 /// Why the server didn't take an edit. (That it didn't answer is none of these: just try later.)
@@ -66,9 +71,19 @@ struct Item {
     /// The photo's edit file as the server had it when the edit was made; none when not known.
     base: Option<String>,
     edits: String,
-    /// The edits as they were when last asked for with `to_send`.
-    sending: Option<String>,
+    /// What `to_send` gave and `sent` hasn't answered yet, oldest first.
+    sending: Vec<Sending>,
     trouble: Option<String>,
+    /// When the server last refused it.
+    refused: Option<SystemTime>,
+}
+
+struct Sending {
+    number: u64,
+    /// The edits as they were then.
+    edits: String,
+    /// What the server was to be given for them.
+    text: String,
 }
 
 /// The edits waiting for one server.
@@ -76,10 +91,18 @@ struct Item {
 pub struct WaitingEdits {
     folder: PathBuf,
     items: Mutex<Vec<Item>>,
+    /// The edit files of photos as the server last had them, by path.
+    there: Mutex<HashMap<String, String>>,
+    /// Of the last sending. Never used twice, so a late answer can't be taken for a newer one's.
+    last_number: AtomicU64,
 }
 
 const KIND: &str = "Develop waiting edit 1";
 const ENDING: &str = "waiting";
+/// One the server refused is tried again after this long.
+const REFUSED_FOR: Duration = Duration::from_secs(600);
+/// Sendings kept in mind for a photo: more never got an answer.
+const MOST_SENDINGS: usize = 8;
 
 impl Item {
     /// A first line with the photo and how long each part is, so half a file is never taken for a
@@ -108,13 +131,17 @@ impl Item {
         }
         let edits = rest.get(at..)?.to_owned();
         let base = base.and_then(|n| rest.get(..n)).map(str::to_owned);
-        Some(Item { path: path.to_owned(), base, edits, sending: None, trouble: None, file })
+        Some(Item { path: path.to_owned(), base, edits, sending: Vec::new(), trouble: None, refused: None, file })
     }
 }
 
 impl WaitingEdits {
     fn items(&self) -> MutexGuard<'_, Vec<Item>> {
         self.items.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn there(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        self.there.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A file name nothing has yet, the unreadable ones included.
@@ -133,13 +160,26 @@ impl WaitingEdits {
         let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path());
         let mut items: Vec<Item> = files.filter(|f| f.extension().is_some_and(|e| e == ENDING)).filter_map(Item::read).collect();
         items.sort_by(|a, b| a.path.cmp(&b.path));
-        Arc::new(WaitingEdits { folder, items: Mutex::new(items) })
+        Arc::new(WaitingEdits { folder, items: Mutex::new(items), there: Mutex::default(), last_number: AtomicU64::new(0) })
     }
 
-    /// Keep an edit until the server can be reached. `base`: the photo's edit file as the server
-    /// last gave it, which counts only for the first edit that waits. Kept for good when this
-    /// returns.
+    /// The photo's edit file is this on the server: it just gave it, or just took it. Call it each
+    /// time, for every photo that is opened or saved: an edit that has to wait was made on it.
+    pub fn server_has(&self, path: String, edits: String) {
+        self.there().insert(path, edits);
+    }
+
+    /// What `server_has` last said since the app started; none when it said nothing.
+    pub fn server_had(&self, path: String) -> Option<String> {
+        self.there().get(&path).cloned()
+    }
+
+    /// Keep an edit until the server can be reached. `base`: the photo's edit file the edit was
+    /// made on, for an app that has it (of a photo kept offline, say); with none, what `server_has`
+    /// last said counts. Never a guess: none is better. It counts only for the first edit that
+    /// waits. Kept for good when this returns.
     pub fn put(&self, path: String, base: Option<String>, edits: String) -> Result<(), WaitingError> {
+        let base = base.or_else(|| self.server_had(path.clone()));
         let mut items = self.items();
         std::fs::create_dir_all(&self.folder).map_err(|_| WaitingError::NotKept)?;
         match items.iter_mut().find(|i| i.path == path) {
@@ -149,9 +189,11 @@ impl WaitingEdits {
                     i.edits = before;
                     return Err(WaitingError::NotKept);
                 }
+                // Someone just saved it: worth trying at once.
+                i.refused = None;
             }
             None => {
-                let new = Item { file: self.free(), path, base, edits, sending: None, trouble: None };
+                let new = Item { file: self.free(), path, base, edits, sending: Vec::new(), trouble: None, refused: None };
                 new.write().map_err(|_| WaitingError::NotKept)?;
                 items.push(new);
             }
@@ -174,9 +216,23 @@ impl WaitingEdits {
         self.items().len() as u32
     }
 
+    /// The photos whose edits to send now, one after the other: all but those the server refused
+    /// in the last ten minutes.
+    pub fn due(&self) -> Vec<String> {
+        let now = SystemTime::now();
+        let waits = |t: SystemTime| now.duration_since(t).is_ok_and(|d| d < REFUSED_FOR);
+        self.items().iter().filter(|i| !i.refused.is_some_and(waits)).map(|i| i.path.clone()).collect()
+    }
+
+    /// Refused ones are `due` again at once. For when the app comes to the front.
+    pub fn try_again(&self) {
+        self.items().iter_mut().for_each(|i| i.refused = None);
+    }
+
     /// What to send for this photo, now that the server answers. `there`: the photo's edit file as
     /// the server gives it at this moment; `phone`: this device's name. None when nothing waits.
-    /// Save `text` on the server unless `save` is false, then call `sent`; `refused` when it won't.
+    /// Save `text` on the server unless `save` is false, then call `sent`
+    /// with its `number`; `refused` when it won't, and nothing when no answer came.
     pub fn to_send(&self, path: String, there: String, phone: String) -> Result<Option<EditToSend>, EditsError> {
         let mut items = self.items();
         let Some(i) = items.iter_mut().find(|i| i.path == path) else { return Ok(None) };
@@ -186,35 +242,43 @@ impl WaitingEdits {
         } else {
             merge_offline_edit(i.base.clone(), i.edits.clone(), there.clone(), phone, crate::clock::now() as i64)?
         };
-        i.sending = Some(i.edits.clone());
-        Ok(Some(EditToSend { save: merged.text != there, text: merged.text, aside: merged.aside }))
+        let number = self.last_number.fetch_add(1, Ordering::Relaxed) + 1;
+        if i.sending.len() == MOST_SENDINGS {
+            i.sending.remove(0);
+        }
+        i.sending.push(Sending { number, edits: i.edits.clone(), text: merged.text.clone() });
+        Ok(Some(EditToSend { save: merged.text != there, text: merged.text, aside: merged.aside, number }))
     }
 
-    /// The server has what `to_send` gave: it no longer waits. An edit made in the meantime does,
-    /// and is sent the next time.
-    pub fn sent(&self, path: String) {
+    /// The server has what `to_send` gave under this `number`: it no longer waits. An edit made in
+    /// the meantime does, and is sent the next time.
+    pub fn sent(&self, path: String, number: u64) {
         let mut items = self.items();
         let Some(at) = items.iter().position(|i| i.path == path) else { return };
         let i = &mut items[at];
-        i.trouble = None;
-        match i.sending.take() {
-            Some(sent) if sent == i.edits => {
+        // (Answered before, or for one that no longer waits.)
+        let Some(n) = i.sending.iter().position(|s| s.number == number) else { return };
+        let sent = i.sending.drain(..=n).next_back().expect("it was just found");
+        (i.trouble, i.refused) = (None, None);
+        self.there().insert(path, sent.text);
+        match sent.edits {
+            sent if sent == i.edits => {
                 // (One that can't be removed is sent again after a restart, which changes nothing.)
                 let _ = std::fs::remove_file(&i.file);
                 items.remove(at);
             }
             // The newer edit was made on the one just sent.
-            Some(sent) => {
+            sent => {
                 i.base = Some(sent);
                 let _ = i.write();
             }
-            None => {}
         }
     }
 
     /// The server answered but didn't take it. The edit stays here, with the reason in `all`.
     pub fn refused(&self, path: String, why: Refused) {
         if let Some(i) = self.items().iter_mut().find(|i| i.path == path) {
+            i.refused = Some(SystemTime::now());
             i.trouble = Some(match why {
                 Refused::Gone => "This photo is no longer on your server, or in a folder this device may no longer see. Your edit is kept here until you remove it.".to_owned(),
                 Refused::Unreadable => "This photo's edit file on your server is damaged or from a newer version of Develop, so it was left as it is. Your edit is kept here.".to_owned(),
@@ -267,8 +331,9 @@ mod tests {
         // The answer got lost: the server has it now, and nothing is sent twice.
         let again = w.to_send("p/é.arw".into(), send.text.clone(), "Phone".into()).unwrap().unwrap();
         assert_eq!((again.save, &again.text), (false, &send.text));
-        w.sent("p/é.arw".into());
-        w.sent("p/é.arw".into());
+        w.sent("p/é.arw".into(), again.number);
+        w.sent("p/é.arw".into(), again.number);
+        assert_eq!(w.server_had("p/é.arw".into()), Some(send.text));
         assert_eq!(WaitingEdits::new(at.clone()).count(), 1);
         w.remove("p/b.arw".into());
         assert_eq!((w.count(), WaitingEdits::new(at.clone()).count()), (0, 0));
@@ -282,14 +347,77 @@ mod tests {
         w.put("a".into(), Some(file("keywords\tsea")), file("keywords\tsea\tsun")).unwrap();
         let send = w.to_send("a".into(), file("keywords\tsea\tboat"), "Phone".into()).unwrap().unwrap();
         w.put("a".into(), None, file("keywords\tsea\tsun\tsand")).unwrap();
-        w.sent("a".into());
+        w.sent("a".into(), send.number);
         let w = WaitingEdits::new(at.clone());
         assert_eq!(w.count(), 1);
         let next = w.to_send("a".into(), send.text, "Phone".into()).unwrap().unwrap();
         // The other device's "boat" isn't taken for one removed here.
         assert_eq!(keywords(&next.text), ["sea", "boat", "sun", "sand"]);
-        w.sent("a".into());
+        w.sent("a".into(), next.number);
         assert_eq!(w.count(), 0);
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    /// Two sendings of one photo on their way at once: the answer to the first is not one to the
+    /// second.
+    #[test]
+    fn an_answer_counts_for_what_was_sent_then() {
+        let at = folder("two");
+        let w = WaitingEdits::new(at.clone());
+        let there = file("keywords\tsea");
+        w.put("a".into(), Some(there.clone()), file("keywords\tsea\tsun")).unwrap();
+        let first = w.to_send("a".into(), there.clone(), "Phone".into()).unwrap().unwrap();
+        w.put("a".into(), None, file("keywords\tsea\tsun\tsand")).unwrap();
+        let second = w.to_send("a".into(), there, "Phone".into()).unwrap().unwrap();
+        assert_ne!(first.number, second.number);
+        w.sent("a".into(), first.number);
+        assert_eq!(keywords(&WaitingEdits::new(at.clone()).edits("a".into()).unwrap()), ["sea", "sun", "sand"], "still the only copy");
+        w.sent("a".into(), second.number);
+        assert_eq!((w.count(), w.server_had("a".into())), (0, Some(second.text)));
+        // A late answer to an earlier one takes nothing away.
+        w.put("a".into(), None, file("keywords\tsea")).unwrap();
+        w.to_send("a".into(), file("keywords\tsun"), "Phone".into()).unwrap().unwrap();
+        for old in [first.number, second.number] {
+            w.sent("a".into(), old);
+            assert_eq!(w.count(), 1);
+        }
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn an_edit_is_put_together_on_what_the_server_last_had() {
+        let at = folder("base");
+        let w = WaitingEdits::new(at.clone());
+        assert_eq!(w.server_had("a".into()), None);
+        w.server_has("a".into(), file("keywords\tsea\tboat"));
+        // "boat" was taken off here, and "sun" added there.
+        w.put("a".into(), None, file("keywords\tsea")).unwrap();
+        // What is read later doesn't change what the edit was made on.
+        w.server_has("a".into(), file("keywords\tsea\tboat\tsun"));
+        let w = WaitingEdits::new(at.clone());
+        let send = w.to_send("a".into(), file("keywords\tsea\tboat\tsun"), "Phone".into()).unwrap().unwrap();
+        assert_eq!(keywords(&send.text), ["sea", "sun"]);
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn a_refused_one_rests_a_while() {
+        let at = folder("rests");
+        let w = WaitingEdits::new(at.clone());
+        for p in ["a", "b"] {
+            w.put(p.into(), None, file("rating\t3")).unwrap();
+        }
+        w.refused("a".into(), Refused::Gone);
+        assert_eq!(w.due(), ["b"]);
+        w.try_again();
+        assert_eq!(w.due(), ["a", "b"]);
+        w.refused("a".into(), Refused::Gone);
+        w.items()[0].refused = Some(SystemTime::now() - REFUSED_FOR);
+        assert_eq!(w.due(), ["a", "b"]);
+        // Saved again by hand.
+        w.refused("a".into(), Refused::Gone);
+        w.put("a".into(), None, file("rating\t4")).unwrap();
+        assert_eq!(w.due(), ["a", "b"]);
         std::fs::remove_dir_all(at).unwrap();
     }
 
