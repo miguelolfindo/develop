@@ -38,7 +38,7 @@ const CREDITS: &[(&str, &str, &str, &str, &[Device])] = &[
     ("Reading camera raws", "rawler, of the dnglab project", "LGPL-2.1", "https://github.com/dnglab/dnglab", COMPUTER),
     ("How Sony's own lens corrections are read", "The darktable project", "GPL-3.0", "https://github.com/darktable-org/darktable", COMPUTER),
     ("AI noise reduction", "RawNIND, by Brummer and De Vleeschouwer, as packaged by darktable-ai", "GPL-3.0", "https://github.com/darktable-org/darktable-ai", COMPUTER),
-    ("Finding faces", "YuNet, by Shiqi Yu and others", "MIT", "https://github.com/opencv/opencv_zoo", COMPUTER),
+    ("Finding faces", "YuNet, by Shiqi Yu and others", "MIT", "https://github.com/opencv/opencv_zoo", ALL),
     ("Recognizing people", "SFace, by Yaoyao Zhong and others", "Apache-2.0", "https://github.com/opencv/opencv_zoo", COMPUTER),
     ("Seeing whether eyes are open", "MediaPipe Face Mesh V2, by Google, as converted by fernandotonon", "Apache-2.0", "https://huggingface.co/fernandotonon/QtMeshEditor-facemesh-onnx", COMPUTER),
     ("Understanding pictures, for keywords and search", "CLIP ViT-B/32, by OpenAI, as converted by Xenova", "MIT", "https://huggingface.co/Xenova/clip-vit-base-patch32", COMPUTER),

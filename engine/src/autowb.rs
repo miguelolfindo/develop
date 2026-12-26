@@ -49,11 +49,11 @@ pub struct Probe {
     pub neutral_share: f32,
 }
 
-/// What a small 8-bit render (`rgb`, `w` x `h`) shows: neutral areas and faces.
-pub fn probe(rgb: &[u8], w: usize, h: usize) -> Probe {
-    let report = crate::measure::measure(rgb, w, h);
-    let num = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
-    let skin = crate::skin::read(rgb, w, h);
+/// What a small 8-bit render (`rgb`, `w` x `h`), drawn `shift` stops brighter for measuring, shows:
+/// neutral areas and faces.
+pub fn probe(rgb: &[u8], w: usize, h: usize, shift: f32, faces: &mut crate::skin::Reader) -> Probe {
+    let (share, blue_minus_red, green_minus_magenta) = crate::measure::neutral_areas(rgb);
+    let skin = faces.read(rgb, w, h, shift);
     let (faces_found, dark_faces) = match &skin {
         Ok(r) => (r.faces, None),
         Err(crate::skin::NoReading::TooDark(n, b)) => (*n, Some(*b)),
@@ -64,9 +64,9 @@ pub fn probe(rgb: &[u8], w: usize, h: usize) -> Probe {
         skin: skin.ok(),
         faces_found,
         dark_faces,
-        blue_minus_red: num(&report["neutral_areas"]["blue_minus_red_half"]),
-        green_minus_magenta: num(&report["neutral_areas"]["green_minus_magenta"]),
-        neutral_share: num(&report["neutral_areas"]["share_percent"]),
+        blue_minus_red: blue_minus_red as f32,
+        green_minus_magenta: green_minus_magenta as f32,
+        neutral_share: share as f32,
     }
 }
 

@@ -2,44 +2,24 @@
 //! where a photo has nothing grey or white to go by (firelight, tungsten, sunsets).
 //!
 //! Faces are found with YuNet (OpenCV's face detector, `models/face_detection_yunet_2023mar.onnx`,
-//! MIT licence), run on the processor. Inside each face, the skin-coloured pixels of the cheeks
+//! MIT licence; see face_net.rs for how it is run). Inside each face, the skin-coloured pixels of the cheeks
 //! and forehead are taken, and their hue is measured on the vectorscope: skin of every complexion
 //! lies close to the line 123 degrees anticlockwise from +Cb (the amber line on Develop's
 //! vectorscope). A hue above the line is more yellow or orange (too warm), below it more pink or
 //! magenta. No face, no reading: colour alone cannot tell skin from wood or flame in warm light.
 
-use std::sync::{Mutex, OnceLock};
-
-use ort::session::Session;
-use ort::value::Tensor;
 use serde_json::{json, Value};
 
-const MODEL: &str = "face_detection_yunet_2023mar.onnx";
 /// The skin line, degrees anticlockwise from +Cb.
 pub const SKIN_LINE: f32 = 123.0;
 /// The picture is scaled to this long side for finding faces.
-const DETECT_SIDE: usize = 640;
+pub(crate) const DETECT_SIDE: usize = 640;
 const MIN_SCORE: f32 = 0.6;
 /// Natural skin saturation (chroma / luma) at FACE_TARGET, from a firelit photo the user judged.
 pub const SKIN_SATURATION: f32 = 0.36;
 /// Faces are judged at this brightness (linear, 20%): measure skin colour after setting exposure
 /// so the face sits here, so colour readings are comparable between photos.
 pub const FACE_TARGET: f32 = 0.20;
-
-static SESSION: OnceLock<Result<Mutex<Session>, String>> = OnceLock::new();
-
-fn session() -> Result<&'static Mutex<Session>, String> {
-    SESSION
-        .get_or_init(|| {
-            let path = crate::denoise::find_model(MODEL).ok_or_else(|| format!("The face model ({MODEL}) was not found."))?;
-            // On the graphics chip when it is clearly faster here, else the processor.
-            let (session, device) = crate::denoise::open_fastest(&path, &[1, 3, 480, DETECT_SIDE], None)?;
-            eprintln!("face finding runs on the {device}");
-            Ok(Mutex::new(session))
-        })
-        .as_ref()
-        .map_err(|e| e.clone())
-}
 
 /// A face: box in picture pixels, and the detector's confidence.
 #[derive(Clone, Copy, Debug)]
@@ -79,19 +59,29 @@ pub fn faces(rgb: &[u8], width: usize, height: usize) -> Result<Vec<Face>, Strin
             input[2 * pw * ph + y * pw + x] = rgb[i] as f32;
         }
     }
-    let mut session = session()?.lock().map_err(|_| "The face finder is unavailable.".to_owned())?;
-    let tensor = Tensor::from_array(([1usize, 3, ph, pw], input.into_boxed_slice())).map_err(|e| e.to_string())?;
-    let outputs = session.run(ort::inputs![tensor]).map_err(|e| format!("Finding faces failed: {e}"))?;
+    let found = read_faces(input)?;
+    Ok(best(&found, scale))
+}
+
+#[cfg(any(feature = "ai", feature = "faces"))]
+fn read_faces(input: Vec<f32>) -> Result<Strides, String> {
+    crate::face_net::run(input)
+}
+
+#[cfg(not(any(feature = "ai", feature = "faces")))]
+fn read_faces(_input: Vec<f32>) -> Result<Strides, String> {
+    Err("Finding faces is not part of this build.".to_owned())
+}
+
+/// What the network says at strides 8, 16 and 32: class, objectness, box and landmarks.
+pub(crate) type Strides = [[Vec<f32>; 4]; 3];
+
+/// The faces in the network's answer, for a picture that was scaled by `scale` for it.
+fn best(outputs: &Strides, scale: f32) -> Vec<Face> {
     let mut found = Vec::new();
-    for stride in [8usize, 16, 32] {
-        let get = |name: String| -> Result<Vec<f32>, String> {
-            let value = outputs.get(&name).ok_or_else(|| format!("The face model has no output {name}"))?;
-            Ok(value.try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1.to_vec())
-        };
-        let (cls, obj, bbox) = (get(format!("cls_{stride}"))?, get(format!("obj_{stride}"))?, get(format!("bbox_{stride}"))?);
-        let kps = get(format!("kps_{stride}")).unwrap_or_default();
-        let cols = pw / stride;
-        for (idx, (&c, &o)) in cls.iter().zip(&obj).enumerate() {
+    for (stride, [cls, obj, bbox, kps]) in [8usize, 16, 32].into_iter().zip(outputs) {
+        let cols = DETECT_SIDE / stride;
+        for (idx, (&c, &o)) in cls.iter().zip(obj).enumerate() {
             let score = (c.clamp(0.0, 1.0) * o.clamp(0.0, 1.0)).sqrt();
             if score < MIN_SCORE || idx * 4 + 3 >= bbox.len() {
                 continue;
@@ -119,7 +109,7 @@ pub fn faces(rgb: &[u8], width: usize, height: usize) -> Result<Vec<Face>, Strin
             kept.push(f);
         }
     }
-    Ok(kept)
+    kept
 }
 
 /// Hue (degrees anticlockwise from +Cb), chroma and luma of an sRGB pixel (0-255), in the
@@ -168,6 +158,31 @@ fn linear(encoded_0_255: f32) -> f32 {
 /// Find the faces in an 8-bit RGB picture and measure their skin.
 pub fn read(rgb: &[u8], width: usize, height: usize) -> Result<Reading, NoReading> {
     let found = faces(rgb, width, height).map_err(NoReading::Failed)?;
+    read_in(&found, rgb, width, height)
+}
+
+/// Finds faces once and measures their skin in one drawing after another of the same picture:
+/// faces stay where they are when only colours change, and finding them takes far longer than
+/// measuring.
+#[derive(Default)]
+pub struct Reader {
+    /// The faces, and the exposure they were found at.
+    found: Option<(Vec<Face>, f32)>,
+}
+
+impl Reader {
+    /// `exposure`: how this drawing's brightness differs from the others', in stops. Faces are looked
+    /// for again when it has moved far enough to show ones that were too dark or too bright.
+    pub fn read(&mut self, rgb: &[u8], width: usize, height: usize, exposure: f32) -> Result<Reading, NoReading> {
+        if !self.found.as_ref().is_some_and(|(_, at)| (at - exposure).abs() <= 0.5) {
+            self.found = Some((faces(rgb, width, height).map_err(NoReading::Failed)?, exposure));
+        }
+        read_in(self.found.as_ref().map_or(&[][..], |f| &f.0), rgb, width, height)
+    }
+}
+
+/// Measure the skin of the faces `found` in the picture.
+fn read_in(found: &[Face], rgb: &[u8], width: usize, height: usize) -> Result<Reading, NoReading> {
     let (mut hues, mut chromas, mut lumas, mut used) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
     // Every pixel of the faces' middles, to tell dark faces from small ones.
     let mut all_lumas = Vec::new();

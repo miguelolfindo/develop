@@ -20,7 +20,9 @@ use develop_engine::render::{Gpu, Photo};
 use develop_engine::{crop, lens, raw, transform, wgpu};
 
 mod details;
+mod auto;
 mod heal;
+pub use auto::{auto_looks, auto_looks_version, look_in, AutoChoice, AutoLook, LookOn, Looked};
 pub use details::{read_photo_details, PhotoDetails, PhotoFile};
 pub use heal::{change_spot, new_spot_look, remove_spot, spot_looks, spot_sizes, AddedSpot, SpotLook, SpotOutline, SpotSizes, Touch, TouchedSpot};
 

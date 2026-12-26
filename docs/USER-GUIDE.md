@@ -768,8 +768,10 @@ off under Detail.
 
 **Several photos at once:** select them in the filmstrip or the [grid](#filmstrip), then click a look. Develop
 opens each photo in turn, works out the look for that photo, and saves it; then the photo you had open
-comes back. **Cancel** stops after the current photo. A look replaces any Tone, Vibrance and Saturation
-edits those photos already had; to go back, open a photo and use **Undo** (until you close Develop). Noisy
+comes back. **Cancel** stops after the current photo. When some of the photos are already edited, Develop asks
+first: skip them (already chosen), or replace their edits. Stars and keywords alone don't count as edits, a
+saved version does. Replacing puts the look in place of the Tone, Vibrance and Saturation edits those photos
+had; to go back, open a photo and use **Undo** (until you close Develop). Noisy
 raw photos get AI Denoise, which runs when you next open or export each one.
 
 After you open another photo, the sliders stay where they were but the look is no longer marked and

@@ -20,6 +20,9 @@ pub const LOOKS: [(Look, &str, &str); 4] = [
     (Look::DeLog, "De-log", "For flat log pictures (video frames, log photo profiles): real blacks and whites, contrast and colour back"),
 ];
 
+/// Raise it when a change makes the looks come out differently on the same photo.
+pub const VERSION: u32 = 1;
+
 /// Slider values, on the sliders' own scales.
 pub type Values = [f32; COUNT];
 pub const COUNT: usize = 14;
@@ -485,6 +488,36 @@ pub struct Active {
 }
 
 impl Active {
+    const NAMES: [(Look, &'static str); 4] = [(Look::Neutral, "neutral"), (Look::Portrait, "portrait"), (Look::Punchy, "punchy"), (Look::DeLog, "delog")];
+
+    /// As one line of text, to keep: name, strength, AI Denoise, values, and the curve if any.
+    pub fn to_text(&self) -> String {
+        let numbers = |n: &[f32]| n.iter().map(f32::to_string).collect::<Vec<_>>().join(",");
+        let name = Self::NAMES.iter().find(|(l, _)| *l == self.look).map_or("", |(_, n)| n);
+        let curve = self.curve.map(|c| numbers(c.as_flattened())).unwrap_or_default();
+        format!("{name};{};{};{};{curve}", self.strength, self.denoised as u8, numbers(&self.values))
+    }
+
+    /// `to_text`, back. None when it isn't one.
+    pub fn from_text(text: &str) -> Option<Active> {
+        fn numbers<const N: usize>(text: &str) -> Option<[f32; N]> {
+            let n: Vec<f32> = text.split(',').map(|v| v.parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+            n.try_into().ok()
+        }
+        let [name, strength, denoised, values, curve] = text.split(';').collect::<Vec<_>>().try_into().ok()?;
+        let curve = match curve {
+            "" => None,
+            c => Some(numbers::<{ 2 * CURVE_POINTS }>(c)?).map(|c| std::array::from_fn(|i| [c[2 * i], c[2 * i + 1]])),
+        };
+        Some(Active {
+            look: Self::NAMES.iter().find(|(_, n)| *n == name)?.0,
+            strength: numbers::<1>(strength)?[0].clamp(0.0, 100.0),
+            denoised: denoised == "1",
+            values: numbers(values)?,
+            curve,
+        })
+    }
+
     /// The look's tone curve at its strength now, as the Tone Curve panel keeps curves.
     pub fn curve_points(&self) -> Option<Vec<[f32; 2]>> {
         self.curve.map(|c| curve_at(&c, self.strength).to_vec())
@@ -502,6 +535,19 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_kept_as_text_comes_back() {
+        let mut a = Active { look: Look::DeLog, values: std::array::from_fn(|i| i as f32 * 0.37 - 1.1), strength: 62.5, denoised: true, curve: Some([[0.0, 0.0], [0.2, 0.1], [0.5, 0.45], [0.8, 0.83], [1.0, 1.0]]) };
+        for _ in 0..2 {
+            let b = Active::from_text(&a.to_text()).unwrap();
+            assert_eq!((b.look, b.values, b.strength, b.denoised, b.curve), (a.look, a.values, a.strength, a.denoised, a.curve));
+            a = Active { look: Look::Neutral, curve: None, denoised: false, ..a };
+        }
+        for bad in ["", "neutral", "sepia;100;0;0,0,0,0,0,0,0,0,0,0,0,0,0,0;", "neutral;100;0;0,0;", "neutral;100;0;NaN,0,0,0,0,0,0,0,0,0,0,0,0,0;"] {
+            assert!(Active::from_text(bad).is_none(), "{bad}");
+        }
+    }
 
     /// A stand-in for the renderer: grey tones spread from `lo` to `hi` stops around middle
     /// grey, with sliders that act roughly as Develop's do.

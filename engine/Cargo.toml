@@ -40,6 +40,8 @@ raws = ["dep:rawler"]
 encode = ["dep:jpegxl-rs", "raws"]
 # Looking at photos for automatic keywords (the server; the desktop app has its own way).
 look = ["dep:tract-onnx"]
+# Finding faces without onnxruntime, with the model built in (the phones; Auto is gentler with faces).
+faces = []
 # Helping a file server make working copies (desktop app; the server uses it for tests).
 helper = ["dep:ureq", "dep:sha1", "raws"]
 

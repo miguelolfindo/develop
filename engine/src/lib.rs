@@ -2,8 +2,10 @@
 //! renders an edit, Auto, and the `.dvlp` edit format. It needs no window, so the desktop app,
 //! the phone app and the file-server tool all use the same one.
 
+pub mod auto;
 #[cfg(feature = "helper")]
 pub mod auto_words;
+pub mod autowb;
 pub mod crop;
 pub mod dcp;
 #[cfg(feature = "ai")]
@@ -18,17 +20,21 @@ pub mod folders;
 pub mod helper;
 pub mod heic;
 pub mod lens;
+#[cfg(any(feature = "ai", feature = "faces"))]
+mod face_net;
 #[cfg(feature = "look")]
 pub mod look;
 pub mod looks;
 pub mod map;
 pub mod masks;
+pub mod measure;
 pub mod meta;
 pub mod pipeline;
 pub mod profile;
 pub mod raw;
 pub mod render;
 pub mod shrink;
+pub mod skin;
 pub mod spots;
 pub mod threads;
 pub mod tone;
@@ -38,5 +44,5 @@ mod wide;
 pub mod workcopy;
 
 // The edit file and the colour maths the phone apps use too.
-pub use develop_core::{clock, color, credits, dvlp, find_server, keywords, library, list_file, phone_search, search, thumbs};
+pub use develop_core::{look_run, clock, color, credits, dvlp, find_server, keywords, library, list_file, phone_search, search, thumbs};
 pub use wgpu;

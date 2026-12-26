@@ -47,6 +47,29 @@ fn percentile(hist: &[u64; 256], total: u64, q: f64) -> u32 {
     255
 }
 
+/// Neutral areas: little colour, not too dark or bright to judge. `s`: saturation, `l`: level.
+fn is_neutral(s: f32, l: f32) -> bool {
+    s < 0.10 && (30.0..=235.0).contains(&l)
+}
+
+/// `measure`'s neutral areas alone, for Auto, which looks many times: their share of the picture in
+/// percent, blue minus red (half) and green minus magenta.
+pub fn neutral_areas(rgb: &[u8]) -> (f64, f64, f64) {
+    let (mut n, mut temp, mut tint) = (0u64, 0f64, 0f64);
+    for p in rgb.chunks_exact(3) {
+        let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let s = if max <= 0.0 { 0.0 } else { (max - min) / max };
+        if is_neutral(s, 0.2126 * r + 0.7152 * g + 0.0722 * b) {
+            n += 1;
+            temp += ((b - r) / 2.0) as f64;
+            tint += (g - (r + b) / 2.0) as f64;
+        }
+    }
+    let share = round2(n as f64 * 100.0 / (rgb.len() / 3).max(1) as f64);
+    if n == 0 { (share, 0.0, 0.0) } else { (share, round1(temp / n as f64), round1(tint / n as f64)) }
+}
+
 /// Everything measured on an interleaved RGB picture, `width` x `height`.
 pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
     let total = (width * height).max(1) as u64;
@@ -111,8 +134,7 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
             if s > 0.85 && v > 0.2 {
                 very_saturated += 1;
             }
-            // Neutral areas: little colour, not too dark or bright to judge.
-            if s < 0.10 && (30.0..=235.0).contains(&l) {
+            if is_neutral(s, l) {
                 neutral_n += 1;
                 neutral_temp += ((bf - rf) / 2.0) as f64;
                 neutral_tint += (gf - (rf + bf) / 2.0) as f64;

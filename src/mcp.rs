@@ -1274,27 +1274,7 @@ pub(crate) fn open_photo(photo: &Path, exposure_shift: f32) -> Result<develop_en
 fn auto_wb(photo: &Path, _slot: usize, skin_only: bool) -> Result<Value, String> {
     let gpu = gpu()?;
     let mut opened = open_photo(photo, 0.0)?;
-    // Always from the camera's own white balance, as in the app.
-    let start = opened.color.as_shot_kelvin;
-    let exposure = opened.adjust.exposure;
-    let (width, height) = opened.output_size();
-    let (w, h) = crate::autowb::probe_size(width, height, 800);
-    let probe = |kelvin: f32, tint: f32, shift: f32| {
-        opened.adjust.kelvin = kelvin;
-        opened.edit.tint = tint;
-        opened.adjust.exposure = (exposure + shift).clamp(-5.0, 5.0);
-        match opened.render_at(gpu, w, h) {
-            Ok(rgb16) => {
-                let rgb: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
-                crate::autowb::probe(&rgb, w as usize, h as usize)
-            }
-            Err(_) => crate::autowb::Probe::default(),
-        }
-    };
-    let outcome = match skin_only {
-        false => crate::autowb::solve(start, 0.0, probe),
-        true => crate::autowb::solve_skin(start, 0.0, probe),
-    };
+    let outcome = develop_engine::auto::white_balance(&mut opened.canvas(gpu), skin_only);
     Ok(outcome.to_json())
 }
 

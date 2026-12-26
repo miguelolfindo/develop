@@ -13,8 +13,8 @@ name = "develop_phones"
 [dependencies]
 develop-core = { path = "../core", features = ["phones"] }
 # Without AI Denoise (its model and runtime are the computer's) and without the raw decoder: phones
-# open the server's working copies.
-develop-engine = { path = "../engine", default-features = false }
+# open the server's working copies. `faces`: Auto is gentler with people.
+develop-engine = { path = "../engine", default-features = false, features = ["faces"] }
 uniffi = "0.33"
 flate2 = "1"
 

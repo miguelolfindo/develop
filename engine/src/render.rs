@@ -481,6 +481,11 @@ impl<'a> Photo<'a> {
         self.render_at(gpu, w, h).map(|rgb| (rgb, w, h))
     }
 
+    /// The photo for Auto (see auto.rs), which then works on its sliders.
+    pub fn canvas<'p>(&'p mut self, gpu: &'p Gpu) -> impl crate::auto::Canvas + use<'p, 'a> {
+        OnGpu { photo: self, gpu }
+    }
+
     /// Draw the whole picture at `width` x `height` (straight from the GPU, no resizing after).
     pub fn render_at(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<Vec<u16>, String> {
         // The profile depends on the white balance, which may have been changed in `adjust`.
@@ -488,5 +493,40 @@ impl<'a> Photo<'a> {
         let u = self.uniforms([1.0, 1.0, 0.5, 0.5]);
         let region = self.frame().crop_region();
         self.renderer.render_full(&gpu.device, &gpu.queue, &u, width, height, region)
+    }
+}
+
+struct OnGpu<'p, 'a> {
+    photo: &'p mut Photo<'a>,
+    gpu: &'p Gpu,
+}
+
+impl crate::auto::Canvas for OnGpu<'_, '_> {
+    fn dials(&mut self) -> crate::auto::Dials<'_> {
+        let Photo { adjust, edit, .. } = &mut *self.photo;
+        crate::auto::Dials { adjust, presence: &mut edit.presence, tint: &mut edit.tint, luminance: &mut edit.sharpen[4], curve: &mut edit.curve }
+    }
+
+    fn as_shot(&self) -> f32 {
+        self.photo.color.as_shot_kelvin
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.photo.output_size()
+    }
+
+    fn all_pixels(&self) -> bool {
+        self.photo.shrunk < 0.1
+    }
+
+    fn draw(&mut self, part: [f32; 4], width: u32, height: u32) -> Option<Vec<u8>> {
+        let (photo, gpu) = (&mut *self.photo, self.gpu);
+        photo.sync_profile(gpu);
+        photo.measure_scene(gpu).ok()?;
+        let u = photo.uniforms([1.0, 1.0, 0.5, 0.5]);
+        let c = photo.frame().crop_region();
+        let region = [c[0] + part[0] * c[2], c[1] + part[1] * c[3], part[2] * c[2], part[3] * c[3]];
+        let rgb16 = photo.renderer.render_full(&gpu.device, &gpu.queue, &u, width, height, region).ok()?;
+        Some(rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect())
     }
 }

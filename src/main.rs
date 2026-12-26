@@ -8,7 +8,8 @@
 
 mod clip;
 use develop_engine::color;
-mod autowb;
+use develop_engine::auto;
+use develop_engine::autowb;
 use develop_engine::crop;
 mod cull;
 use develop_engine::dcp;
@@ -28,7 +29,7 @@ use develop_engine::masks;
 use mask_areas::Tool;
 mod mcp;
 mod mover;
-mod measure;
+use develop_engine::measure;
 mod network;
 mod people;
 mod store;
@@ -44,7 +45,7 @@ use develop_engine::profile;
 use develop_engine::raw;
 mod scopes;
 mod settings;
-mod skin;
+use develop_engine::skin;
 mod spots {
     pub use crate::screen_map::ScreenMap;
     pub use develop_engine::spots::*;
@@ -1173,6 +1174,14 @@ struct Loaded {
     noise: develop_engine::raw::Noise,
 }
 
+/// An Auto look waiting for the answer to `look_run::already_edited`.
+struct LookAsk {
+    look: looks::Look,
+    photos: Vec<PathBuf>,
+    edited: std::collections::HashSet<PathBuf>,
+    replace: bool,
+}
+
 /// An export of several photos: each is opened in turn, exported with its own remembered
 /// settings, and the photo that was open is brought back at the end.
 struct Batch {
@@ -1191,6 +1200,34 @@ struct Batch {
     look: Option<looks::Look>,
     /// The photo whose new AI Denoise setting shows once it is opened again.
     stale: Option<PathBuf>,
+}
+
+/// The open photo for Auto: its sliders, and drawing it.
+impl auto::Canvas for App {
+    fn dials(&mut self) -> auto::Dials<'_> {
+        auto::Dials { adjust: &mut self.adjust, presence: &mut self.presence, tint: &mut self.tint, luminance: &mut self.sharpen[4], curve: &mut self.curve }
+    }
+
+    fn as_shot(&self) -> f32 {
+        self.loaded.as_ref().map_or(self.adjust.kelvin, |l| l.color.as_shot_kelvin)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.loaded.as_ref().map_or((0, 0), |l| self.output_size(l))
+    }
+
+    fn draw(&mut self, part: [f32; 4], width: u32, height: u32) -> Option<Vec<u8>> {
+        self.sync_profile();
+        let loaded = self.loaded.as_ref()?;
+        self.sync_heal();
+        let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
+        let c = self.crop_region();
+        let region = [c[0] + part[0] * c[2], c[1] + part[1] * c[3], part[2] * c[2], part[3] * c[3]];
+        let rs = &self.render_state;
+        let renderer = rs.renderer.read();
+        let rgb16 = renderer.callback_resources.get::<ImageRenderer>()?.render_full(&rs.device, &rs.queue, &uniforms, width, height, region).ok()?;
+        Some(rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect())
+    }
 }
 
 /// `stem.ext` in `dir`, or `stem-2.ext`, `stem-3.ext`... if that name is taken.
@@ -1447,6 +1484,8 @@ struct App {
     delete_note: Option<String>,
     /// Tests only (DEVELOP_SHOW=deleteyes): answer the Delete question with yes.
     delete_test_yes: bool,
+    /// Asked before an Auto look goes on several photos of which some are edited.
+    look_ask: Option<LookAsk>,
     /// Quick rating: its window, the ticks chosen, and what the last run added (for Undo).
     quick: Option<quick::Window>,
     quick_choices: quick::Choices,
@@ -1776,6 +1815,7 @@ impl App {
             delete_ask: None,
             delete_note: None,
             delete_test_yes: false,
+            look_ask: None,
             quick: None,
             quick_choices: quick::Choices::default(),
             quick_undo: None,
@@ -2852,210 +2892,32 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Render the open photo small (long side `long`) with the current settings, as 8-bit RGB.
-    fn render_small(&mut self, long: u32) -> Option<(Vec<u8>, usize, usize)> {
-        self.sync_profile();
-        let loaded = self.loaded.as_ref()?;
-        let (width, height) = self.output_size(loaded);
-        let (w, h) = autowb::probe_size(width, height, long);
-        self.sync_heal();
-        let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
-        let rs = &self.render_state;
-        let renderer = rs.renderer.read();
-        let rgb16 = renderer.callback_resources.get::<ImageRenderer>()?.render_full(&rs.device, &rs.queue, &uniforms, w, h, self.crop_region()).ok()?;
-        Some((rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect(), w as usize, h as usize))
-    }
-
-    /// The sliders an Auto look sets, in the order of `looks::Values`.
-    fn look_sliders(&self) -> looks::Values {
-        let a = &self.adjust;
-        let shot = self.loaded.as_ref().map_or(a.kelvin, |l| l.color.as_shot_kelvin);
-        let [texture, clarity, dehaze] = self.presence;
-        [
-            a.exposure,
-            (CONTRAST_UNITS * a.contrast.max(0.01).log2()).clamp(-100.0, 100.0),
-            a.highlights,
-            a.shadows,
-            a.whites,
-            a.blacks,
-            a.vibrance,
-            a.saturation,
-            texture,
-            clarity,
-            dehaze,
-            1e6 / a.kelvin.max(1.0) - 1e6 / shot.max(1.0),
-            self.tint,
-            self.sharpen[4],
-        ]
-    }
-
-    fn set_look_sliders(&mut self, v: looks::Values) {
-        let shot = self.loaded.as_ref().map_or(self.adjust.kelvin, |l| l.color.as_shot_kelvin);
-        let a = &mut self.adjust;
-        a.exposure = v[looks::EXPOSURE];
-        a.contrast = (v[looks::CONTRAST] / CONTRAST_UNITS).exp2();
-        [a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation] = [v[2], v[3], v[4], v[5], v[6], v[7]];
-        self.presence = [v[looks::TEXTURE], v[looks::CLARITY], v[looks::DEHAZE]];
-        // The camera's own temperature comes back exactly.
-        let warmth = v[looks::WARMTH];
-        let kelvin = if warmth.abs() < 0.05 { shot } else { (1e6 / (1e6 / shot.max(1.0) + warmth).max(1.0)).clamp(color::KELVIN_MIN, color::KELVIN_MAX) };
-        if (kelvin - a.kelvin).abs() > 0.5 || warmth.abs() < 0.05 && kelvin != a.kelvin {
-            a.kelvin = kelvin;
-            self.render_key = None;
-        }
-        self.tint = if v[looks::TINT].abs() < 1e-3 { 0.0 } else { v[looks::TINT] };
-        self.sharpen[4] = v[looks::LUMINANCE_NOISE].max(0.0);
-    }
-
-    /// The histogram of the open photo with these Auto values on top of `base`.
-    /// The faces' skin level on screen (0..255) with these Auto values on top of `base`; None
-    /// when no face's skin can be read.
-    fn look_skin(&mut self, base: &looks::Values, v: &looks::Values) -> Option<f32> {
-        self.set_look_sliders(std::array::from_fn(|i| if i < looks::REPLACED { v[i] } else { base[i] + v[i] }));
-        let (rgb, w, h) = self.render_small(800)?;
-        skin::read(&rgb, w, h).ok().map(|r| looks::level_from_linear(r.brightness))
-    }
-
-    fn look_histogram(&mut self, base: &looks::Values, v: &looks::Values) -> Option<looks::Histogram> {
-        self.set_look_sliders(std::array::from_fn(|i| if i < looks::REPLACED { v[i] } else { base[i] + v[i] }));
-        let (rgb, _, _) = self.render_small(512)?;
-        looks::Histogram::new(&rgb)
-    }
-
-    /// Noise of the open photo with its current settings, from patches across it at full size.
-    fn look_noise(&mut self) -> f32 {
-        const PATCH: u32 = 130;
-        self.sync_profile();
-        let Some(loaded) = self.loaded.as_ref() else { return 0.0 };
-        let (width, height) = self.output_size(loaded);
-        if width < 4 * PATCH || height < 4 * PATCH {
-            return 0.0;
-        }
-        self.sync_heal();
-        let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
-        let c = self.crop_region();
-        let (pw, ph) = (PATCH as f32 / width as f32, PATCH as f32 / height as f32);
-        let rs = &self.render_state;
-        let renderer = rs.renderer.read();
-        let Some(res) = renderer.callback_resources.get::<ImageRenderer>() else { return 0.0 };
-        let mut blocks = Vec::new();
-        for row in 0..4 {
-            for column in 0..5 {
-                let (x, y) = ((column as f32 + 0.5) / 5.0 - pw / 2.0, (row as f32 + 0.5) / 4.0 - ph / 2.0);
-                let region = [c[0] + x * c[2], c[1] + y * c[3], pw * c[2], ph * c[3]];
-                if let Ok(rgb16) = res.render_full(&rs.device, &rs.queue, &uniforms, PATCH, PATCH, region) {
-                    let rgb: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
-                    looks::patch_noise(&rgb, PATCH as usize, &mut blocks);
-                }
-            }
-        }
-        looks::noise(blocks)
-    }
-
     /// Take the Auto look off: the Tone sliders, Vibrance and Saturation go to zero, the others
     /// back to what they were.
     fn remove_look(&mut self) {
-        let Some(mut active) = self.look.take() else { return };
-        self.take_look_curve(&active);
-        let mut off = active.with_strength(0.0, self.look_sliders());
-        off[..looks::REPLACED].fill(0.0);
-        self.set_look_sliders(off);
+        let Some(active) = self.look.take() else { return };
+        auto::take_off(active, self);
+        self.render_key = None;
         if active.denoised && self.denoise {
             self.denoise_override = Some(false);
             self.reload = true;
         }
     }
 
-    /// Take off the tone curve a look set, unless it was changed by hand since.
-    fn take_look_curve(&mut self, active: &looks::Active) {
-        if active.curve_points().is_some_and(|c| c == self.curve) {
-            self.curve = tone::identity_curve();
-        }
-    }
-
-    /// Whether the point curve leaves every tone as it is (nothing set by hand).
-    fn curve_is_straight(&self) -> bool {
-        self.curve.iter().all(|p| (p[0] - p[1]).abs() < 1e-4)
-    }
-
-    /// Put an Auto look on the open photo (see looks.rs for the steps).
+    /// Put an Auto look on the open photo (see auto.rs for the steps).
     fn apply_look(&mut self, look: looks::Look, strength: f32) {
         if self.loading.is_some() || self.loaded.is_none() {
             return;
         }
-        let started = Instant::now();
-        let before = self.look_sliders();
-        // AI Denoise that Auto switched on for another look stays on.
-        let mut denoised = false;
-        if let Some(mut old) = self.look.take() {
-            denoised = old.denoised && self.denoise;
-            self.take_look_curve(&old);
-            let off = old.with_strength(0.0, before);
-            self.set_look_sliders(off);
-        }
-        let mut base = self.look_sliders();
-        base[..looks::REPLACED].fill(0.0);
-        let Some(opened) = self.look_histogram(&base, &[0.0; looks::COUNT]) else {
-            self.set_look_sliders(before);
-            return;
-        };
-        // 1 to 3. The bulk of the picture to the middle, whites right, blacks left.
-        let mut v = looks::tones(look, &opened, &mut |v| self.look_histogram(&base, v));
-        let set = self.look_histogram(&base, &v).unwrap_or_else(|| opened.clone());
-        // 4. White balance, unless it was set by hand, and only with enough to go by. Measured on
-        // the photo as it was opened, and only part of the way, so warm light stays warm.
-        let mut subject = looks::Subject::default();
-        let untouched = base[looks::WARMTH].abs() < 0.5 && base[looks::TINT].abs() < 0.5;
-        self.look_histogram(&base, &[0.0; looks::COUNT]);
-        if untouched {
-            let note = self.auto_wb_note.take();
-            if let Some(wb) = self.auto_white_balance(false) {
-                subject.faces = wb.before.skin.is_some_and(|s| s.off.abs() < 25.0);
-                if wb.check.is_empty() && wb.method != autowb::Method::Unchanged {
-                    let found = self.look_sliders();
-                    v[looks::WARMTH] = (found[looks::WARMTH] * 0.6).clamp(-40.0, 40.0);
-                    v[looks::TINT] = (found[looks::TINT] * 0.6).clamp(-12.0, 12.0);
-                }
-            }
-            self.auto_wb_note = note;
-        } else if let Some((rgb, w, h)) = self.render_small(800) {
-            subject.faces = skin::read(&rgb, w, h).is_ok_and(|s| s.off.abs() < 25.0);
-        }
-        // 5. Noise, as it shows with these tones; then colour and detail.
-        self.look_histogram(&base, &v);
-        subject.noise = self.look_noise();
-        subject.ai_denoise = self.can_denoise || self.denoise;
-        looks::finish(look, &mut v, &opened, &set, &subject);
-        // 6. Both ends once more.
-        looks::trim(look, &mut v, &opened, &mut |v| self.look_histogram(&base, v));
-        if self.pending_export.is_some() {
-            eprintln!("auto: {:.2}s faces {} noise {:.2} denoise {} values {:?}", started.elapsed().as_secs_f32(), subject.faces, subject.noise, subject.ai_denoise && subject.noise >= looks::NOISY, v);
-        }
-        if subject.noise >= looks::NOISY && subject.ai_denoise && !self.denoise {
-            denoised = true;
+        let was = self.look.take();
+        let denoise = auto::Denoise { can: self.can_denoise, on: self.denoise };
+        self.look = auto::put_on(look, strength, was, denoise, self);
+        self.render_key = None;
+        self.sync_profile();
+        if self.look.is_some_and(|l| l.denoised) && !self.denoise {
             self.denoise_override = Some(true);
             self.reload = true;
         }
-        // 7. De-log with faces: skin no brighter than looks::skin_top (Whites, then Highlights,
-        // come down until it isn't).
-        let mut skin = None;
-        if look == looks::Look::DeLog && subject.faces {
-            looks::delog_skin(&mut v, &mut |v| self.look_skin(&base, v));
-            skin = self.look_skin(&base, &v);
-        }
-        // 8. De-log: where its sliders ran out before the picture had an ordinary spread, a tone
-        // curve takes it further (from the histogram with the sliders set, and the skin's level;
-        // see looks::delog_curve). Not over a curve set by hand.
-        let curve = if look == looks::Look::DeLog && self.curve_is_straight() { self.look_histogram(&base, &v).and_then(|h| looks::delog_curve(&h, skin)) } else { None };
-        let full: looks::Values = std::array::from_fn(|i| if i < looks::REPLACED { v[i] } else { base[i] + v[i] });
-        let mut active = looks::Active { look, values: v, strength: 100.0, denoised, curve };
-        let set = if strength < 100.0 { active.with_strength(strength, full) } else { full };
-        self.set_look_sliders(set);
-        if let Some(points) = active.curve_points() {
-            self.curve = points;
-        }
-        self.sync_profile();
-        self.look = Some(active);
     }
 
     /// The Auto section: a button for each look, and how strongly the picked one is applied.
@@ -3086,7 +2948,7 @@ impl App {
             }
         });
         match picked {
-            Some((look, _)) if several => self.start_look_batch(look, targets),
+            Some((look, _)) if several => self.ask_look_batch(look, targets),
             Some((_, true)) => self.remove_look(),
             Some((look, false)) => self.apply_look(look, 100.0),
             None => {}
@@ -3095,29 +2957,11 @@ impl App {
             ui.add_space(8.0);
             let mut strength = active.strength;
             if ui::pro_slider(ui, "Strength", &mut strength, 0.0..=100.0, 100.0, "", theme::ACCENT) {
-                // The look's tone curve follows Strength too, unless it was changed by hand.
-                let curve_ours = active.curve_points().is_some_and(|c| c == self.curve);
-                let set = active.with_strength(strength, self.look_sliders());
-                self.set_look_sliders(set);
-                if curve_ours {
-                    self.curve = active.curve_points().unwrap_or_else(tone::identity_curve);
-                }
+                auto::set_strength(&mut active, strength, self);
+                self.render_key = None;
                 self.look = Some(active);
             }
         }
-    }
-
-    /// Render the open photo at this temperature and tint, with exposure shifted by `shift`
-    /// for the measurement only, and measure skin and neutral areas (for autowb.rs).
-    fn wb_probe(&mut self, kelvin: f32, tint: f32, shift: f32) -> autowb::Probe {
-        let exposure = self.adjust.exposure;
-        self.adjust.kelvin = kelvin;
-        self.tint = tint;
-        self.adjust.exposure = (exposure + shift).clamp(-5.0, 5.0);
-        let picture = self.render_small(800);
-        self.adjust.exposure = exposure;
-        let Some((rgb, w, h)) = picture else { return autowb::Probe::default() };
-        autowb::probe(&rgb, w, h)
     }
 
     /// Auto white balance for the open photo (see autowb.rs): sets temperature (and, without
@@ -3126,16 +2970,7 @@ impl App {
         if self.loaded.is_none() || self.loading.is_some() {
             return None;
         }
-        // Always from the camera's own white balance, so the answer does not depend on where
-        // the sliders happen to be (a photo already pushed far off has nothing left to measure).
-        let kelvin = self.loaded.as_ref().map_or(self.adjust.kelvin, |l| l.color.as_shot_kelvin);
-        let tint = 0.0;
-        let outcome = match skin_only {
-            false => autowb::solve(kelvin, tint, |k, t, s| self.wb_probe(k, t, s)),
-            true => autowb::solve_skin(kelvin, tint, |k, t, s| self.wb_probe(k, t, s)),
-        };
-        self.adjust.kelvin = outcome.kelvin;
-        self.tint = outcome.tint;
+        let outcome = auto::white_balance(self, skin_only);
         self.render_key = None;
         self.sync_profile();
         let temp = self.loaded.as_ref().map_or_else(|| format!("{:.0} K", outcome.kelvin), |l| temperature_text(&l.color, outcome.kelvin));
@@ -4244,6 +4079,50 @@ impl App {
         }
     }
 
+    /// Put an Auto look on several photos, asking first what to do with those already edited.
+    fn ask_look_batch(&mut self, look: looks::Look, photos: Vec<PathBuf>) {
+        // (Settings back at the photo's own are not kept, so what is kept is an edit.)
+        let edited: std::collections::HashSet<_> = photos
+            .iter()
+            .filter(|p| {
+                self.store.read_folder_of(p);
+                self.store.contains(p) || !self.store.versions(p).is_empty()
+            })
+            .cloned()
+            .collect();
+        if edited.is_empty() {
+            self.start_look_batch(look, photos);
+        } else {
+            self.look_ask = Some(LookAsk { look, photos, edited, replace: false });
+        }
+    }
+
+    fn look_ask_window(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &mut self.look_ask else { return };
+        let words = develop_engine::look_run::already_edited(ask.edited.len() as u32, ask.photos.len() as u32);
+        let (Some(words), Some((_, name, _))) = (words, looks::LOOKS.iter().find(|l| l.0 == ask.look)) else { return };
+        let left = ask.photos.len() - if ask.replace { 0 } else { ask.edited.len() };
+        let (mut go, mut cancel) = (false, false);
+        egui::Window::new(format!("Auto: {name}")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(words.question);
+            ui.add_space(6.0);
+            ui.radio_value(&mut ask.replace, false, words.skip);
+            ui.radio_value(&mut ask.replace, true, words.replace);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let what = if left == 1 { "Put it on 1 photo".to_owned() } else { format!("Put it on {left} photos") };
+                go = ui.add_enabled_ui(left > 0, |ui| ui::button(ui, &what, egui::vec2(0.0, 28.0), ui::Look::primary(), theme::font(12.5), None)).inner.clicked();
+                cancel = ui::button(ui, "Cancel", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if go || cancel {
+            let Some(ask) = self.look_ask.take().filter(|_| go) else { return };
+            self.start_look_batch(ask.look, ask.photos.into_iter().filter(|p| ask.replace || !ask.edited.contains(p)).collect());
+        }
+    }
+
     /// Put an Auto look on several photos: each is opened in turn, worked out and saved, and the
     /// photo that was open comes back at the end.
     fn start_look_batch(&mut self, look: looks::Look, targets: Vec<PathBuf>) {
@@ -4785,7 +4664,7 @@ impl App {
         let auto_denoised = back && self.denoise && self.look.is_some_and(|l| l.denoised);
         self.restore_snapshot(&target);
         // Back to before an Auto look: the AI Denoise it switched on goes as well.
-        if auto_denoised && self.look_sliders()[..looks::REPLACED].iter().all(|v| v.abs() < 1e-3) {
+        if auto_denoised && auto::sliders(self)[..looks::REPLACED].iter().all(|v| v.abs() < 1e-3) {
             self.denoise_override = Some(false);
             self.reload = true;
         }
@@ -10779,6 +10658,12 @@ impl App {
                 self.new_mask();
                 self.set_mask_tool(true);
             }
+            // "lookask": Auto > Neutral on every photo of the folder.
+            if show.contains("lookask") {
+                let mut photos: Vec<PathBuf> = path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| develop_engine::files::is_supported(p)).collect();
+                photos.sort();
+                self.ask_look_batch(looks::LOOKS[0].0, photos);
+            }
             // "delete": the Delete question for the open photo; "deleteyes" answers it, for tests.
             if show.contains("delete") {
                 self.delete_ask = Some(vec![path.clone()]);
@@ -10788,6 +10673,7 @@ impl App {
         self.quick_windows(ctx);
         self.sharing_window(ctx);
         self.delete_window(ctx);
+        self.look_ask_window(ctx);
         self.poll_export(ctx);
         self.advance_batch(ctx);
         if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {
@@ -10831,7 +10717,7 @@ impl App {
                 if let Some((look, _, _)) = n.checked_sub(1).and_then(|i| looks::LOOKS.get(i)) {
                     self.apply_look(*look, strength);
                     if self.pending_export.is_some() {
-                        eprintln!("look {look:?} {:?}", self.look_sliders());
+                        eprintln!("look {look:?} {:?}", auto::sliders(self));
                     }
                 }
             }

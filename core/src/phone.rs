@@ -172,6 +172,11 @@ pub fn saved(settings: &Settings) -> Result<Saved, EditsError> {
     dvlp::parse_line(&format!("photo\t{}", to_fields(settings)?)).map(|(_, saved)| saved).ok_or(EditsError::NotAnEditFile)
 }
 
+/// `saved` by name: `settings` with what the engine changed in it.
+pub fn settings(saved: &Saved, newer: Vec<String>) -> Settings {
+    by_name(saved, newer)
+}
+
 /// Text that stays within its place in the file.
 fn one_line(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")

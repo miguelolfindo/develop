@@ -13,6 +13,14 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
 - Heal: `add_spot` for a tap or a stroke (it chooses where to copy from), `touch` for what a
   finger is on, `move_spot` for a drag, `spot_outlines` to draw over the photo, and `spot_looks`,
   `change_spot` and `remove_spot`. Each takes the `spots` setting and gives the whole new one back.
+- Auto: `auto_looks` for the looks to show, `put_look_on` to work one out for the open photo,
+  `set_look_strength` and `take_look_off`. They are the computer's looks, worked out the same way.
+  Faces are found with the model in `../models` (YuNet, MIT), which is built into the library. AI
+  Denoise stays on the computer.
+- Auto on several photos: `already_edited` for the question to ask, `is_edited` for one photo, and
+  `LookRun` for the run itself: which photo is next, which to leave alone, stopping and going on after
+  the app was closed, and what to say at the end. The order of the calls is at the top of
+  `../core/src/look_run.rs`.
 - `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
   search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
 
@@ -56,7 +64,8 @@ your `.cargo` folder and for this project's, with the character 0x1F between the
 a simulator; compare the pictures it makes. Graphics chips round differently, so a few pixels at sharp
 edges differ by several levels; the overall colour must not. `examples/compare.rs` compares a raw drawn
 as the desktop does with its working copy drawn as a phone does. `examples/slide.rs` times a dragged
-slider.
+slider. `examples/looks.rs` puts each Auto look on a raw and on its working copy, and says how far
+the two are apart.
 
 ## Lens profiles
 
