@@ -1,12 +1,17 @@
-//! Photos sent to the server, from phones and from computers, into the one upload folder the
-//! user picks on the setup page. That folder is the only place the server writes in the
+//! Photos sent to the server, from phones and from computers, into the one folder the user picks
+//! on the setup page: a folder just for uploads, or (`library`) a folder of the library itself, so
+//! that new photos land among the others. That folder is the only place the server writes in the
 //! library. The filing rules (a pattern such as "{year}/{month}") are the user's own and shared
-//! by every device; the server does all the filing, so the rules live in one place.
+//! by every device, except those given a rule of their own; the server does all the filing, so the
+//! rules live in one place.
 //!
-//! Safety: nothing is ever overwritten. A file is written beside its target as a hidden
+//! Safety: the server only adds photos. Nothing is ever overwritten, changed or moved. A file is written beside its target as a hidden
 //! temporary file and renamed once complete, so nobody sees half a photo. The same name with
-//! the same bytes is "already" there; the same name with other bytes is saved as "name (2)".
+//! the same bytes is "already" there; the same name with other bytes is saved as "name (2)", and
+//! the raw and the JPEG of one shot get the same number. Filed into the library, a photo that is
+//! already anywhere in it is not saved again.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +47,34 @@ pub struct Settings {
     pub pattern: Option<String>,
     #[serde(default)]
     pub no_date: NoDate,
+    /// `folder` is the user's library rather than a folder for uploads: a photo that is already
+    /// anywhere in the library is not saved again.
+    #[serde(default)]
+    pub library: bool,
+    /// Rules of their own, by device.
+    #[serde(default)]
+    pub own: BTreeMap<String, Own>,
+}
+
+/// One device's own rules, in place of the shared ones.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Own {
+    /// The device's name, to show.
+    pub name: String,
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub no_date: NoDate,
+}
+
+impl Settings {
+    /// The settings as they are for this device.
+    pub fn of(&self, device: &str) -> Settings {
+        let mut s = self.clone();
+        if let Some(own) = self.own.get(device) {
+            (s.pattern, s.no_date) = (own.pattern.clone(), own.no_date.clone());
+        }
+        s
+    }
 }
 
 pub fn load(data: &Path) -> Settings {
@@ -127,6 +160,104 @@ pub fn file_name(file: &str) -> Option<String> {
     (!name.is_empty() && name.contains('.')).then_some(name)
 }
 
+/// When the photo was taken, as its file says.
+fn date_of(path: &Path) -> Option<String> {
+    files::date_from_head(path).or_else(|| files::tiff_info(path).and_then(|i| i.date))
+}
+
+/// A time to the second, however it is written ("2026:07:01 14:03:00", "2026-07-01T14:03:00").
+pub fn second(date: &str) -> Option<String> {
+    let digits: String = date.chars().filter(char::is_ascii_digit).take(14).collect();
+    (digits.len() == 14 && ymd(date).is_some()).then_some(digits)
+}
+
+/// What the library's list knows of a photo, to find one that is already there.
+pub struct Known<'a> {
+    pub path: &'a str,
+    pub bytes: u64,
+    pub taken: &'a str,
+}
+
+/// Where in the library this photo may already be: the same size, and the same time or, when that
+/// isn't known, the same name. (Many cameras make every raw the same size.)
+pub fn alike<'a>(photos: impl Iterator<Item = Known<'a>>, file: &str, bytes: u64, taken: Option<&str>) -> Vec<String> {
+    let taken = taken.and_then(second);
+    photos
+        .filter(|p| p.bytes == bytes)
+        .filter(|p| match (second(p.taken), &taken) {
+            (Some(a), Some(b)) => a == *b,
+            _ => p.path.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(file)),
+        })
+        .map(|p| p.path.to_owned())
+        .collect()
+}
+
+/// The names in a folder that a photo saved as `file` would clash with: the photo itself, written
+/// with other capitals too, and an edit file left behind by another photo, whose edits it would get.
+/// `others`: photos of the same name but another kind (the raw beside a JPEG).
+struct Beside {
+    same: Vec<String>,
+    edits: bool,
+    others: Vec<String>,
+}
+
+fn beside(names: &[String], file: &str) -> Beside {
+    let stem = |f: &str| f.rsplit_once('.').map_or(f, |(s, _)| s).to_lowercase();
+    let (lower, ours) = (file.to_lowercase(), stem(file));
+    let edits = develop_engine::dvlp::sidecar_path(Path::new(file)).to_string_lossy().to_lowercase();
+    Beside {
+        same: names.iter().filter(|n| n.to_lowercase() == lower).cloned().collect(),
+        edits: names.iter().any(|n| n.to_lowercase() == edits),
+        others: names.iter().filter(|n| n.to_lowercase() != lower && stem(n) == ours && is_photo(n)).cloned().collect(),
+    }
+}
+
+/// What the server makes belongs to whoever owns the folder it is in, not to the server (which
+/// often runs as the system's administrator): the user can go on changing it.
+fn hand_over(path: &Path, like: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(like) {
+            let _ = std::os::unix::fs::chown(path, Some(m.uid()), Some(m.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, like);
+}
+
+/// Make the folder `rel` inside `root`, whose existing folders are used whatever their capitals.
+fn make_folder(root: &Path, rel: &str) -> std::io::Result<(PathBuf, String)> {
+    let (mut dir, mut shown) = (root.to_path_buf(), Vec::new());
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        let there = std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.eq_ignore_ascii_case(part)).collect::<Vec<_>>();
+        let name = if there.iter().any(|n| n == part) { part.to_owned() } else { there.into_iter().next().unwrap_or_else(|| part.to_owned()) };
+        let next = dir.join(&name);
+        if !next.is_dir() {
+            std::fs::create_dir(&next).or_else(|e| if next.is_dir() { Ok(()) } else { Err(e) })?;
+            hand_over(&next, &dir);
+        }
+        dir = next;
+        shown.push(name);
+    }
+    Ok((dir, shown.join("/")))
+}
+
+/// Give the finished file its name, unless something has it: false then.
+fn put(part: &Path, path: &Path) -> std::io::Result<bool> {
+    // (A second name for the same file is refused when the name is taken; a rename would replace it.)
+    match std::fs::hard_link(part, path) {
+        Ok(()) => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        // This disk can't do that.
+        Err(_) => {}
+    }
+    if path.exists() {
+        return Ok(false);
+    }
+    std::fs::rename(part, path).map(|_| true)
+}
+
 /// Whether two files hold the same bytes.
 fn same_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
@@ -177,41 +308,51 @@ pub enum Saved {
 
 /// Save `bytes` as `file` into the upload folder (`root` is the upload folder on disk, `rel`
 /// its path in the library), filed by the rules. `taken` is used only when the photo itself
-/// records no capture date.
-pub fn save_upload(settings: &Settings, root: &Path, rel: &str, file: &str, name: &str, taken: Option<&str>, bytes: &[u8]) -> Result<Saved, String> {
+/// records no capture date. `find`: where in the library the photo may already be (its time, then
+/// each place's path in the library and on disk); asked only when filing into the library.
+pub fn save_upload(settings: &Settings, root: &Path, rel: &str, file: &str, name: &str, taken: Option<&str>, bytes: &[u8], find: &dyn Fn(Option<&str>) -> Vec<(String, PathBuf)>) -> Result<Saved, String> {
     let parts = root.join(PARTS);
     std::fs::create_dir_all(&parts).map_err(|e| e.to_string())?;
+    hand_over(&parts, root);
     // Written whole first, under the photo's own extension, so its date can be read.
     let ext = file.rsplit_once('.').map(|(_, e)| e).unwrap_or("bin");
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let part = parts.join(format!("{stamp}-{}.{ext}", std::process::id()));
     std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    let date = files::date_from_head(&part).or_else(|| files::tiff_info(&part).and_then(|i| i.date)).and_then(|d| ymd(&d)).or_else(|| taken.and_then(ymd));
-    let Ok(target_rel) = target(settings, date, name, file) else {
+    let when = date_of(&part).filter(|d| ymd(d).is_some()).or_else(|| taken.map(str::to_owned));
+    if settings.library {
+        if let Some((there, _)) = find(when.as_deref()).into_iter().find(|(_, path)| same_bytes(path, &part)) {
+            let _ = std::fs::remove_file(&part);
+            return Ok(Saved::Already(there));
+        }
+    }
+    let Ok(target_rel) = target(settings, when.as_deref().and_then(ymd), name, file) else {
         let _ = std::fs::remove_file(&part);
         return Ok(Saved::Skipped);
     };
     let (dir_rel, base) = target_rel.rsplit_once('/').map_or((String::new(), target_rel.clone()), |(d, b)| (d.to_owned(), b.to_owned()));
-    let dir = if dir_rel.is_empty() { root.to_path_buf() } else { root.join(&dir_rel) };
     let result = (|| {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut n = 1;
-        loop {
+        let (dir, dir_rel) = make_folder(root, &dir_rel).map_err(|e| e.to_string())?;
+        hand_over(&part, &dir);
+        let names: Vec<String> = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let shown = |f: &str| if dir_rel.is_empty() { format!("{rel}/{f}") } else { format!("{rel}/{dir_rel}/{f}") };
+        let ours = when.as_deref().and_then(second);
+        for n in 1.. {
             let candidate = if n == 1 { base.clone() } else { numbered(&base, n) };
-            let path = dir.join(&candidate);
-            let shown = if dir_rel.is_empty() { format!("{rel}/{candidate}") } else { format!("{rel}/{dir_rel}/{candidate}") };
-            if path.exists() {
-                if same_bytes(&path, &part) {
-                    return Ok(Saved::Already(shown));
-                }
-                n += 1;
+            let there = beside(&names, &candidate);
+            if let Some(same) = there.same.iter().find(|f| same_bytes(&dir.join(f), &part)) {
+                return Ok(Saved::Already(shown(same)));
+            }
+            // The raw or JPEG of another shot has this number: this photo isn't part of it.
+            let another = || there.others.iter().any(|f| matches!((date_of(&dir.join(f)).and_then(|d| second(&d)), &ours), (Some(a), Some(b)) if a != *b));
+            if !there.same.is_empty() || there.edits || another() {
                 continue;
             }
-            // Rename never replaces here: the name was just checked, and on Windows rename
-            // refuses an existing file anyway.
-            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-            return Ok(Saved::New(shown));
+            if put(&part, &dir.join(&candidate)).map_err(|e| e.to_string())? {
+                return Ok(Saved::New(shown(&candidate)));
+            }
         }
+        unreachable!("numbers don't run out")
     })();
     let _ = std::fs::remove_file(&part);
     result
@@ -256,7 +397,7 @@ mod tests {
     use super::*;
 
     fn rules(pattern: Option<&str>, action: &str, folder: Option<&str>) -> Settings {
-        Settings { folder: Some("Photos/Uploads".into()), pattern: pattern.map(Into::into), no_date: NoDate { action: action.into(), folder: folder.map(Into::into) } }
+        Settings { folder: Some("Photos/Uploads".into()), pattern: pattern.map(Into::into), no_date: NoDate { action: action.into(), folder: folder.map(Into::into) }, ..Default::default() }
     }
 
     #[test]
@@ -290,15 +431,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let s = rules(Some("{year}"), "folder", Some("No date"));
-        let first = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"one").unwrap();
+        let first = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"one", &|_| vec![]).unwrap();
         assert!(matches!(first, Saved::New(ref p) if p == "Up/2026/a.jpg"));
-        let again = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"one").unwrap();
+        let again = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"one", &|_| vec![]).unwrap();
         assert!(matches!(again, Saved::Already(ref p) if p == "Up/2026/a.jpg"));
-        let other = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"two").unwrap();
+        let other = save_upload(&s, &dir, "Up", "a.jpg", "", Some("2026-03-04T05:06:07"), b"two", &|_| vec![]).unwrap();
         assert!(matches!(other, Saved::New(ref p) if p == "Up/2026/a (2).jpg"));
         assert_eq!(std::fs::read(dir.join("2026/a.jpg")).unwrap(), b"one");
         let checked = already_sent(&s, &dir, &[("a.jpg".into(), 3, Some("2026-03-04T05:06:07".into()), String::new()), ("b.jpg".into(), 3, Some("2026-03-04T05:06:07".into()), String::new())]);
         assert_eq!(checked, vec![0]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("develop-upload-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A small JPEG that says when it was taken.
+    fn jpeg(taken: &str, more: u8) -> Vec<u8> {
+        // TIFF, little-endian: a pointer to the photo's own data, which holds DateTimeOriginal.
+        let mut t = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+        t.extend(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\0");
+        t.extend(taken.as_bytes());
+        t.push(0);
+        let mut j = b"\xff\xd8\xff\xe1".to_vec();
+        j.extend(((t.len() + 8) as u16).to_be_bytes());
+        j.extend(b"Exif\0\0");
+        j.extend(t);
+        j.extend([0xff, 0xfe, 0, 3, more, 0xff, 0xd9]);
+        j
+    }
+
+    #[test]
+    fn a_raw_and_its_jpeg_get_the_same_number() {
+        let dir = scratch("pairs");
+        let s = rules(Some("{year}/{month}"), "skip", None);
+        let save = |file: &str, taken: &str, more: u8| match save_upload(&s, &dir, "P", file, "", None, &jpeg(taken, more), &|_| vec![]).unwrap() {
+            Saved::New(p) => p,
+            Saved::Already(p) => format!("already {p}"),
+            Saved::Skipped => "skipped".into(),
+        };
+        // (The kind goes by the name; the date is read alike from these.)
+        let (one, two) = ("2026:03:04 05:06:07", "2026:03:09 10:11:12");
+        assert_eq!(save("IMG_1.JPG", one, 1), "P/2026/03/IMG_1.JPG");
+        assert_eq!(save("IMG_1.JPEG", one, 2), "P/2026/03/IMG_1.JPEG", "the same shot");
+        // Another shot with that name: both its files get the next number, whichever comes first.
+        assert_eq!(save("IMG_1.jpg", two, 3), "P/2026/03/IMG_1 (2).jpg");
+        assert_eq!(save("IMG_1.JPEG", two, 4), "P/2026/03/IMG_1 (2).JPEG");
+        assert_eq!(save("img_1.jpg", two, 3), "already P/2026/03/IMG_1 (2).jpg");
+        // An edit file left behind: the new photo must not get its edits.
+        std::fs::write(dir.join("2026/03/IMG_7.JPG.dvlp"), "x").unwrap();
+        assert_eq!(save("IMG_7.JPG", one, 5), "P/2026/03/IMG_7 (2).JPG");
+        assert_eq!(std::fs::read(dir.join("2026/03/IMG_1.JPG")).unwrap(), jpeg(one, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_already_in_the_library_is_not_saved_again() {
+        let dir = scratch("library");
+        std::fs::create_dir_all(dir.join("2026/03 Trip")).unwrap();
+        let bytes = jpeg("2026:03:04 05:06:07", 1);
+        std::fs::write(dir.join("2026/03 Trip/renamed.jpg"), &bytes).unwrap();
+        let find = |taken: Option<&str>| {
+            let known = [("P/2026/03 Trip/renamed.jpg", "2026:03:04 05:06:07"), ("P/other.jpg", "2026:03:05 05:06:07")];
+            let known = known.iter().map(|(path, taken)| Known { path, bytes: bytes.len() as u64, taken });
+            alike(known, "IMG_1.JPG", bytes.len() as u64, taken).into_iter().map(|p| (p.clone(), dir.join(&p[2..]))).collect::<Vec<_>>()
+        };
+        assert_eq!(find(Some("2026-03-04T05:06:07")).len(), 1);
+        assert!(find(None).is_empty(), "not the same name either");
+        let mut s = rules(Some("{year}/{month}"), "skip", None);
+        s.library = true;
+        assert!(matches!(save_upload(&s, &dir, "P", "IMG_1.JPG", "", None, &bytes, &find).unwrap(), Saved::Already(p) if p == "P/2026/03 Trip/renamed.jpg"));
+        assert!(!dir.join("2026/03").exists());
+        // As large and from the same second, but another picture: saved.
+        assert!(matches!(save_upload(&s, &dir, "P", "IMG_1.JPG", "", None, &jpeg("2026:03:04 05:06:07", 2), &find).unwrap(), Saved::New(p) if p == "P/2026/03/IMG_1.JPG"));
+        // Into a folder for uploads: only that folder is looked at.
+        s.library = false;
+        assert!(matches!(save_upload(&s, &dir, "P", "IMG_2.JPG", "", None, &bytes, &find).unwrap(), Saved::New(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_can_have_rules_of_its_own() {
+        let mut s = rules(Some("{year}/{month}"), "skip", None);
+        s.own.insert("a".into(), Own { name: "Ana's phone".into(), pattern: Some("{year}/{month} Ana".into()), no_date: NoDate { action: "folder".into(), folder: None } });
+        let day = ymd("2026:03:04 05:06:07");
+        assert_eq!(target(&s.of("a"), day, "", "x.jpg"), Ok("2026/03 Ana/x.jpg".into()));
+        assert_eq!(target(&s.of("b"), day, "", "x.jpg"), Ok("2026/03/x.jpg".into()));
+        assert_eq!(target(&s.of("a"), None, "", "x.jpg"), Ok("x.jpg".into()));
+        // Settings from before this are read as they were.
+        let old: Settings = serde_json::from_str(r#"{"folder":"Up","pattern":"{year}"}"#).unwrap();
+        assert!(!old.library && old.own.is_empty() && old.pattern.as_deref() == Some("{year}"));
     }
 }

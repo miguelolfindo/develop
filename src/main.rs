@@ -1493,7 +1493,9 @@ struct App {
     /// Connect to a server with a code: address, code, address away from home.
     connect_ask: Option<(String, String, String)>,
     /// Filing for uploads: pattern, and the folder for photos with no date (None: skip them).
-    filing_ask: Option<(String, Option<String>)>,
+    filing_ask: Option<(String, Option<String>, Option<bool>)>,
+    /// The filing window waits for the server's answer.
+    filing_wait: bool,
     /// What the last Find more or Undo did, shown for a few seconds.
     regroup_note: Option<(String, std::time::Instant)>,
     /// The last faces added (Find more) are kept, so it can be undone.
@@ -1821,6 +1823,7 @@ impl App {
             quick_undo: None,
             connect_ask: None,
             filing_ask: None,
+            filing_wait: false,
             dates_asked: None,
             move_plan: None,
             move_job: None,
@@ -6597,10 +6600,9 @@ impl App {
                     let (server, away) = paired.clone().unwrap_or_else(|| (joined.clone().unwrap_or_default(), String::new()));
                     self.connect_ask = Some((server, String::new(), away));
                 }
-                if ui::button(ui, "Filing…", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.0), None).on_hover_text("How photos sent to the server are filed into folders (the same for your phone)").clicked() {
+                if ui::button(ui, "Filing…", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.0), None).on_hover_text("How photos sent to the server are filed into folders").clicked() {
                     uploads::refresh_rules();
-                    let r = uploads::rules().unwrap_or_default();
-                    self.filing_ask = Some((r.pattern.unwrap_or_default(), r.no_date_folder));
+                    self.filing_wait = true;
                 }
             }
         });
@@ -6709,14 +6711,14 @@ impl App {
                         ui.label("The server has no upload folder yet. Choose one on the server's page, under Uploads, then try again.");
                     }
                     Some(r) if !r.writable => {
-                        ui.label("The server can't write to its upload folder. Its page, under Uploads, says how to give it one folder it may write to.");
+                        ui.label("The server can't write to its upload folder. Its page, under Uploads, says how to let it add photos there.");
                     }
                     Some(r) => {
                         let on_server = photos.iter().filter(|p| uploads::on_server(p)).count();
                         if on_server == photos.len() {
                             ui.label("These photos are on the server already: their folder is in the library there.");
                         } else {
-                            ui.label("Copies go to the server's upload folder. Your photos here stay as they are, and nothing on the server is replaced.");
+                            ui.label("Copies go to the server. Your photos here stay as they are, and nothing on the server is replaced.");
                             if on_server > 0 {
                                 ui.label(ui::dim(&format!("{on_server} of them are on the server already and are left out."), 11.5));
                             }
@@ -6804,12 +6806,30 @@ impl App {
                 *ask = (server, code, away);
             }
         }
-        if let Some((mut pattern, mut no_date)) = self.filing_ask.clone() {
+        if self.filing_wait {
+            if let Some(r) = uploads::rules() {
+                self.filing_wait = false;
+                self.filing_ask = Some((r.pattern.unwrap_or_default(), r.no_date_folder, r.own));
+            } else {
+                egui::Window::new("Filing photos sent to the server").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+                    ui.set_max_width(470.0);
+                    ui.label(uploads::note().unwrap_or_else(|| "Asking the server…".to_owned()));
+                    ui.add_space(10.0);
+                    if ui::button(ui, "Close", egui::vec2(90.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).clicked() {
+                        self.filing_wait = false;
+                    }
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+        }
+        if let Some((mut pattern, mut no_date, mut own)) = self.filing_ask.clone() {
             let (mut save, mut close) = (false, false);
             egui::Window::new("Filing photos sent to the server").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
                 ui.set_max_width(470.0);
                 let folder = uploads::rules().and_then(|r| r.folder).unwrap_or_else(|| "the upload folder (choose it on the server's page)".to_owned());
-                ui.label(format!("Photos go into {folder}, in folders made from each photo's capture date. Your phone uses the same filing."));
+                let library = uploads::rules().is_some_and(|r| r.library);
+                let (into, same) = (if library { format!("your library, {folder}") } else { folder }, if own.is_some() { "" } else { " Your phone uses the same filing." });
+                ui.label(format!("Photos go into {into}, in folders made from each photo's capture date.{same}"));
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for (label, value) in [("No folders", ""), ("Year", "{year}"), ("Year / month", "{year}/{month}"), ("Year / month / day", "{year}/{month}/{day}"), ("Year / month / name", "{year}/{month}/{name}")] {
@@ -6821,9 +6841,17 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Folders");
-                    ui.add(egui::TextEdit::singleline(&mut pattern).hint_text("straight into the upload folder").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut pattern).hint_text("straight into that folder").desired_width(260.0));
                 });
                 ui.label(ui::dim("Use {year}, {month}, {day} and {name} (the name you give each batch), with your own folder names between slashes.", 11.0));
+                if let Some(own) = &mut own {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("This filing is for");
+                        ui.radio_value(own, false, "Everyone").on_hover_text("Every phone and computer that has no filing of its own");
+                        ui.radio_value(own, true, "Only this computer");
+                    });
+                }
                 ui.add_space(8.0);
                 let mut into = no_date.is_some();
                 ui.horizontal(|ui| {
@@ -6850,12 +6878,12 @@ impl App {
             });
             if save {
                 let pattern = Some(pattern.trim().to_owned()).filter(|p| !p.is_empty());
-                uploads::save_rules(pattern, no_date.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()));
+                uploads::save_rules(pattern, no_date.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()), own);
                 self.filing_ask = None;
             } else if close {
                 self.filing_ask = None;
             } else {
-                self.filing_ask = Some((pattern, no_date));
+                self.filing_ask = Some((pattern, no_date, own));
             }
         }
     }

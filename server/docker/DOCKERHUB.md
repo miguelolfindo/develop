@@ -4,11 +4,11 @@ The file-server side of [Develop](https://github.com/miguelolfindo/develop), a f
 editor. It runs on the file server (NAS) that holds your photos and makes small copies of your
 raws so Develop on your phone can show and edit them quickly. It keeps the edits made on the
 phone, and computers at home with Develop help make the copies while you're not using them.
-Photos sent from your phone or computer go into one upload folder you choose, filed by date
-if you like.
+Photos sent from your phone or computer go into one upload folder you choose, or straight into
+your library, filed by date if you like.
 
-Your photos are only ever read, apart from that one upload folder, and nothing is ever
-overwritten.
+The server only reads your photos. It adds new ones only where you let it, and never changes,
+overwrites or removes any.
 
 ## Run it
 
@@ -16,7 +16,8 @@ On a Synology, in **Container Manager**: **Registry**, search for `develop-serve
 it, then **Image → Run**:
 
 - **Network:** choose **Use the same network as Docker Host**, so computers at home find it.
-- **Volume settings:** add each folder with photos (tick **Read-only**), mounted anywhere, for
+- **Volume settings:** add each folder with photos (tick **Read-only**, unless uploads are to go
+  straight among them), mounted anywhere, for
   example `/photos`. Optionally add a folder for the server's own data at `/data`, and a
   folder for uploads (not read-only), for example `/uploads`.
 

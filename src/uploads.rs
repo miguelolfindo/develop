@@ -45,6 +45,10 @@ pub struct Rules {
     pub pattern: Option<String>,
     /// None: photos with no date are skipped; Some: they go into this folder.
     pub no_date_folder: Option<String>,
+    /// Filed straight into the library, not into a folder for uploads.
+    pub library: bool,
+    /// These are this computer's own rules; None when the server is too old to have such.
+    pub own: Option<bool>,
 }
 
 #[derive(Default)]
@@ -65,7 +69,7 @@ struct State {
 enum Job {
     Send(Vec<PathBuf>, String),
     Rules,
-    SaveRules(Option<String>, Option<String>),
+    SaveRules(Option<String>, Option<String>, Option<bool>),
     Preview(String, PathBuf),
     Pair(String, String, String),
 }
@@ -175,12 +179,19 @@ pub fn send(paths: Vec<PathBuf>, name: String) {
     let _ = worker().send(Job::Send(paths, name));
 }
 
+/// Ask the server for its settings; `rules` has none until it answers, so that old ones are never
+/// shown, or saved, as if they were the server's.
 pub fn refresh_rules() {
+    {
+        let mut s = state().lock().unwrap();
+        (s.rules, s.note) = (None, None);
+    }
     let _ = worker().send(Job::Rules);
 }
 
-pub fn save_rules(pattern: Option<String>, no_date_folder: Option<String>) {
-    let _ = worker().send(Job::SaveRules(pattern, no_date_folder));
+/// `own`: only for this computer, or for everyone (None: an older server, where all share them).
+pub fn save_rules(pattern: Option<String>, no_date_folder: Option<String>, own: Option<bool>) {
+    let _ = worker().send(Job::SaveRules(pattern, no_date_folder, own));
 }
 
 /// Ask the server where this photo would go with this batch name (answer in `preview`).
@@ -238,6 +249,8 @@ fn reach() -> Result<((String, &'static str, String), Rules), String> {
                     writable: v["writable"].as_bool().unwrap_or(false),
                     pattern: v["pattern"].as_str().map(str::to_owned),
                     no_date_folder: (v["no_date"]["action"] == "folder").then(|| v["no_date"]["folder"].as_str().unwrap_or("").to_owned()),
+                    library: v["library"].as_bool().unwrap_or(false),
+                    own: v["own"].as_bool(),
                 };
                 state().lock().unwrap().rules = Some(rules.clone());
                 return Ok((link, rules));
@@ -268,13 +281,16 @@ fn iso(date: &str) -> Option<String> {
 fn run(job: Job) {
     match job {
         Job::Rules => set_note(reach().err()),
-        Job::SaveRules(pattern, no_date_folder) => {
+        Job::SaveRules(pattern, no_date_folder, own) => {
             let result = reach().and_then(|(link, _)| {
                 let no_date = match &no_date_folder {
                     Some(f) => serde_json::json!({ "action": "folder", "folder": f }),
                     None => serde_json::json!({ "action": "skip" }),
                 };
-                let body = serde_json::json!({ "pattern": pattern, "no_date": no_date });
+                let mut body = serde_json::json!({ "pattern": pattern, "no_date": no_date });
+                if let Some(own) = own {
+                    body["own"] = own.into();
+                }
                 let r = agent(15).put(format!("{}/v1/uploads/rules", link.0)).header(link.1, &link.2).send(serde_json::to_vec(&body).unwrap_or_default()).map_err(|e| e.to_string())?;
                 match answer(r) {
                     (200, _) => Ok(()),

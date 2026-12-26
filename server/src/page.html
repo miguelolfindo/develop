@@ -133,7 +133,7 @@ footer{color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-
 <div class="card"><h3>Phone copies to keep</h3><div class="choices" id="keep" role="group" aria-label="Phone copies to keep"></div><div id="limit"></div></div>
 <div class="card"><h3>Work this machine does</h3><div class="choices" id="own" role="group" aria-label="Phone copies this machine makes"></div>
 <div class="pair"><span>Small thumbnails</span><span>This machine</span></div><div class="pair"><span>Quick rating</span><span>Your computers</span></div></div>
-<div class="card"><h3>Uploads</h3><p class="dim">Photos sent from your phones and computers go into one folder. It is the only one of your folders the server writes to.</p><div id="uploads" class="choices"></div></div>
+<div class="card"><h3>Uploads</h3><p class="dim">Photos sent from your phones and computers go into the folder you choose here, or straight into your library by your own rule. The server adds photos only there, and never changes or removes any.</p><div id="uploads" class="choices"></div></div>
 <div class="card"><h3>Automatic keywords</h3><div id="words" class="choices"></div>
 <details id="ownwords" hidden><summary>Words to look for</summary><p class="dim small" style="margin:8px 0">One word or short phrase a line. A list of your own replaces the built-in one, and all photos are looked at again. How sure the words are was tried with the built-in list.</p><textarea id="wordlist" rows="10" aria-label="Words to look for" style="width:100%;box-sizing:border-box;background:#141518;color:inherit;border:1px solid #2c2d31;border-radius:8px;padding:8px;font:inherit;font-size:14px"></textarea><div class="row" style="margin-top:8px"><button data-do="words-list">Save words</button><button class="bare" data-do="words-builtin">Use the built-in list</button></div></details></div>
 <div class="card"><h3>Away from home</h3><div id="remote" class="choices"></div></div>
@@ -255,9 +255,21 @@ function uploads(u){
  const all=[...new Set(f.tree.flatMap(t=>[t.path,...t.folders]))],at=all.find(p=>p===u.folder||nice(p)===u.folder);
  if(u.folder&&!at)all.push(u.folder);
  const filed=u.pattern?esc(nice(u.folder||'')+'/'+u.pattern):'Straight into the folder';
- put('uploads','<div class="pair"><span>Folder</span><span>'+(u.folder?esc(nice(at||u.folder)):'Not chosen: uploads are off')+'</span></div>'+(u.folder?'<div class="pair"><span>Filed as</span><span>'+filed+'</span></div><div class="pair"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'Into '+esc(u.no_date.folder||'the folder'):'Not uploaded')+'</span></div>':'')
- +(u.folder&&!u.writable&&s.on_computer?'<p class="warn">Develop can\'t write to this folder. Check that you may add files to it, or choose another.</p>':u.folder&&!u.writable?'<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to give it one folder it may write to.</p>':'')
- +'<div class="row"><select id="upfolder" aria-label="Upload folder" style="flex:1 1 160px"><option value="">No uploads</option>'+all.map(p=>'<option value="'+esc(p)+'"'+(p===(at||u.folder)?' selected':'')+'>'+esc(nice(p))+'</option>').join('')+'</select><button data-do="upload-folder">Save</button></div><p class="dim small">You set the filing in Develop on your phone or computer.</p>');
+ const how=u.folder?u.library?'library':'folder':'off',opt=(v,t,now)=>'<option value="'+esc(v)+'"'+(v===now?' selected':'')+'>'+esc(t)+'</option>';
+ put('uploads','<div class="pair"><span>Photos go</span><span>'+(u.folder?u.library?'Into your library, '+esc(nice(at||u.folder)):'Into '+esc(nice(at||u.folder)):'Nowhere: uploads are off')+'</span></div>'+(u.folder?'<div class="pair"><span>Filed as</span><span>'+filed+'</span></div>'+(u.own_rules||[]).map(o=>'<div class="pair"><span>'+esc(o.name)+'</span><span>'+(o.pattern?esc(nice(u.folder)+'/'+o.pattern):'Straight into the folder')+'</span></div>').join('')+'<div class="pair"><span>Photos with no date</span><span>'+(u.no_date.action==='folder'?'Into '+esc(u.no_date.folder||'the folder'):'Not uploaded')+'</span></div>':'')
+ +(u.folder&&!u.writable&&s.on_computer?'<p class="warn">Develop can\'t write to this folder. Check that you may add files to it, or choose another.</p>':u.folder&&!u.writable?'<p class="warn">The server can\'t write to this folder: it was given to the server read-only. See "Uploads" in the setup notes to let it add photos there.</p>':'')
+ +'<div class="row"><select id="uphow" aria-label="Where uploads go" style="flex:1 1 160px">'+opt('off','No uploads',how)+opt('folder','Into one folder for uploads',how)+opt('library','Straight into your library',how)+'</select></div>'
+ +'<div class="row" id="upwhere"><select id="upfolder" aria-label="Folder" style="flex:1 1 160px">'+all.map(p=>opt(p,nice(p),at||u.folder)).join('')+'</select><input id="uppattern" aria-label="Folders inside it" style="flex:1 1 160px" value="'+esc(u.pattern||'{year}/{month}')+'"></div>'
+ +'<p class="dim small" id="upsays"></p><div class="row"><button data-do="upload-folder">Save</button></div>');
+ uploadChoice();
+}
+// What the choices under Uploads mean, as they are changed.
+function uploadChoice(){
+ const how=$('uphow');if(!how)return;
+ const lib=how.value==='library',d=new Date(),two=n=>String(n).padStart(2,'0');
+ $('upwhere').hidden=how.value==='off';$('uppattern').hidden=!lib;
+ const path=[nice($('upfolder').value),...$('uppattern').value.split('/').map(x=>x.trim()).filter(Boolean)].join('/').replaceAll('{year}',d.getFullYear()).replaceAll('{month}',two(d.getMonth()+1)).replaceAll('{day}',two(d.getDate())).replaceAll('{name}','Trip');
+ $('upsays').textContent=how.value==='off'?'':lib?'A photo taken today goes to '+path+'/IMG_1234.JPG. Use {year}, {month}, {day}, {name} (the name given to a batch) and your own words. The server only adds photos: one that is already anywhere in your library is skipped, and a different photo with the same name becomes IMG_1234 (2).JPG. A phone or computer can have its own rule, set in Develop there.':'You set the filing inside this folder in Develop on your phone or computer.';
 }
 async function loadFolders(){
  try{f=await (await fetch('/admin/folders')).json();}catch(e){return setTimeout(loadFolders,5000);}
@@ -323,9 +335,10 @@ document.addEventListener('click',e=>{
  else if(name==='remote-on'){post('/admin/remote/connect');$('remote').parentElement.scrollIntoView({block:'center'});}
  else if(name==='remote-no'||name==='remote-cancel')post('/admin/remote/off');
  else if(name==='remote-off'){if(confirm('Turn off Tailscale on this server? Another VPN into your home network keeps working.'))post('/admin/remote/off');}
- else if(name==='upload-folder')post('/admin/uploads/folder',JSON.stringify({folder:$('upfolder').value||null}));
+ else if(name==='upload-folder'){const how=$('uphow').value;post('/admin/uploads/folder',JSON.stringify({folder:how==='off'?null:$('upfolder').value||null,library:how==='library',pattern:$('uppattern').value}));}
  else if(name==='open'){open[v]=!open[v];drawFolders();}
 });
+for(const e of ['change','input'])document.addEventListener(e,x=>{if(['uphow','upfolder','uppattern'].includes(x.target.id))uploadChoice();});
 refresh();loadFolders();
 setInterval(()=>{if(!document.hidden)refresh();},3000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});

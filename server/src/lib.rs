@@ -28,7 +28,7 @@ mod small;
 mod tailscale;
 mod uploads;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -137,6 +137,9 @@ struct Server {
     uploads: Mutex<uploads::Settings>,
     /// Photos saved by uploads, with the change number they were saved at (for /v1/changes).
     uploaded: Mutex<Vec<(u64, String)>>,
+    /// Photos filed into the library that its list may not have yet: path, size and time. Held while
+    /// one is saved, so the same photo from two phones at once is saved once.
+    just_filed: Mutex<Vec<(String, u64, String)>>,
     /// Quick rating asked for from phones, done by a computer running Develop (see cull.rs).
     culls: cull::Culls,
     /// Small thumbnails, a folder's in one file (see small.rs).
@@ -267,6 +270,7 @@ pub fn run(o: Options) -> ! {
         edits: data.join("phone-edits"),
         uploads: Mutex::new(uploads::load(&data)),
         uploaded: Mutex::new(Vec::new()),
+        just_filed: Mutex::new(Vec::new()),
         culls: cull::Culls::default(),
         small: small::Small::new(&data, o.thumb_size, o.thumb_quality),
         from_computers: from_computers::FromComputers::new(&data),
@@ -426,7 +430,9 @@ fn lock_down() {
             libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             return;
         }
-        const KEEP: [u32; 2] = [1, 2]; // CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH
+        // CAP_CHOWN (uploads belong to the owner of the folder they go in), CAP_DAC_OVERRIDE,
+        // CAP_DAC_READ_SEARCH
+        const KEEP: [u32; 3] = [0, 1, 2];
         for cap in 0..64u32 {
             if !KEEP.contains(&cap) {
                 libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0);
@@ -445,10 +451,10 @@ fn lock_down() {
             inheritable: u32,
         }
         let mut header = Header { version: 0x2008_0522, pid: 0 };
-        // Keep only those of the two that this process has (a setup file may have given one).
+        // Keep only those of the three that this process has (a setup file may have given one).
         let mut now = [Data { effective: 0, permitted: 0, inheritable: 0 }; 2];
         libc::syscall(libc::SYS_capget, &mut header as *mut Header, now.as_mut_ptr());
-        let keep = ((1u32 << 1) | (1u32 << 2)) & now[0].permitted;
+        let keep = KEEP.iter().fold(0, |k, cap| k | (1u32 << cap)) & now[0].permitted;
         let data = [Data { effective: keep, permitted: keep, inheritable: 0 }, Data { effective: 0, permitted: 0, inheritable: 0 }];
         let ok = libc::syscall(libc::SYS_capset, &mut header as *mut Header, data.as_ptr()) == 0;
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
@@ -1197,7 +1203,13 @@ fn handle(s: &Arc<Server>, mut r: Request) {
                 Who::Phone(n) => n,
                 _ => &helper_name,
             };
-            uploads_request(s, &method, rest, &url, &body, size, by)
+            // Phones by their key: two may have the same name.
+            let device = match (&who, header(&r, "X-Develop-Device"), header(&r, "X-Develop-Key").and_then(|k| s.helper_keys.lock().unwrap().get(&k).cloned())) {
+                (Who::Phone(n), Some(key), _) => Some((format!("phone {}", key.chars().take(16).collect::<String>()), n.clone())),
+                (Who::Helper, _, Some(n)) => Some((format!("computer {n}"), n)),
+                _ => None,
+            };
+            uploads_request(s, &method, rest, &url, &body, size, by, device)
         }
         (Method::Post, ["v1", "cull"]) if who != Who::Helper => cull_answer(s.culls.ask(&body, &|rel| shown(s, rel) && resolve(s, rel).is_ok_and(|p| p.is_file()))),
         (Method::Post, ["v1", "cull", "undo"]) if who != Who::Helper => cull_answer(s.culls.undo(&body)),
@@ -1267,8 +1279,18 @@ fn admin(s: &Arc<Server>, method: &Method, parts: &[&str], url: &str, body: &[u8
                     _ => return json(400, serde_json::json!({ "error": "no such folder in the library" })),
                 }
             }
+            // Filed straight into the library: the rule for everyone goes with it, set here too.
+            let library = folder.is_some() && v["library"].as_bool().unwrap_or(false);
+            let pattern = v["pattern"].as_str().map(|p| p.trim().trim_matches('/').to_owned()).filter(|p| !p.is_empty());
+            if let Some(Err(e)) = pattern.as_deref().filter(|_| library).map(uploads::check_pattern) {
+                return json(400, serde_json::json!({ "error": e }));
+            }
             let mut u = s.uploads.lock().unwrap();
             u.folder = folder;
+            u.library = library;
+            if library {
+                u.pattern = pattern;
+            }
             match uploads::save(&s.data, &u) {
                 Ok(()) => ok(),
                 Err(e) => json(500, serde_json::json!({ "error": e })),
@@ -2157,22 +2179,26 @@ fn status_value(s: &Server) -> serde_json::Value {
         "failed_photos": preparing::failed_photos(&q),
         "stuck": preparing::stuck(&q),
         "helpers": helpers,
-        "uploads": uploads_value(s),
+        "uploads": uploads_value(s, None),
     })
 }
 
-/// The upload settings as the apps and the setup page see them.
-fn uploads_value(s: &Server) -> serde_json::Value {
-    let u = s.uploads.lock().unwrap().clone();
+/// The upload settings as the apps see them (`device`: with that one's own rules, when it has them)
+/// and the setup page.
+fn uploads_value(s: &Server, device: Option<&str>) -> serde_json::Value {
+    let all = s.uploads.lock().unwrap().clone();
+    let u = all.of(device.unwrap_or(""));
     let writable = u.folder.as_deref().and_then(|f| resolve(s, &write_place(s, f)).ok()).is_some_and(|p| uploads::writable(&p));
-    serde_json::json!({ "folder": u.folder, "writable": writable, "pattern": u.pattern, "no_date": u.no_date, "tokens": uploads::TOKENS })
+    serde_json::json!({ "folder": u.folder, "writable": writable, "pattern": u.pattern, "no_date": u.no_date, "tokens": uploads::TOKENS, "library": u.library, "own": device.is_some_and(|d| all.own.contains_key(d)), "own_rules": if device.is_none() { all.own.values().map(|o| serde_json::json!({ "name": o.name, "pattern": o.pattern })).collect() } else { Vec::new() } })
 }
 
 /// Handle /v1/uploads/...: settings, filing rules, preview, check and the upload itself.
-fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: &[u8], size: Option<u64>, by: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: &[u8], size: Option<u64>, by: &str, device: Option<(String, String)>) -> Response<std::io::Cursor<Vec<u8>>> {
+    let id = device.as_ref().map(|d| d.0.as_str());
+    let settings = || s.uploads.lock().unwrap().of(id.unwrap_or(""));
     let err = |code: u16, e: &str| json(code, serde_json::json!({ "error": e }));
     match (method, rest) {
-        (Method::Get, []) => json(200, uploads_value(s)),
+        (Method::Get, []) => json(200, uploads_value(s, id)),
         (Method::Put, ["rules"]) => {
             let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let pattern = v["pattern"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
@@ -2186,8 +2212,20 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                 return err(400, "no_date: action is \"skip\" or \"folder\", with a folder inside the upload folder");
             }
             let mut u = s.uploads.lock().unwrap();
-            u.pattern = pattern;
-            u.no_date = no_date;
+            // `own`: true, only for this device; false, for everyone, and this device goes by them
+            // again. An app that doesn't say changes the rules it was shown.
+            match (v["own"].as_bool(), device) {
+                (Some(true), None) => return err(409, "the server doesn't know this device, so it can't have rules of its own"),
+                (own, Some((id, name))) if own.unwrap_or_else(|| u.own.contains_key(&id)) => {
+                    u.own.insert(id, uploads::Own { name, pattern, no_date });
+                }
+                (_, device) => {
+                    if let Some((id, _)) = device {
+                        u.own.remove(&id);
+                    }
+                    (u.pattern, u.no_date) = (pattern, no_date);
+                }
+            }
             match uploads::save(&s.data, &u) {
                 Ok(()) => json(200, serde_json::json!({ "ok": true })),
                 Err(e) => err(500, &e),
@@ -2195,7 +2233,7 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
         }
         (Method::Post, ["preview"]) => {
             let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-            let mut u = s.uploads.lock().unwrap().clone();
+            let mut u = settings();
             // A pattern sent with the preview is tried without being saved.
             if let Some(p) = v["pattern"].as_str() {
                 if let Err(e) = uploads::check_pattern(p) {
@@ -2216,16 +2254,25 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             if list.len() > 500 {
                 return err(400, "at most 500 files per check");
             }
-            let u = s.uploads.lock().unwrap().clone();
+            let u = settings();
             let Some(root) = u.folder.as_deref().and_then(|f| resolve(s, &write_place(s, f)).ok()) else { return err(409, "no upload folder chosen") };
             let files: Vec<(String, u64, Option<String>, String)> = list
                 .iter()
                 .map(|f| (f["file"].as_str().unwrap_or("").to_owned(), f["bytes"].as_u64().unwrap_or(0), f["taken"].as_str().map(str::to_owned), f["name"].as_str().unwrap_or("").to_owned()))
                 .collect();
-            json(200, serde_json::json!({ "sent": uploads::already_sent(&u, &root, &files) }))
+            let mut sent = uploads::already_sent(&u, &root, &files);
+            if u.library {
+                // Anywhere in the library, by name, size and time.
+                let of = |file: &str, bytes: u64, taken: Option<&str>| (file.to_lowercase(), bytes, uploads::second(taken.unwrap_or("")));
+                let there: HashSet<_> = s.search.with_photos(|p| p.iter().map(|(path, p)| of(search::name_of(path), p.stamp.0, Some(&p.taken))).filter(|k| k.2.is_some()).collect());
+                sent.extend(files.iter().enumerate().filter(|(_, (file, bytes, taken, _))| there.contains(&of(file, *bytes, taken.as_deref()))).map(|(i, _)| i));
+                sent.sort();
+                sent.dedup();
+            }
+            json(200, serde_json::json!({ "sent": sent }))
         }
         (Method::Put, ["file"]) => {
-            let u = s.uploads.lock().unwrap().clone();
+            let u = settings();
             let Some(folder) = u.folder.clone().map(|f| write_place(s, &f)) else { return err(409, "no upload folder chosen") };
             let Ok(root) = resolve(s, &folder) else { return err(409, "no upload folder chosen") };
             let Some(file) = query(url, "file").as_deref().and_then(uploads::file_name) else { return err(400, "bad file name") };
@@ -2243,7 +2290,26 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             }
             let name = query(url, "name").unwrap_or_default();
             let taken = query(url, "taken");
-            match uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body) {
+            let mut just = u.library.then(|| s.just_filed.lock().unwrap());
+            let when = std::cell::RefCell::new(String::new());
+            let find = |taken: Option<&str>| {
+                *when.borrow_mut() = taken.unwrap_or("").to_owned();
+                let places = s.search.with_photos(|p| {
+                    let listed = p.iter().map(|(path, p)| uploads::Known { path, bytes: p.stamp.0, taken: &p.taken });
+                    let new = just.iter().flat_map(|j| j.iter()).map(|(path, bytes, taken)| uploads::Known { path, bytes: *bytes, taken });
+                    uploads::alike(listed.chain(new), &file, body.len() as u64, taken)
+                });
+                places.into_iter().filter_map(|p| resolve(s, &p).ok().map(|on_disk| (p, on_disk))).collect()
+            };
+            let saved = uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body, &find);
+            if let (Some(just), Ok(uploads::Saved::New(path))) = (&mut just, &saved) {
+                if just.len() >= 1000 {
+                    s.search.with_photos(|p| just.retain(|j| !p.contains_key(&j.0)));
+                }
+                just.push((canonical(s, path), body.len() as u64, when.take()));
+            }
+            drop(just);
+            match saved {
                 Ok(uploads::Saved::New(path)) => {
                     let path = canonical(s, &path);
                     s.overview.arrived(&path, by);

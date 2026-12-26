@@ -9,7 +9,9 @@ services:
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
-    cap_add: [DAC_OVERRIDE]   # read your photo folders and write the data, whatever their permissions
+    # Read your photo folders and write the data, whatever their permissions; photos sent to the
+    # server then belong to whoever owns the folder they go in, not to the server.
+    cap_add: [DAC_OVERRIDE, CHOWN]
     security_opt: ["no-new-privileges:true"]
     # Optional limits; the server already sizes itself to the machine and runs at low priority.
     # cpuset: "0-1"        # which cores it may use (`cpus:` isn't supported by older kernels)
@@ -18,7 +20,8 @@ services:
       # One line per folder with photos: <folder on your file server>:<anywhere inside>:ro
       - /volume1/photo:/photos:ro
       # A folder for photos sent from your phone or computer, without :ro: create it, change the
-      # path to yours and remove the # before the first start (SETUP.md, Uploads)
+      # path to yours and remove the # before the first start (SETUP.md, Uploads). To have uploads
+      # filed straight among your photos instead, leave out the :ro above.
       # - /volume1/photo/Uploads:/uploads
       - develop-data:/data
 volumes:

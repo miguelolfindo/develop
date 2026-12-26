@@ -1,7 +1,7 @@
 //! A phone finds its server again when the address changed, tried with the real server program
 //! (on this computer only: nothing is sent to the network).
 
-use develop_engine::find_server::{NetworkAnswer, ServerNetwork, ServerPlace, ASK_PORT};
+use develop_engine::find_server::{find_servers, NetworkAnswer, ServerNetwork, ServerPlace, ASK_PORT};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
@@ -69,7 +69,9 @@ fn a_phone_finds_its_server_again() {
             .unwrap();
         let running = Running(child);
         let since = Instant::now();
-        while Here(discovery).hello(format!("http://127.0.0.1:{port}")).is_none() {
+        // (It answers calls a moment before it answers who is there.)
+        let there = || find_servers(Arc::new(Here(discovery))).is_some_and(|f| f.iter().any(|f| f.address.ends_with(&format!(":{port}"))));
+        while Here(discovery).hello(format!("http://127.0.0.1:{port}")).is_none() || !there() {
             assert!(since.elapsed() < Duration::from_secs(20), "the server didn't start");
             std::thread::sleep(Duration::from_millis(100));
         }

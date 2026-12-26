@@ -6,7 +6,8 @@ make on the phone. Computers at home with Develop help make the copies while you
 them, which is much faster.
 
 Your photos are only ever **read**. The server writes only into its own data folder and into
-one upload folder you give it, for photos sent from your phone or computer.
+the one place you choose for photos sent from your phone or computer: an upload folder or, if you
+prefer, your library itself. There it only adds photos, and never changes, replaces or removes any.
 
 No file server? Develop on your Windows computer or Mac can run the same server: in Develop, open
 Settings, **Phones**. Nothing below is needed then. See the
@@ -32,7 +33,9 @@ You need the **Container Manager** app, from Package Center.
        `Uploads` inside your photos shared folder, and add it with a **Mount path** such as
        `/uploads`, **not** read-only. It's the only one of your folders the server writes to,
        and nothing in it is ever overwritten. Even if you don't plan to send photos yet,
-       adding it now saves creating the container again later.
+       adding it now saves creating the container again later. (Would you rather have them
+       filed straight among your photos? Leave this folder out, and add your photos folder
+       **not** read-only instead: see [Uploads](#uploads).)
      - **The server's own data:** press **Add Folder** again, open the `docker` folder, press
        **Create folder** and call it `develop-server` (or any name you like), then pick it
        with **Mount path** `/data`, not read-only. Its settings, paired phones, phone edits
@@ -59,8 +62,8 @@ From that page you can:
   rating you ask for on a phone still runs on a paused computer.
 - **Choose which copies are kept**, and the space for them (see below).
 - **Choose the work the file server does itself** (see below).
-- **Choose the upload folder** (the writable one you added), where photos sent from your phone
-  or computer go (see below).
+- **Choose where uploads go:** photos sent from your phone or computer, into one folder or straight
+  into your library (see below).
 - **Turn on automatic keywords**, so searches find photos nobody gave keywords to (see "Automatic
   keywords").
 - **Turn on Tailscale**, to use your photos away from home if you have no VPN (see "Remote access").
@@ -107,20 +110,34 @@ New photo folders show on the server's page to tick.
 
 ## Uploads
 
-Develop on your phone and on your computers can send photos to the server. They all go into one
-folder you choose, filed into folders by date if you like (for example by year and month); you
-set the filing in Develop. Nothing is ever overwritten: a photo already there is skipped, and a
-different photo with the same name is saved as "name (2)".
+Develop on your phone and on your computers can send photos to the server. Until you choose where
+they go, uploads are off. On the server's page, under **Setup > Uploads**, choose one of these and
+press **Save**:
 
-The server only reads your photo folders. It writes uploads into the one folder you added
-without **Read-only** when you set it up (see "Set up" above):
+- **Into one folder for uploads.** The server writes only there, so your other folders can all stay
+  read-only.
+- **Straight into your library.** New photos land among the others, in folders made by your own
+  rule. With `{year}/{month}`, a photo taken in July 2026 goes into `2026/07`. The page shows where
+  a photo taken today would go. The server has to be allowed to write to the photos folder you
+  choose, so that folder must be added **without Read-only**.
 
-1. On the server's page, under **Setup > Uploads**, choose that folder and press **Save**.
-2. In Develop, set how photos are filed: **Filing…** in the Library panel on a computer, or
-   from the upload button in Develop on your phone. Both use the same filing.
+**The rule** can use `{year}`, `{month}`, `{day}`, `{name}` (a name you give a batch of photos) and
+your own words, with `/` between folders. Everyone shares one rule. In **Filing…**, in the Library
+panel of Develop on a computer, you can change it, or give that computer a rule of its own, for
+example `{year}/{month} Ana`. The page lists the devices that have one.
 
-If the page says the server can't write to the folder you chose, it was added read-only. Add a
-writable upload folder as in "Adding or removing folders later". With Docker Compose, add a
+Whichever you choose, the server only adds photos and never changes, replaces or removes any:
+
+- A photo that is already there is skipped. Filed into your library, that means anywhere in it, also
+  under another name or in another folder. Folders you unticked on the page aren't looked in. On
+  the first day, while the server is still reading a large library for the first time, it may miss some.
+- A different photo with the same name is saved as "name (2)". A raw and its JPEG get the same number.
+- Photos with no date are not sent, or go into a folder you choose under **Filing…**.
+- New files and folders belong to whoever owns the folder they are put in. If you use an older
+  `docker-compose.yml`, add `CHOWN` to its `cap_add` line for that.
+
+If the page says the server can't write to the folder you chose, it was added read-only. Add it
+again without **Read-only**, or add a separate folder for uploads, as in "Adding or removing folders later". With Docker Compose, add a
 line without `:ro`, for example `- /volume1/photo/Uploads:/uploads`, and run
 `docker compose up -d` again.
 
@@ -183,9 +200,10 @@ range of addresses.
   container's **Command** to `--port 8750` (computers still find the server by themselves; open
   the page on the new port).
 - **Safety:** started as the administrator (the usual way), the server gives up every right
-  except reading and writing files, so it can read your photo folders whatever their
-  permissions. Your photo folders are mounted read-only, and the server never writes to them,
-  except the one upload folder you choose (see Uploads).
+  except reading and writing files and saying whose a new file is, so it can read your photo
+  folders whatever their permissions. The server never writes to your photo folders, except to
+  add photos in the place you choose for uploads. Folders you add **Read-only** it can't write to
+  at all (see Uploads).
 - The server's page only opens on your home network (and through a VPN into it).
 
 ## With Docker Compose (other file servers, or for the technically minded)
@@ -197,7 +215,7 @@ Container Manager **Project** instead. The server's data goes in a Docker volume
 folder to create. To update, run `docker compose pull` and then `docker compose up -d`.
 
 The file also adds the security settings only Compose can give (a read-only system and no
-rights beyond reading files). Optional `cpuset` and `mem_limit` lines are there to uncomment
+rights beyond reading and writing files and saying whose they are). Optional `cpuset` and `mem_limit` lines are there to uncomment
 (older kernels, such as some Synology models', don't support `cpus`; use `cpuset`).
 
 ## Details
