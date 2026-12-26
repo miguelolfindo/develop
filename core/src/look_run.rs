@@ -7,7 +7,8 @@
 //! 2. `LookRun::begin`, then keep `text` in a file. Write the file again after every call that changes
 //!    something: it is how a run goes on after the app was closed.
 //! 3. For each `next`: read the photo's edit file as it is now, and ask `check` whether to go on. Work
-//!    out the look and save it, then `done`, or `not_done` with the reason.
+//!    out the look, call `saving` with the edit file's text about to be saved or sent, and write the
+//!    run's file before doing so. Then `done`, or `not_done` with the reason.
 //! 4. When `next` has none left, show `ending`, and remove the file.
 //!
 //! When the app opens and the file is there: `saved_look_run`, `came_back`, then do what `go_on` says.
@@ -176,6 +177,9 @@ struct One {
     path: String,
     /// The edit the person agreed to replace (see `mark`).
     was: String,
+    /// The edit on its way, by its settings (see `settings_mark`); empty when none is. Kept when it
+    /// failed: it may have arrived with only the answer lost.
+    sent: String,
     how: How,
     why: String,
     crashes: u32,
@@ -221,7 +225,7 @@ pub fn saved_look_run(text: String) -> Option<Arc<LookRun>> {
                 "not done" => How::NotDone,
                 _ => return None,
             };
-            Some(One { path: word(&p["path"])?, was: word(&p["was"])?, how, why: word(&p["why"]).unwrap_or_default(), crashes: p["crashes"].as_u64().unwrap_or(0) as u32 })
+            Some(One { path: word(&p["path"])?, was: word(&p["was"])?, sent: word(&p["sent"]).unwrap_or_default(), how, why: word(&p["why"]).unwrap_or_default(), crashes: p["crashes"].as_u64().unwrap_or(0) as u32 })
         })
         .collect::<Option<Vec<_>>>()?;
     let on = v["on"].as_u64().map(|i| i as usize).filter(|i| photos.get(*i).is_some_and(|p| p.how == How::Waiting));
@@ -247,6 +251,16 @@ fn mark(edits: Option<&str>) -> String {
     for v in &side.versions {
         text += &format!("\n{}\t{}\t{}", v.name, v.time, dvlp::saved_fields(&v.saved));
     }
+    hashed(&text)
+}
+
+/// Tells one edit from another by the photo's own settings alone. Taking a phone's edit in, a server
+/// or computer keeps those as they are, but adds versions. Empty when there are none.
+fn settings_mark(edits: Option<&str>) -> String {
+    dvlp::parse_sidecar(edits.unwrap_or("")).saved.map(|s| hashed(&dvlp::saved_fields(&s))).unwrap_or_default()
+}
+
+fn hashed(text: &str) -> String {
     // FNV-1a: the same everywhere, and in every version of the app.
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     format!("{hash:016x}")
@@ -279,7 +293,7 @@ impl LookRun {
         let photos = photos
             .into_iter()
             .filter(|p| seen.insert(p.path.clone()))
-            .map(|p| One { was: mark(p.edits.as_deref()), path: p.path, how: How::Waiting, why: String::new(), crashes: 0 })
+            .map(|p| One { was: mark(p.edits.as_deref()), path: p.path, sent: String::new(), how: How::Waiting, why: String::new(), crashes: 0 })
             .collect();
         Arc::new(LookRun { state: Mutex::new(State { library, look, strength, looks_version, replace, at: now, photos, ..Default::default() }) })
     }
@@ -298,6 +312,9 @@ impl LookRun {
                     How::NotDone => "not done",
                 };
                 let mut v = serde_json::json!({ "path": p.path, "was": p.was, "how": how });
+                if !p.sent.is_empty() {
+                    v["sent"] = p.sent.clone().into();
+                }
                 if !p.why.is_empty() {
                     v["why"] = p.why.clone().into();
                 }
@@ -353,6 +370,12 @@ impl LookRun {
             st.end(&path, How::NotDone, "Its edits are damaged, or from a newer version of Develop.");
             return RunStep::Leave;
         }
+        // The look this run put on it, saved just before the app was closed or the answer was lost.
+        let now = settings_mark(edits.as_deref());
+        if !now.is_empty() && st.photos.iter().any(|p| p.path == path && p.sent == now) {
+            st.end(&path, How::Done, "");
+            return RunStep::Leave;
+        }
         let file = if text.trim().is_empty() { Ok(EditFile::default()) } else { crate::phone::read_edits(text.to_owned()) };
         let edited = file.map_or(true, |f| is_edited(&f, starting));
         if edited && !st.replace {
@@ -365,6 +388,16 @@ impl LookRun {
             return RunStep::Leave;
         }
         RunStep::PutOn
+    }
+
+    /// The look is worked out, and `edits` is the text of the edit file about to be saved or sent.
+    /// Write the run's file before that: should the app be closed before `done`, `check` finds this
+    /// edit on the photo and counts it as done.
+    pub fn saving(&self, path: String, edits: String) {
+        let mut st = self.lock();
+        if let Some(p) = st.photos.iter_mut().find(|p| p.path == path && p.how == How::Waiting) {
+            p.sent = settings_mark(Some(&edits));
+        }
     }
 
     /// The photo's edit is saved: the server took it, or it waits on the phone to be sent.
@@ -578,6 +611,53 @@ mod tests {
         assert_eq!((end.line.as_str(), end.again), ("Neutral is on 2 photos, 1 not done.", true));
         r.try_again();
         assert_eq!(again(&r).next(1200), Some("b".into()));
+    }
+
+    #[test]
+    fn an_edit_that_arrived_is_done() {
+        let old = edit("0.5");
+        let look = edit("0.31");
+        // As the server keeps it: with versions, and what was there before.
+        let on_server = |before: &str| dvlp::with_phone_edit(before, &look, "Phone", 2000, "PC").unwrap();
+        for (replace, was) in [(true, Some(old.clone())), (true, None), (false, None)] {
+            let arrived = on_server(was.as_deref().unwrap_or(""));
+            assert_ne!(mark(Some(&arrived)), mark(Some(&look)), "versions were added");
+            let start = || {
+                let r = run(replace, &[("a", was.clone()), ("b", None)]);
+                r.next(1000);
+                assert_eq!(r.check("a".into(), was.clone(), &starting(), false), RunStep::PutOn);
+                r.saving("a".into(), look.clone());
+                r
+            };
+            // Closed before `done`.
+            let r = again(&start());
+            r.came_back(false);
+            assert_eq!(r.next(1100), Some("a".into()));
+            assert_eq!(r.check("a".into(), Some(arrived.clone()), &starting(), false), RunStep::Leave);
+            assert_eq!((r.count().done, r.count().skipped), (1, 0));
+            assert_eq!(r.next(1100), Some("b".into()));
+            // It arrived, but the answer didn't.
+            let r = start();
+            r.not_done("a".into(), "The server doesn't answer.".into());
+            r.stop();
+            let r = again(&r);
+            r.try_again();
+            assert_eq!(r.check("a".into(), Some(arrived.clone()), &starting(), false), RunStep::Leave);
+            assert_eq!(r.count().done, 1);
+            // It never arrived: the look goes on now.
+            let r = again(&start());
+            assert_eq!(r.check("a".into(), was.clone(), &starting(), false), RunStep::PutOn);
+            // Someone else's edit in its place is still left alone.
+            let r = again(&start());
+            assert_eq!(r.check("a".into(), Some(edit("0.9")), &starting(), false), RunStep::Leave);
+            assert_eq!((r.count().done, r.count().skipped), (0, 1));
+        }
+        // One photo's edit says nothing about another, and a file from before this is still read.
+        let r = run(false, &[("a", None), ("b", None)]);
+        assert!(!r.text().contains("sent"));
+        r.saving("a".into(), look.clone());
+        assert_eq!(r.check("b".into(), Some(look), &starting(), false), RunStep::Leave);
+        assert_eq!((r.count().done, r.count().skipped), (0, 1));
     }
 
     #[test]
