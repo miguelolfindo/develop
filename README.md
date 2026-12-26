@@ -36,7 +36,7 @@ AI assistants can help with your work.
 **What it does not have:**
 - A full catalog: no collections, smart collections, map or import; the library is a list of
   folders, and keywords and names live in each photo's `.dvlp` file.
-- Gradient and radial masks, and AI subject and sky selection (masks are painted with a brush).
+- AI subject and sky selection for masks.
 - Content-aware fill and AI object removal: retouching copies from a source you can
   move (heal or clone), it does not invent content.
 - A colour grading panel and per-channel (red, green, blue) curves.
@@ -100,9 +100,10 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     Full) finds the photo's straight lines and stands them up; **Guided** does it for lines you
     draw; **Vertical**, **Horizontal**, **Aspect**, **Scale** and offsets by hand. The
     correction follows the photo's focal length, and the crop stays inside the result.
-  - **Masks** (K): paint where a set of sliders applies (Temp, Tint, Exposure, Contrast,
-    Highlights, Shadows, Whites, Blacks, Texture, Clarity, Dehaze, Saturation), up to 8 masks
-    per photo, each with its own sliders. Add and Erase brushes with size, feather and flow,
+  - **Masks** (K): paint, or draw a gradient or round area, where a set of sliders applies
+    (Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity,
+    Dehaze, Saturation), up to 8 masks per photo, each with its own sliders. **Dodge** and
+    **Burn** are ready-made ones for making parts lighter or darker. Add and Erase brushes with size, feather and flow,
     and **Auto Mask**, which keeps the brush to areas like the one under its centre so it
     stops at edges. A red overlay shows the mask being painted.
   - **Heal** (Q): click a dust spot or blemish to remove it, or paint over a longer

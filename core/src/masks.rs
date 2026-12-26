@@ -1,6 +1,15 @@
 //! Masks as an edit stores them: slider values and the brush strokes that make each one, never
 //! pixels. Drawing them is in the engine's `masks`.
 
+pub use crate::areas::{Grip, Shape};
+
+/// The smallest and biggest a mask's brush can be: its radius as a fraction of the picture's height.
+pub const MIN_RADIUS: f32 = 0.003;
+pub const MAX_RADIUS: f32 = 0.3;
+
+/// How much one stroke paints in when dodging and burning.
+const GENTLE_FLOW: f32 = 0.2;
+
 /// The most masks a photo can have (the shader's texture has this many layers).
 pub const MAX_MASKS: usize = 8;
 
@@ -25,7 +34,7 @@ pub const TINT: usize = 1;
 pub const EXPOSURE: usize = 2;
 pub const CONTRAST: usize = 3;
 
-/// One brush stroke.
+/// One brush stroke, or an area with a shape of its own.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Stroke {
     pub points: Vec<[f32; 2]>,
@@ -38,6 +47,25 @@ pub struct Stroke {
     pub erase: bool,
     /// Follow edges (Auto Mask).
     pub auto: bool,
+    /// Not a brush: `points`, `radius`, `flow` and `auto` then mean nothing.
+    pub shape: Shape,
+}
+
+impl Stroke {
+    /// The brush, until someone changes it.
+    pub fn brush() -> Self {
+        Self { points: Vec::new(), radius: 0.05, feather: 0.6, flow: 1.0, erase: false, auto: false, shape: Shape::Brush }
+    }
+
+    pub fn area(shape: Shape, feather: f32, erase: bool) -> Self {
+        Self { feather, erase, shape, ..Self::brush() }
+    }
+
+    /// For dodging and burning: soft, and a fifth at a time, so that going over a place again
+    /// makes it stronger.
+    pub fn gentle(self) -> Self {
+        Self { feather: 1.0, flow: GENTLE_FLOW, erase: false, auto: false, ..self }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -54,6 +82,22 @@ impl Mask {
         Self { name, on: true, values: [0.0; LOCAL], strokes: Vec::new() }
     }
 
+    /// The ready-made masks for making parts lighter (`up`) or darker.
+    pub fn dodge(up: bool, masks: &[Mask]) -> Self {
+        let mut m = Self::new(free_name(if up { "Dodge" } else { "Burn" }, masks));
+        m.values[EXPOSURE] = if up { 1.0 } else { -1.0 };
+        m
+    }
+
+    /// Painted softly and a little at a time, as for dodging and burning, or ready to be: for the
+    /// brush to go on that way when the mask is selected again.
+    pub fn is_gentle(&self) -> bool {
+        match self.strokes.iter().rev().find(|s| s.shape == Shape::Brush && !s.erase) {
+            Some(s) => s.flow <= GENTLE_FLOW + 0.001,
+            None => self.strokes.is_empty() && self.values.iter().enumerate().all(|(k, v)| (k == EXPOSURE) == (*v != 0.0)),
+        }
+    }
+
     /// True when it changes nothing (no strokes painted in, or every slider at 0).
     pub fn is_idle(&self) -> bool {
         !self.on || self.values.iter().all(|v| v.abs() < 1e-4) || !self.strokes.iter().any(|s| !s.erase)
@@ -63,6 +107,37 @@ impl Mask {
 /// A name for a new mask: "Mask 1", "Mask 2"... the first not taken.
 pub fn next_name(masks: &[Mask]) -> String {
     (1..).map(|n| format!("Mask {n}")).find(|n| !masks.iter().any(|m| &m.name == n)).unwrap_or_default()
+}
+
+/// Where a new area goes.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Where {
+    /// A mask of its own.
+    #[default]
+    NewMask,
+    /// The selected mask: added to it, or taken out of it.
+    Add,
+    Erase,
+}
+
+/// The mask a new area goes into, made when it needs one of its own: which it is, whether it was
+/// made, and whether the area erases. An empty selected mask takes the area whatever was chosen,
+/// and there erasing would do nothing, so it adds. None when there is no room for another mask.
+pub fn receiving(list: &mut Vec<Mask>, selected: Option<usize>, into: Where) -> Option<(usize, bool, bool)> {
+    match selected.filter(|&i| i < list.len()) {
+        Some(i) if list[i].strokes.is_empty() => Some((i, false, false)),
+        Some(i) if into != Where::NewMask => Some((i, false, into == Where::Erase)),
+        _ if list.len() >= MAX_MASKS => None,
+        _ => {
+            list.push(Mask::new(next_name(list)));
+            Some((list.len() - 1, true, false))
+        }
+    }
+}
+
+/// `name` when no mask has it, else "`name` 2", "`name` 3"...
+pub fn free_name(name: &str, masks: &[Mask]) -> String {
+    std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !masks.iter().any(|m| &m.name == n)).unwrap_or_default()
 }
 
 /// Names may not hold the characters the stored form uses.
@@ -75,6 +150,11 @@ fn clean(name: &str) -> String {
 /// The stored form, one field of a settings line: masks separated by `;`, each
 /// `name|on|values|strokes`, values separated by `,`, strokes by `/`, each stroke
 /// `radius,feather,flow,erase,auto,x,y,x,y...`.
+///
+/// An area with a shape is written as a stroke that paints nothing: the smallest brush, no flow,
+/// erasing, with the shape's numbers as its points (`x` of the first says which shape, `y` 1 when
+/// the area erases). A Develop from before there were areas leaves them out of the picture, but
+/// keeps them as they are when it saves.
 pub fn to_field(masks: &[Mask]) -> String {
     masks
         .iter()
@@ -84,8 +164,13 @@ pub fn to_field(masks: &[Mask]) -> String {
                 .strokes
                 .iter()
                 .map(|s| {
-                    let mut parts = vec![format!("{:.5}", s.radius), format!("{:.3}", s.feather), format!("{:.3}", s.flow), (s.erase as u8).to_string(), (s.auto as u8).to_string()];
-                    for p in &s.points {
+                    let area = s.shape.to_points().map(|mut p| {
+                        p[0][1] = s.erase as u8 as f32;
+                        p
+                    });
+                    let (radius, flow, erase, auto) = if area.is_some() { (AREA_RADIUS, 0.0, true, false) } else { (s.radius, s.flow, s.erase, s.auto) };
+                    let mut parts = vec![format!("{radius:.5}"), format!("{:.3}", s.feather), format!("{flow:.3}"), (erase as u8).to_string(), (auto as u8).to_string()];
+                    for p in area.as_ref().unwrap_or(&s.points) {
                         parts.push(format!("{:.5}", p[0]));
                         parts.push(format!("{:.5}", p[1]));
                     }
@@ -97,6 +182,9 @@ pub fn to_field(masks: &[Mask]) -> String {
         .collect::<Vec<_>>()
         .join(";")
 }
+
+/// The radius that, with no flow, marks an area with a shape (the smallest a stored one can be).
+const AREA_RADIUS: f32 = 0.0005;
 
 pub fn from_field(text: &str) -> Vec<Mask> {
     let number = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite());
@@ -118,8 +206,13 @@ pub fn from_field(text: &str) -> Vec<Mask> {
                     if n.len() < 7 {
                         return None;
                     }
-                    let points = n[5..].chunks_exact(2).map(|p| [p[0], p[1]]).collect();
-                    Some(Stroke { radius: n[0].clamp(0.0005, 1.0), feather: n[1].clamp(0.0, 1.0), flow: n[2].clamp(0.0, 1.0), erase: n[3] > 0.5, auto: n[4] > 0.5, points })
+                    let points: Vec<[f32; 2]> = n[5..].chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+                    if n[0] <= AREA_RADIUS * 1.001 && n[2] <= 0.0 && n[3] > 0.5 {
+                        if let Some(shape) = Shape::from_points(&points) {
+                            return Some(Stroke::area(shape, n[1].clamp(0.0, 1.0), points[0][1] > 0.5));
+                        }
+                    }
+                    Some(Stroke { radius: n[0].clamp(0.0005, 1.0), feather: n[1].clamp(0.0, 1.0), flow: n[2].clamp(0.0, 1.0), erase: n[3] > 0.5, auto: n[4] > 0.5, points, shape: Shape::Brush })
                 })
                 .collect();
             Some(Mask { name, on, values, strokes })
@@ -137,8 +230,10 @@ mod tests {
         let mut m = Mask::new("Sky".into());
         m.values[EXPOSURE] = -0.75;
         m.values[11] = 30.0;
-        m.strokes.push(Stroke { points: vec![[0.1, 0.2], [0.3, 0.25]], radius: 0.05, feather: 0.5, flow: 0.8, erase: false, auto: true });
-        m.strokes.push(Stroke { points: vec![[0.2, 0.2]], radius: 0.02, feather: 1.0, flow: 1.0, erase: true, auto: false });
+        m.strokes.push(Stroke { points: vec![[0.1, 0.2], [0.3, 0.25]], radius: 0.05, feather: 0.5, flow: 0.8, erase: false, auto: true, shape: Shape::Brush });
+        m.strokes.push(Stroke::area(Shape::Gradient { from: [0.5, -0.2], to: [0.55, 0.4] }, 0.6, false));
+        m.strokes.push(Stroke::area(Shape::Round { middle: [0.4, 0.3], reach: [0.2, 0.15], angle: 1.25, outside: true }, 0.35, true));
+        m.strokes.push(Stroke { points: vec![[0.2, 0.2]], radius: 0.02, feather: 1.0, flow: 1.0, erase: true, auto: false, shape: Shape::Brush });
         let mut off = Mask::new("Face".into());
         off.on = false;
         let masks = vec![m, off];
@@ -149,5 +244,30 @@ mod tests {
         assert_eq!(back[0].strokes, masks[0].strokes);
         assert!(!back[1].on);
         assert!(from_field("").is_empty());
+    }
+
+    #[test]
+    fn names_and_ready_made_ones() {
+        let mut list = vec![Mask::dodge(true, &[])];
+        assert_eq!((list[0].name.as_str(), list[0].values[EXPOSURE]), ("Dodge", 1.0));
+        list.push(Mask::dodge(true, &list));
+        list.push(Mask::dodge(false, &list));
+        assert_eq!((list[1].name.as_str(), list[2].name.as_str(), list[2].values[EXPOSURE]), ("Dodge 2", "Burn", -1.0));
+        assert!(list[0].is_gentle() && !Mask::new("A".into()).is_gentle());
+        // An empty mask takes an area; one with something in it only when chosen.
+        assert_eq!(receiving(&mut list, Some(0), Where::Erase), Some((0, false, false)));
+        list[0].strokes.push(Stroke { points: vec![[0.5, 0.5]], ..Stroke::brush().gentle() });
+        assert!(list[0].is_gentle());
+        assert_eq!(receiving(&mut list, Some(0), Where::Erase), Some((0, false, true)));
+        assert_eq!(receiving(&mut list, Some(0), Where::NewMask), Some((3, true, false)));
+        list.resize(MAX_MASKS, list[0].clone());
+        assert_eq!(receiving(&mut list, Some(0), Where::NewMask), None);
+        list.truncate(3);
+        list[0].strokes.clear();
+        // Only an erasing area: nothing to show.
+        list[0].strokes.push(Stroke::area(Shape::Gradient { from: [0.0; 2], to: [0.5; 2] }, 0.5, true));
+        assert!(list[0].is_idle());
+        list[0].strokes.push(Stroke::area(Shape::Gradient { from: [0.0; 2], to: [0.5; 2] }, 0.5, false));
+        assert!(!list[0].is_idle());
     }
 }

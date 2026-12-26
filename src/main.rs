@@ -25,6 +25,7 @@ use develop_engine::lens;
 mod library;
 use develop_engine::looks;
 use develop_engine::masks;
+use mask_areas::Tool;
 mod mcp;
 mod mover;
 mod measure;
@@ -48,6 +49,7 @@ mod spots {
     pub use crate::screen_map::ScreenMap;
     pub use develop_engine::spots::*;
 }
+mod mask_areas;
 mod screen_map;
 mod paint;
 mod phone_helper;
@@ -1224,8 +1226,8 @@ struct History {
 }
 
 /// Mask brush radius limits, as fractions of the picture height.
-const MASK_MIN: f32 = 0.003;
-const MASK_MAX: f32 = 0.3;
+const MASK_MIN: f32 = masks::MIN_RADIUS;
+const MASK_MAX: f32 = masks::MAX_RADIUS;
 
 /// How long the note "Changed by another program" shows.
 const OUTSIDE_NOTE_TIME: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1595,8 +1597,14 @@ struct App {
     mask_selected: Option<usize>,
     mask_brush: masks::Stroke,
     mask_paint: Option<masks::Stroke>,
+    /// The gradient and round areas: which tool is on, the area selected, the one being dragged.
+    mask_areas: mask_areas::Areas,
+    /// The brush as it was before Dodge or Burn made it a gentle one.
+    mask_brush_usual: Option<masks::Stroke>,
     mask_overlay: bool,
     mask_reveal: bool,
+    /// The panel is in its selection mode (it goes to its top when that begins).
+    mask_panel_on: bool,
     /// The masks' pictures as drawn and sent to the GPU (see `sync_masks`).
     mask_state: std::cell::RefCell<masks::Drawn>,
     /// Faces on the photo (F): shown or not, the face being named (which face, and the name
@@ -1884,10 +1892,13 @@ impl App {
             masks: Vec::new(),
             mask_tool: false,
             mask_selected: None,
-            mask_brush: masks::Stroke { points: Vec::new(), radius: 0.05, feather: 0.6, flow: 1.0, erase: false, auto: false },
+            mask_brush: masks::Stroke::brush(),
             mask_paint: None,
+            mask_areas: Default::default(),
+            mask_brush_usual: None,
             mask_overlay: true,
             mask_reveal: false,
+            mask_panel_on: false,
             mask_state: Default::default(),
             transform: transform::DEFAULT,
             fitted_for: None,
@@ -2391,6 +2402,7 @@ impl App {
                 self.masks.clear();
                 self.mask_selected = None;
                 self.mask_paint = None;
+                self.mask_areas.reset();
                 // A new photo: its masks are drawn afresh, on a new (empty) texture.
                 *self.mask_state.borrow_mut() = masks::Drawn::default();
                 self.lens = lens::LensSettings::default();
@@ -2613,6 +2625,29 @@ impl App {
                         "--faces" => self.show_faces = value > 0.5,
                         "--face-naming" => self.face_naming = Some((value as u8, String::new(), true)),
                         "--mask-new" => self.new_mask(),
+                        // `--mask-dodge 1`: a Dodge mask (0: Burn). `--mask-shape 1`: the points so far
+                        // as a gradient, 2 a round area, 3 all but a round area, in the selected mask;
+                        // `--mask-draw 1` waits for a gradient to be drawn, 2 for a round area.
+                        "--mask-dodge" => self.new_dodge(value > 0.5),
+                        "--mask-draw" => self.draw_area(value > 1.5),
+                        "--mask-shape" => {
+                            let points = std::mem::take(&mut self.mask_brush.points);
+                            let aspect = self.loaded.as_ref().map_or(1.0, |l| l.width / l.height.max(1.0));
+                            if let [a, .., b] = points[..] {
+                                let mut shape = masks::Shape::drawn(value > 1.5, a, b, aspect, false);
+                                if let masks::Shape::Round { outside, .. } = &mut shape {
+                                    *outside = value > 2.5;
+                                }
+                                if self.mask_selected.filter(|&i| i < self.masks.len()).is_none() {
+                                    self.new_mask();
+                                }
+                                if let Some(i) = self.mask_selected.filter(|&i| i < self.masks.len()) {
+                                    self.masks[i].strokes.push(masks::Stroke::area(shape, self.mask_brush.feather, self.mask_brush.erase));
+                                    self.mask_areas.selected = Some(self.masks[i].strokes.len() - 1);
+                                    self.mask_areas.tool = Tool::Areas;
+                                }
+                            }
+                        }
                         "--mask-tool" => self.set_mask_tool(value > 0.5),
                         "--mask-overlay" => self.mask_overlay = value > 0.5,
                         "--mask-auto" => self.mask_brush.auto = value > 0.5,
@@ -3198,6 +3233,7 @@ impl App {
         self.masks = saved.masks.clone();
         self.mask_selected = self.mask_selected.filter(|&i| i < self.masks.len());
         self.mask_paint = None;
+        self.mask_areas.reset();
         self.lens = saved.lens.clone();
         self.tint = saved.tint;
         self.profile = edit::saved_profile(&saved.profile, self.default_profile, &self.dcps);
@@ -5245,6 +5281,7 @@ impl App {
         }
         if !on {
             self.finish_mask_stroke();
+            self.mask_areas = Default::default();
         }
         self.mask_tool = on;
     }
@@ -5252,6 +5289,42 @@ impl App {
     /// Add an empty mask and select it.
     fn new_mask(&mut self) {
         new_mask(&mut self.masks, &mut self.mask_selected);
+        self.mask_chosen();
+    }
+
+    /// Another mask is selected: no area of it yet, and the brush the way that mask is painted.
+    fn mask_chosen(&mut self) {
+        self.mask_areas.reset();
+        self.mask_areas.into = Default::default();
+        let gentle = self.mask_selected.and_then(|i| self.masks.get(i)).is_some_and(|m| m.is_gentle());
+        if gentle && self.mask_brush_usual.is_none() {
+            let usual = self.mask_brush.clone();
+            self.mask_brush = usual.clone().gentle();
+            self.mask_brush_usual = Some(usual);
+        } else if !gentle {
+            if let Some(usual) = self.mask_brush_usual.take() {
+                self.mask_brush = masks::Stroke { radius: self.mask_brush.radius, ..usual };
+            }
+        }
+    }
+
+    /// Dodge (or Burn): a ready-made mask, and a gentle brush to paint it with.
+    fn new_dodge(&mut self, up: bool) {
+        if self.masks.len() < masks::MAX_MASKS {
+            self.masks.push(masks::Mask::dodge(up, &self.masks));
+            self.mask_selected = Some(self.masks.len() - 1);
+            self.mask_chosen();
+            self.set_mask_tool(true);
+            self.mask_areas.tool = Tool::Brush;
+        }
+    }
+
+    /// The next drag on the photo draws a gradient or a round area.
+    fn draw_area(&mut self, round: bool) {
+        self.set_mask_tool(true);
+        self.finish_mask_stroke();
+        self.mask_areas.selected = None;
+        self.mask_areas.tool = if round { Tool::Round } else { Tool::Gradient };
     }
 
     /// The stroke being painted is done: it goes onto the selected mask.
@@ -5261,6 +5334,12 @@ impl App {
 
     /// [ / ] (smaller / bigger) and Shift+[ / Shift+] (harder / softer edge): the mask brush.
     fn mask_keys(&mut self, up: bool, shift: bool) {
+        if self.mask_areas.tool != Tool::Brush {
+            if let Some(s) = self.mask_areas.area(&mut self.masks, self.mask_selected).filter(|_| shift) {
+                s.feather = ((s.feather + if up { 0.1 } else { -0.1 }) * 10.0).round().clamp(0.0, 10.0) / 10.0;
+            }
+            return;
+        }
         let b = &mut self.mask_brush;
         if shift {
             b.feather = ((b.feather + if up { 0.1 } else { -0.1 }) * 10.0).round().clamp(0.0, 10.0) / 10.0;
@@ -5275,6 +5354,17 @@ impl App {
         let shadow = egui::Stroke::new(3.0_f32, egui::Color32::from_black_alpha(110));
         let space = ui.input(|i| i.key_down(egui::Key::Space));
         let alt = ui.input(|i| i.modifiers.alt);
+        if self.mask_areas.tool != Tool::Brush {
+            self.mask_areas.draw(&self.masks, self.mask_selected, ui, response, map, &painter, space);
+            let name = self.mask_selected.and_then(|i| self.masks.get(i)).map_or("New mask", |m| m.name.as_str());
+            let hint = match self.mask_areas.tool {
+                Tool::Gradient => "Gradient  ·  Drag from where it should be strongest to where it should end  ·  Shift keeps it straight  ·  Space+drag pans  ·  Esc done".to_owned(),
+                Tool::Round => "Round  ·  Drag from the middle outwards  ·  Shift makes a circle  ·  Space+drag pans  ·  Esc done".to_owned(),
+                _ => format!("{name}  ·  Drag an area or its dots to change it  ·  Delete removes it  ·  Shift+[ ] feather  ·  O overlay  ·  Esc done"),
+            };
+            Self::hint_over(&painter, rect, hint);
+            return;
+        }
         let erase = match &self.mask_paint {
             Some(s) => s.erase,
             None => self.mask_brush.erase ^ alt,
@@ -5305,6 +5395,11 @@ impl App {
             if erase { "Erase" } else { "Add" },
             if self.mask_brush.erase { "adds" } else { "erases" },
         );
+        Self::hint_over(&painter, rect, hint);
+    }
+
+    /// A line of help at the top of the picture.
+    fn hint_over(painter: &egui::Painter, rect: egui::Rect, hint: String) {
         let galley = painter.layout_no_wrap(hint, theme::font(11.5), theme::TEXT);
         let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
         painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
@@ -5316,35 +5411,63 @@ impl App {
     fn mask_panel(&mut self, ui: &mut egui::Ui) {
         let amber = theme::ACCENT;
         ui.add_enabled_ui(self.loaded.is_some(), |ui| {
+            let room = self.masks.len() < masks::MAX_MASKS;
+            let width = (ui.available_width() - 12.0) / 3.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let new_width = 58.0;
-                let (text, look) = if self.mask_tool { ("Done", ui::Look::teal()) } else { ("Brush", ui::Look::raised()) };
-                let width = ui.available_width() - new_width - 6.0;
-                let hint = "K. Paint on the photo where the sliders below should apply. Alt paints with the other mode (erases while adding). Auto Mask keeps the brush to areas like the one under its centre.";
-                if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), None).on_hover_text(hint).clicked() {
-                    self.set_mask_tool(!self.mask_tool);
+                let tool = self.mask_tool.then_some(self.mask_areas.tool);
+                for (which, text, hint) in [
+                    (Tool::Brush, "Brush", "K. Paint on the photo where the sliders below should apply. Alt paints with the other mode (erases while adding). Click again when you are done."),
+                    (Tool::Gradient, "Gradient", "Drag across the photo: strongest where you start, fading to nothing where you let go. For a sky or a foreground."),
+                    (Tool::Round, "Round", "Drag on the photo from the middle outwards. For a face, or to darken everything around it."),
+                ] {
+                    let on = tool == Some(which);
+                    let look = if on { ui::Look::teal() } else { ui::Look::raised() };
+                    if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), None).on_hover_text(hint).clicked() {
+                        match which {
+                            _ if on => self.set_mask_tool(false),
+                            Tool::Brush => {
+                                self.set_mask_tool(true);
+                                self.mask_areas.reset();
+                                self.mask_areas.tool = Tool::Brush;
+                            }
+                            _ => self.draw_area(which == Tool::Round),
+                        }
+                    }
                 }
-                if ui
-                    .add_enabled_ui(self.masks.len() < masks::MAX_MASKS, |ui| ui::button(ui, "+ New", egui::vec2(new_width, 28.0), ui::Look::secondary(), theme::font(12.0), None))
-                    .inner
-                    .on_hover_text("Start a new mask, with its own sliders")
-                    .clicked()
-                {
-                    self.new_mask();
-                    self.set_mask_tool(true);
-                }
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_enabled_ui(room, |ui| {
+                    for (text, hint) in [
+                        ("Dodge", "A ready-made mask for making parts lighter: one stop brighter, painted in softly. Go over a place again to make it stronger."),
+                        ("Burn", "A ready-made mask for making parts darker: one stop darker, painted in softly. Go over a place again to make it stronger."),
+                        ("+ New", "Start a new mask, with its own sliders"),
+                    ] {
+                        if ui::button(ui, text, egui::vec2(width, 26.0), ui::Look::secondary(), theme::font(12.0), None).on_hover_text(hint).clicked() {
+                            if text == "+ New" {
+                                self.new_mask();
+                                self.set_mask_tool(true);
+                                self.mask_areas.tool = Tool::Brush;
+                            } else {
+                                self.new_dodge(text == "Dodge");
+                            }
+                        }
+                    }
+                });
             });
             ui.add_space(6.0);
             let mut select = None;
             let mut remove = None;
+            let (mut choose_area, mut remove_area) = (None, None);
             for i in 0..self.masks.len() {
                 let selected = self.mask_selected == Some(i);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.checkbox(&mut self.masks[i].on, "").on_hover_text("Apply this mask (untick to see the photo without it)");
                     let m = &self.masks[i];
-                    let text = if m.strokes.is_empty() { format!("{}  (not painted yet)", m.name) } else { m.name.clone() };
+                    let text = if m.strokes.is_empty() { format!("{}  (empty)", m.name) } else { m.name.clone() };
                     if ui.selectable_label(selected, text).clicked() {
                         select = Some(i);
                     }
@@ -5354,12 +5477,44 @@ impl App {
                         }
                     });
                 });
+                // The selected mask's areas, to select one or take it out again.
+                for (j, area) in self.masks[i].strokes.iter().enumerate().filter(|(_, s)| selected && s.shape != masks::Shape::Brush) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(34.0);
+                        if ui.selectable_label(self.mask_tool && self.mask_areas.selected == Some(j), mask_areas::title(area)).on_hover_text("Show this area's handles on the photo").clicked() {
+                            choose_area = Some(j);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Delete this area").clicked() {
+                                remove_area = Some((i, j));
+                            }
+                        });
+                    });
+                }
             }
-            if let Some(i) = select {
+            if let Some(i) = select.filter(|&i| self.mask_selected != Some(i)) {
+                self.finish_mask_stroke();
                 self.mask_selected = Some(i);
+                self.mask_chosen();
+                // Made of areas only: ready to change them. Otherwise ready to paint.
+                let strokes = &self.masks[i].strokes;
+                let areas = !strokes.is_empty() && strokes.iter().all(|s| s.shape != masks::Shape::Brush);
+                self.mask_areas.selected = strokes.len().checked_sub(1).filter(|_| areas);
+                self.mask_areas.tool = if areas { Tool::Areas } else { Tool::Brush };
+            }
+            if let Some(j) = choose_area {
+                self.set_mask_tool(true);
+                self.finish_mask_stroke();
+                self.mask_areas.selected = Some(j);
+                self.mask_areas.tool = Tool::Areas;
+            }
+            if let Some((i, j)) = remove_area {
+                self.mask_areas.reset();
+                self.masks[i].strokes.remove(j);
             }
             if let Some(i) = remove {
                 self.mask_paint = None;
+                self.mask_areas.reset();
                 self.masks.remove(i);
                 self.mask_selected = match self.mask_selected {
                     Some(s) if s == i => None,
@@ -5368,7 +5523,7 @@ impl App {
                 };
             }
             if self.masks.is_empty() {
-                ui.label(ui::dim("No masks yet. Press Brush and paint on the photo.", 11.5));
+                ui.label(ui::dim("No masks yet. Press Brush and paint on the photo, or draw a Gradient or Round area.", 11.5));
             }
             let selected = self.mask_selected.filter(|&i| i < self.masks.len());
             if let Some(i) = selected {
@@ -5380,29 +5535,33 @@ impl App {
             }
 
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Brush").font(theme::font(12.0)).color(theme::TEXT_HEADER));
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Mode").color(theme::TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.mask_brush.erase, true, "Erase").on_hover_text("Take parts out of the mask");
-                    ui.selectable_value(&mut self.mask_brush.erase, false, "Add").on_hover_text("Paint parts into the mask");
+            if self.mask_tool && self.mask_areas.tool != Tool::Brush {
+                self.area_panel(ui, selected);
+            } else {
+                ui.label(egui::RichText::new("Brush").font(theme::font(12.0)).color(theme::TEXT_HEADER));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Mode").color(theme::TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(&mut self.mask_brush.erase, true, "Erase").on_hover_text("Take parts out of the mask");
+                        ui.selectable_value(&mut self.mask_brush.erase, false, "Add").on_hover_text("Paint parts into the mask");
+                    });
                 });
-            });
-            let b = &mut self.mask_brush;
-            let mut size = b.radius * 1000.0;
-            if ui::pro_slider_with(ui, "Size", &mut size, MASK_MIN * 1000.0..=MASK_MAX * 1000.0, 50.0, "", amber, 0, 1.0, true) {
-                b.radius = (size / 1000.0).clamp(MASK_MIN, MASK_MAX);
+                let b = &mut self.mask_brush;
+                let mut size = b.radius * 1000.0;
+                if ui::pro_slider_with(ui, "Size", &mut size, MASK_MIN * 1000.0..=MASK_MAX * 1000.0, 50.0, "", amber, 0, 1.0, true) {
+                    b.radius = (size / 1000.0).clamp(MASK_MIN, MASK_MAX);
+                }
+                let mut feather = b.feather * 100.0;
+                if ui::pro_slider_with(ui, "Feather", &mut feather, 0.0..=100.0, 60.0, "", amber, 0, 1.0, true) {
+                    b.feather = (feather / 100.0).clamp(0.0, 1.0);
+                }
+                let mut flow = b.flow * 100.0;
+                if ui::pro_slider_with(ui, "Flow", &mut flow, 1.0..=100.0, 100.0, "", amber, 0, 1.0, true) {
+                    b.flow = (flow / 100.0).clamp(0.01, 1.0);
+                }
+                ui.add_space(2.0);
+                ui::toggle(ui, &mut self.mask_brush.auto, "Auto Mask").on_hover_text("Keep the brush to areas that look like the one under its centre, so it stops at edges (a sky against trees, a face against its background)");
             }
-            let mut feather = b.feather * 100.0;
-            if ui::pro_slider_with(ui, "Feather", &mut feather, 0.0..=100.0, 60.0, "", amber, 0, 1.0, true) {
-                b.feather = (feather / 100.0).clamp(0.0, 1.0);
-            }
-            let mut flow = b.flow * 100.0;
-            if ui::pro_slider_with(ui, "Flow", &mut flow, 1.0..=100.0, 100.0, "", amber, 0, 1.0, true) {
-                b.flow = (flow / 100.0).clamp(0.01, 1.0);
-            }
-            ui.add_space(2.0);
-            ui::toggle(ui, &mut self.mask_brush.auto, "Auto Mask").on_hover_text("Keep the brush to areas that look like the one under its centre, so it stops at edges (a sky against trees, a face against its background)");
             ui::toggle(ui, &mut self.mask_overlay, "Show Overlay  (O)").on_hover_text("Show the selected mask in red while the brush is on");
 
             ui.add_space(8.0);
@@ -5436,6 +5595,63 @@ impl App {
             ui.add_space(4.0);
             ui.label(ui::dim("K brush  ·  Alt erases  ·  [ ] size  ·  Shift+[ ] feather  ·  O overlay", 11.5));
         });
+    }
+
+    /// In place of the brush settings while areas are drawn or changed: where the next one goes, or
+    /// the selected one's settings.
+    fn area_panel(&mut self, ui: &mut egui::Ui, mask: Option<usize>) {
+        let heading = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(text).font(theme::font(12.0)).color(theme::TEXT_HEADER));
+        if self.mask_areas.tool != Tool::Areas {
+            let round = self.mask_areas.tool == Tool::Round;
+            heading(ui, if round { "New round area" } else { "New gradient" });
+            // An empty mask takes the area anyway.
+            if mask.is_some_and(|i| !self.masks[i].strokes.is_empty()) {
+                let room = self.masks.len() < masks::MAX_MASKS;
+                if !room && self.mask_areas.into == masks::Where::NewMask {
+                    self.mask_areas.into = masks::Where::Add;
+                }
+                let into = &mut self.mask_areas.into;
+                ui.add_enabled_ui(room, |ui| ui.radio_value(into, masks::Where::NewMask, "As its own new mask").on_hover_text("With its own sliders"));
+                ui.radio_value(into, masks::Where::Add, "Add to this mask").on_hover_text("It gets the sliders of the selected mask");
+                ui.radio_value(into, masks::Where::Erase, "Erase from this mask").on_hover_text("Takes the area out of the selected mask, for example a mountain out of a sky");
+            }
+            ui.label(ui::dim(if round { "Drag on the photo, from the middle outwards." } else { "Drag on the photo, from where it should be strongest to where it should end." }, 11.5));
+            return;
+        }
+        let Some(area) = self.mask_areas.area(&mut self.masks, mask) else {
+            let empty = mask.is_some_and(|i| self.masks[i].strokes.is_empty());
+            ui.label(ui::dim(if empty { "This mask is empty. Paint with Brush, or draw a Gradient or Round area." } else { "Click an area on the photo or in the list to change it." }, 11.5));
+            return;
+        };
+        heading(ui, mask_areas::title(area));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Mode").color(theme::TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.selectable_value(&mut area.erase, true, "Erase").on_hover_text("Take this area out of the mask");
+                ui.selectable_value(&mut area.erase, false, "Add").on_hover_text("Put this area into the mask");
+            });
+        });
+        match &mut area.shape {
+            masks::Shape::Round { outside, .. } => {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Applies").color(theme::TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(outside, true, "Outside").on_hover_text("Everything around the area, for example to darken the edges");
+                        ui.selectable_value(outside, false, "Inside");
+                    });
+                });
+                let mut feather = area.feather * 100.0;
+                if ui::pro_slider_with(ui, "Feather", &mut feather, 0.0..=100.0, 60.0, "", theme::ACCENT, 0, 1.0, true) {
+                    area.feather = (feather / 100.0).clamp(0.0, 1.0);
+                }
+            }
+            masks::Shape::Gradient { from, to } => {
+                if ui.small_button("Swap ends").on_hover_text("Strongest at the other end").clicked() {
+                    std::mem::swap(from, to);
+                }
+            }
+            masks::Shape::Brush => {}
+        }
     }
 
     /// Switch the white balance eyedropper on or off (the spot tool and crop mode go off).
@@ -6056,6 +6272,7 @@ impl App {
         self.masks.clear();
         self.mask_selected = None;
         self.mask_paint = None;
+        self.mask_areas.reset();
         self.transform = transform::DEFAULT;
         self.guides.clear();
         self.upright_note = None;
@@ -8884,6 +9101,10 @@ impl App {
         // Selection mode: while a mask is being painted, its name and Done at the top, its
         // sliders next, and the adjustments for the whole photo folded underneath.
         let selected = self.mask_selected.filter(|&i| self.mask_tool && i < self.masks.len());
+        if selected.is_some() && !self.mask_panel_on {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
+        self.mask_panel_on = selected.is_some();
         if let Some(i) = selected {
             let name = self.masks[i].name.clone();
             let mut done = false;
@@ -8902,7 +9123,7 @@ impl App {
             if done {
                 self.set_mask_tool(false);
             }
-            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you brush in  (K)", |ui| self.mask_panel(ui));
+            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you paint or draw  (K)", |ui| self.mask_panel(ui));
             ui::section(ui, "Whole photo", false, "The adjustments that change the whole photo, folded while you work on a mask", |ui| self.pane_adjustments(ui, amber, true));
         } else {
             self.pane_adjustments(ui, amber, false);
@@ -9156,7 +9377,7 @@ impl App {
             ui::set_section_open("Masks", true);
         }
         if !selection {
-            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you brush in  (K)", |ui| self.mask_panel(ui));
+            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you paint or draw  (K)", |ui| self.mask_panel(ui));
             if reveal {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
@@ -9453,6 +9674,7 @@ impl App {
             self.spot_paint = None;
             self.mask_tool = false;
             self.mask_paint = None;
+            self.mask_areas.reset();
             self.guide_tool = false;
             self.crop_viewport(ui, rect, &response);
             return;
@@ -9511,14 +9733,19 @@ impl App {
         if self.mask_tool {
             let map = self.spot_map(loaded, rect, view_px / (dims * zoom), cropped);
             let pan = ui.input(|i| i.key_down(egui::Key::Space));
-            let mut io = MaskInput {
-                masks: &mut self.masks,
-                selected: &mut self.mask_selected,
-                paint: &mut self.mask_paint,
-                state: &self.mask_state,
-                preview: &self.spot_preview,
-            };
-            io.handle(&self.mask_brush, ui, &response, &map, pan);
+            if self.mask_areas.tool != Tool::Brush {
+                let feather = masks::Stroke::brush().feather;
+                self.mask_areas.handle(&mut self.masks, &mut self.mask_selected, feather, ui, &response, &map, pan);
+            } else {
+                let mut io = MaskInput {
+                    masks: &mut self.masks,
+                    selected: &mut self.mask_selected,
+                    paint: &mut self.mask_paint,
+                    state: &self.mask_state,
+                    preview: &self.spot_preview,
+                };
+                io.handle(&self.mask_brush, ui, &response, &map, pan);
+            }
         }
         // Offset of the pointer from the viewport centre, in viewport fractions.
         let pointer = response.hover_pos().map_or(egui::Vec2::ZERO, |p| (p - rect.min) / rect.size() - half);
@@ -9545,7 +9772,7 @@ impl App {
         }
         let space = ui.input(|i| i.key_down(egui::Key::Space));
         let spot_busy = (self.spot_tool && (!space || self.spot_drag.is_some() || self.spot_paint.is_some()))
-            || (self.mask_tool && (!space || self.mask_paint.is_some()))
+            || (self.mask_tool && ((!space && self.mask_areas.tool != Tool::Areas) || self.mask_paint.is_some() || self.mask_areas.dragging()))
             || (self.guide_tool && (!space || self.guide_drag.is_some()));
         if (response.dragged_by(egui::PointerButton::Primary) && !spot_busy) || response.dragged_by(egui::PointerButton::Middle) {
             self.center -= response.drag_delta() * ppp / (dims * zoom);
@@ -10278,13 +10505,15 @@ impl App {
         if pick.is_none() && !ctx.wants_keyboard_input() {
             let open = self.loaded.as_ref().map(|l| l.path.clone());
             let targets = self.filmstrip.targets(open.as_deref());
+            // Delete is for the heal spot or the mask area selected, when there is one.
+            let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some());
             pick = ctx.input(|i| {
                 let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
                 if !i.modifiers.any() {
                     if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)) {
                         return Some(filmstrip::Action::Rate(targets.clone(), stars as u8));
                     }
-                    if i.key_pressed(egui::Key::Delete) && !targets.is_empty() {
+                    if i.key_pressed(egui::Key::Delete) && !targets.is_empty() && !selected_on_photo {
                         return Some(filmstrip::Action::Delete(targets.clone()));
                     }
                 }
@@ -10494,6 +10723,11 @@ impl App {
                 }
                 if o {
                     self.mask_overlay = !self.mask_overlay;
+                }
+                if delete && self.mask_areas.tool == Tool::Areas && !self.mask_areas.dragging() && self.mask_areas.area(&mut self.masks, self.mask_selected).is_some() {
+                    if let (Some(i), Some(j)) = (self.mask_selected, self.mask_areas.selected.take()) {
+                        self.masks[i].strokes.remove(j);
+                    }
                 }
             }
             if self.spot_tool {

@@ -6,6 +6,9 @@
 //! in texture coordinates (0..1 across and down, before crop, rotation and lens correction),
 //! the brush radius a fraction of the picture's height, as for spots.
 //!
+//! Besides strokes a mask can have areas with a shape (a gradient, a round one), laid on in the same
+//! order as the strokes, adding or erasing.
+//!
 //! For showing, each mask is drawn into a picture of how much it covers each point (0..1),
 //! at the size of the small copy of the photo the spot tool uses, and handed to the shader.
 //! The shader adds every mask's slider values, times its coverage, to the photo's own
@@ -67,6 +70,11 @@ pub fn strokes_key(strokes: &[Stroke], width: usize, height: usize) -> u64 {
         (s.radius.to_bits(), s.feather.to_bits(), s.flow.to_bits(), s.erase, s.auto, s.points.len()).hash(&mut h);
         for p in &s.points {
             (p[0].to_bits(), p[1].to_bits()).hash(&mut h);
+        }
+        match s.shape {
+            Shape::Brush => {}
+            Shape::Gradient { from, to } => [from, to].map(|p| p.map(f32::to_bits)).hash(&mut h),
+            Shape::Round { middle, reach, angle, outside } => ([middle, reach, [angle, 0.0]].map(|p| p.map(f32::to_bits)), outside).hash(&mut h),
         }
     }
     h.finish() | 1
@@ -244,10 +252,61 @@ fn blend(base: u8, coverage: f32, stroke: &Stroke) -> u8 {
     (v * 255.0 + 0.5) as u8
 }
 
+/// How much of an area with a shape is at each point: 1 whole, 0 none. (Nothing for a brush.)
+fn coverage(shape: Shape, feather: f32, aspect: f32) -> impl Fn(f32, f32) -> f32 + Sync {
+    // Of `x` and `y` in picture heights, the parts that go along the shape's own axes.
+    let (origin, a, b, outside, round) = match shape {
+        Shape::Brush => ([0.0; 2], [0.0; 2], [0.0; 2], false, false),
+        Shape::Gradient { from, to } => {
+            let d = [(to[0] - from[0]) * aspect, to[1] - from[1]];
+            let long = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
+            ([from[0] * aspect, from[1]], [d[0] / long, d[1] / long], [0.0; 2], false, false)
+        }
+        Shape::Round { middle, reach, angle, outside } => {
+            let (s, c) = angle.sin_cos();
+            ([middle[0] * aspect, middle[1]], [c / reach[0], s / reach[0]], [-s / reach[1], c / reach[1]], outside, true)
+        }
+    };
+    let brush = shape == Shape::Brush;
+    move |x, y| {
+        let (dx, dy) = (x - origin[0], y - origin[1]);
+        let along = dx * a[0] + dy * a[1];
+        if brush {
+            0.0
+        } else if !round {
+            1.0 - smoothstep(0.0, 1.0, along)
+        } else {
+            let inside = falloff(along.hypot(dx * b[0] + dy * b[1]), feather);
+            if outside { 1.0 - inside } else { inside }
+        }
+    }
+}
+
+/// Lay an area with a shape onto a mask's picture.
+fn lay_on(data: &mut [u8], s: &Stroke, width: usize, height: usize) {
+    use rayon::prelude::*;
+    let s = &Stroke { flow: 1.0, ..s.clone() };
+    let of = coverage(s.shape, s.feather, width as f32 / height.max(1) as f32);
+    data.par_chunks_mut(width.max(1)).enumerate().for_each(|(y, row)| {
+        let y = (y as f32 + 0.5) / height as f32;
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = blend(*v, of((x as f32 + 0.5) / height as f32, y), s);
+        }
+    });
+}
+
 /// Draw a whole mask from its strokes.
 pub fn draw(strokes: &[Stroke], features: Option<&Features>, width: usize, height: usize) -> Vec<u8> {
-    let mut data = vec![0u8; width * height];
+    draw_on(vec![0u8; width * height], strokes, features, width, height)
+}
+
+/// Draw `strokes` onto a mask's picture so far.
+fn draw_on(mut data: Vec<u8>, strokes: &[Stroke], features: Option<&Features>, width: usize, height: usize) -> Vec<u8> {
     for s in strokes {
+        if s.shape != Shape::Brush {
+            lay_on(&mut data, s, width, height);
+            continue;
+        }
         let mut stamper = Stamper::new(width, height);
         stamper.advance(s, features, width, height);
         if let Some(area) = stamper.take_dirty() {
@@ -270,6 +329,11 @@ pub struct Drawn {
     features: Option<Features>,
     pub layers: Vec<Layer>,
     painting: Option<Painting>,
+    /// The strokes a mask was last drawn from whole, for telling which of them changed.
+    last: Option<(usize, Vec<Stroke>)>,
+    /// A mask's picture of only its first strokes (how many, and their key): those before the area
+    /// being dragged, which stay the same meanwhile.
+    first: Option<(usize, u64, Vec<u8>)>,
     /// Rows to upload: layer, first row, end row.
     pub pending: Vec<(usize, usize, usize)>,
     /// Size of the GPU texture as last made ((0, 0) = make it again, empty).
@@ -329,7 +393,24 @@ impl Drawn {
             // The same mask, moved in the list.
             self.layers[i] = self.layers[j].clone();
         } else {
-            let data = draw(&masks[i].strokes, self.features.as_ref(), w, h);
+            let strokes = &masks[i].strokes;
+            // The strokes that are as they were the last time.
+            let same = match &self.last {
+                Some((l, old)) if *l == i => old.iter().zip(strokes).take_while(|(a, b)| a == b).count(),
+                _ => 0,
+            };
+            let data = if same == 0 {
+                self.first = None;
+                draw(strokes, self.features.as_ref(), w, h)
+            } else {
+                let key = strokes_key(&strokes[..same], w, h);
+                if !matches!(&self.first, Some((n, k, _)) if (*n, *k) == (same, key)) {
+                    self.first = Some((same, key, draw(&strokes[..same], self.features.as_ref(), w, h)));
+                }
+                let first = self.first.as_ref().map(|f| f.2.clone()).unwrap_or_default();
+                draw_on(first, &strokes[same..], self.features.as_ref(), w, h)
+            };
+            self.last = Some((i, strokes.clone()));
             self.layers[i] = Layer { key: want, data };
         }
         self.pending.push((i, 0, h));
@@ -381,7 +462,7 @@ mod tests {
 
     #[test]
     fn painting_in_pieces_matches_painting_whole() {
-        let stroke = Stroke { points: vec![[0.2, 0.3], [0.25, 0.32], [0.4, 0.5], [0.6, 0.5]], radius: 0.04, feather: 0.6, flow: 1.0, erase: false, auto: false };
+        let stroke = Stroke { points: vec![[0.2, 0.3], [0.25, 0.32], [0.4, 0.5], [0.6, 0.5]], radius: 0.04, feather: 0.6, flow: 1.0, erase: false, auto: false, shape: Shape::Brush };
         let (w, h) = (300, 200);
         let mut whole = Stamper::new(w, h);
         whole.advance(&stroke, None, w, h);
@@ -396,12 +477,71 @@ mod tests {
     #[test]
     fn erase_takes_away() {
         let (w, h) = (100, 100);
-        let paint = Stroke { points: vec![[0.5, 0.5]], radius: 0.2, feather: 0.0, flow: 1.0, erase: false, auto: false };
+        let paint = Stroke { points: vec![[0.5, 0.5]], radius: 0.2, feather: 0.0, flow: 1.0, erase: false, auto: false, shape: Shape::Brush };
         let erase = Stroke { erase: true, radius: 0.1, ..paint.clone() };
         let data = draw(&[paint.clone()], None, w, h);
         assert_eq!(data[50 * w + 50], 255);
         let data = draw(&[paint, erase], None, w, h);
         assert_eq!(data[50 * w + 50], 0);
         assert_eq!(data[50 * w + 35], 255);
+    }
+
+    #[test]
+    fn areas_cover_what_they_should() {
+        let (w, h) = (300, 200);
+        let at = |d: &[u8], x: f32, y: f32| d[(y * h as f32) as usize * w + (x * w as f32) as usize];
+        let sky = Stroke::area(Shape::Gradient { from: [0.5, 0.2], to: [0.5, 0.6] }, 0.5, false);
+        let d = draw(&[sky.clone()], None, w, h);
+        assert_eq!((at(&d, 0.1, 0.1), at(&d, 0.9, 0.9)), (255, 0));
+        assert!((at(&d, 0.5, 0.4) as i32 - 128).abs() < 4 && at(&d, 0.1, 0.4) == at(&d, 0.9, 0.4));
+        // Slanted: square to its line on the picture, not on the stored 0..1.
+        let d = draw(&[Stroke::area(Shape::Gradient { from: [0.0, 0.0], to: [2.0 / 3.0, 1.0] }, 0.5, false)], None, w, h);
+        assert!((at(&d, 0.6, 0.1) as i32 - at(&d, 0.0667, 0.9) as i32).abs() < 4);
+        // A round one, wider than high; outside it; and turned a quarter.
+        let round = |angle, outside, erase| Stroke::area(Shape::Round { middle: [0.5, 0.5], reach: [0.5, 0.2], angle, outside }, 0.2, erase);
+        let d = draw(&[round(0.0, false, false)], None, w, h);
+        assert_eq!((at(&d, 0.5, 0.5), at(&d, 0.75, 0.5), at(&d, 0.5, 0.75)), (255, 255, 0));
+        let d = draw(&[round(0.0, true, false)], None, w, h);
+        assert_eq!((at(&d, 0.5, 0.5), at(&d, 0.5, 0.75)), (0, 255));
+        let d = draw(&[round(std::f32::consts::FRAC_PI_2, false, false)], None, w, h);
+        assert_eq!((at(&d, 0.75, 0.5), at(&d, 0.5, 0.75)), (0, 255));
+        // Taken out of the sky.
+        let d = draw(&[sky, Stroke::area(Shape::Round { middle: [0.2, 0.1], reach: [0.05, 0.05], angle: 0.0, outside: false }, 0.0, true)], None, w, h);
+        assert_eq!((at(&d, 0.2, 0.1), at(&d, 0.8, 0.1)), (0, 255));
+    }
+
+    #[test]
+    fn dragging_an_area_draws_the_same_as_from_scratch() {
+        let (w, h) = (240, 160);
+        let preview = crate::spots::Preview { width: w, height: h, rgb: (0..w * h * 3).map(|i| 0.1 + (i % 97) as f32 * 0.003).collect() };
+        let line = |y: f32, auto| Stroke { points: vec![[0.1, y], [0.8, y]], auto, flow: 0.6, ..Stroke::brush() };
+        let round = |x: f32| Stroke::area(Shape::Round { middle: [x, 0.5], reach: [0.2, 0.3], angle: 0.3, outside: false }, 0.5, true);
+        let mut masks = vec![Mask::new("A".into()), Mask::new("B".into())];
+        masks[0].strokes = vec![line(0.3, true), line(0.5, false), round(0.4), line(0.45, false)];
+        masks[1].strokes = vec![round(0.2), line(0.6, false)];
+        let mut drawn = Drawn::default();
+        let mut check = |masks: &[Mask]| {
+            drawn.sync(masks, None, &preview);
+            let fresh = Features::new(&preview);
+            for (i, m) in masks.iter().enumerate() {
+                assert!(drawn.layers[i].data == draw(&m.strokes, Some(&fresh), w, h), "mask {i}");
+            }
+        };
+        check(&masks);
+        for x in [0.42, 0.5, 0.6] {
+            masks[0].strokes[2] = round(x);
+            check(&masks);
+        }
+        masks[1].strokes[0] = round(0.7);
+        check(&masks);
+        masks[0].strokes[0] = line(0.7, true);
+        check(&masks);
+        masks[0].strokes.remove(1);
+        check(&masks);
+        masks.swap(0, 1);
+        masks[0].strokes.truncate(1);
+        check(&masks);
+        masks[0].strokes.clear();
+        check(&masks);
     }
 }

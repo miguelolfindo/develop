@@ -993,7 +993,7 @@ pointed camera would have.
 
 ### Masks
 
-Masks are sliders that change only part of the photo: you paint where they apply. Darken a bright
+Masks are sliders that change only part of the photo: you paint or draw where they apply. Darken a bright
 sky, lift a face in shadow, warm the sand, add clarity to a rock, all without touching the rest.
 
 - Click **Brush** (or press **K**) and paint on the photo. The first stroke starts **Mask 1**.
@@ -1003,6 +1003,21 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   folded under **Whole photo** (click it to open them).
 
   ![Painting a mask: Editing: Mask 2, with Done](images/mask-editing.png)
+- **Gradient:** click it, then drag across the photo, from where the change should be strongest to
+  where it should end. Good for a sky or a foreground. **Shift** keeps it straight.
+- **Round:** click it, then drag from the middle of the area outwards. Good for a face. **Shift**
+  makes a circle. **Outside** turns it around, so that everything but the area changes, for example
+  to darken the edges of the photo.
+- A gradient or round area becomes a new mask of its own. To combine it with the selected mask,
+  choose **Add to this mask** or **Erase from this mask** before you drag: add a round area to a
+  gradient, or take a mountain out of a sky.
+- Drag an area to move it, or its dots to change it: a gradient's ends; a round area's sides, and
+  the open dot outside it to turn it. Hold **Shift** to keep a round area's proportions. The
+  selected mask's areas are listed under its name: click one to show its dots, **×** (or the
+  **Delete** key) removes it.
+- **Dodge** and **Burn** are ready-made masks for making parts lighter or darker: Exposure one stop
+  up or down, and a soft brush that paints in a fifth at a time. Paint over a place again to make it
+  stronger. The brush goes back to how you had it when you select another mask.
 - **+ New** starts another mask, with its own sliders. A photo can have up to 8 masks. Click a
   mask's name in the list to select it: painting and the sliders below act on the selected mask.
 - Each mask has **Temp**, **Tint**, **Exposure**, **Contrast**, **Highlights**, **Shadows**,
@@ -1022,6 +1037,9 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
 - The tick beside a mask switches it off and on, to compare; the **×** deletes it. You can rename
   the selected mask under the list.
 - **Space**+drag (or the middle mouse button) pans while the brush is on.
+
+Develop 0.6.7, and a phone app from before there were gradients, show a photo without its gradient
+and round areas, but keep them when they save it.
 
 Masks are kept with the photo's other edits, in versions, and in Undo; they are copied with
 **Copy settings**. Presets leave them alone.
@@ -1249,7 +1267,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
 | [ / ] | Show / hide the folder panel / inspector; in Heal or with the mask brush, brush smaller / bigger |
 | Shift+[ / Shift+] | In Heal or with the mask brush: feather harder / softer |
-| Delete, Backspace | In Heal: remove the selected spot |
+| Delete, Backspace | In Heal: remove the selected spot. In Masks: remove the selected gradient or round area |
 | H | In Heal: hide / show the outlines |
 | Space+drag | In Heal or with the mask brush: pan |
 | Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |

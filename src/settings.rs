@@ -1396,7 +1396,7 @@ people	Talia	Miguel
         let mut a = sample();
         let mut m = crate::masks::Mask::new("Sky".into());
         m.values[crate::masks::EXPOSURE] = -1.0;
-        m.strokes.push(crate::masks::Stroke { points: vec![[0.2, 0.1], [0.6, 0.12]], radius: 0.1, feather: 0.5, flow: 1.0, erase: false, auto: true });
+        m.strokes.push(crate::masks::Stroke { points: vec![[0.2, 0.1], [0.6, 0.12]], radius: 0.1, feather: 0.5, flow: 1.0, erase: false, auto: true, shape: Default::default() });
         a.masks.push(m);
         a.transform = [-25.5, 10.0, 5.0, 90.0, -3.0, 4.0];
         let (_, back) = parse_line(&format!("photo	{}", saved_fields(&a))).expect("parses");

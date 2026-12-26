@@ -13,6 +13,7 @@ pub mod lens;
 pub mod find_server;
 pub mod library;
 pub mod list_file;
+pub mod areas;
 pub mod masks;
 pub mod offline;
 pub mod phone;
