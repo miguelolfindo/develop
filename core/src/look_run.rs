@@ -2,7 +2,7 @@
 //! on, and what to say about it. The app opens the photos, works out the look and saves; nothing
 //! here waits or reads a file.
 //!
-//! 1. Count the edited photos. When there are any, ask with `already_edited` whether to skip them
+//! 1. Count the edited photos (`is_edited`, or `seems_edited` from their files alone). When there are any, ask with `already_edited` whether to skip them
 //!    (chosen beforehand) or replace their edits, each time.
 //! 2. `LookRun::begin`, then keep `text` in a file. Write the file again after every call that changes
 //!    something: it is how a run goes on after the app was closed.
@@ -16,7 +16,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::dvlp;
-use crate::phone::{saved, EditFile, Settings};
+use crate::phone::{read_edits, saved, starting_edits, EditFile, Settings};
 
 const FORMAT: u64 = 1;
 /// A run left alone longer than this asks before it goes on, in seconds: the person may have
@@ -44,6 +44,25 @@ pub fn is_edited(file: &EditFile, starting: &Settings) -> bool {
         // Not known: taken for edited, so that nothing is lost.
         _ => true,
     }
+}
+
+/// `is_edited` from the text of the edit file alone, to count photos that haven't been opened: what
+/// temperature a raw opens with isn't known then. `picture`: as for `starting_edits`.
+///
+/// A photo with nothing changed but its temperature can't be told from an untouched one, and is not
+/// counted. `LookRun::check` knows, and leaves it alone unless the person chose to replace. A file
+/// that can't be read isn't counted either: it is never replaced, whatever the answer.
+#[cfg_attr(feature = "phones", uniffi::export)]
+pub fn seems_edited(edits: Option<String>, picture: bool) -> bool {
+    let Some(mut file) = edits.and_then(|t| read_edits(t).ok()) else { return false };
+    let Some(starting) = read_edits(starting_edits(0.0, picture)).ok().and_then(|f| f.settings) else { return false };
+    if let Some(s) = &mut file.settings {
+        match starting.values.get("temp") {
+            Some(k) => s.values.insert("temp".into(), k.clone()),
+            None => s.values.remove("temp"),
+        };
+    }
+    is_edited(&file, &starting)
 }
 
 fn photos(n: u32) -> String {
@@ -432,7 +451,7 @@ impl LookRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::phone::{read_edits, save_on_phone, set_stars, starting_edits, write_edits};
+    use crate::phone::{save_on_phone, set_stars, write_edits};
 
     const K: f32 = 5200.0;
 
@@ -466,6 +485,33 @@ mod tests {
         assert!(is_edited(&file(edit("0.5")), &starting()));
         // A version counts, even with the photo itself back at its start.
         assert!(is_edited(&save_on_phone(EditFile::default(), starting(), "Phone".into(), 5), &starting()));
+    }
+
+    #[test]
+    fn edited_going_by_the_file_alone() {
+        let starred = |text: String| write_edits(set_stars(read_edits(text).unwrap(), 4)).unwrap();
+        let changed = |name: &str, value: &str, picture: bool| {
+            let mut file = read_edits(starting_edits(if picture { 0.0 } else { K }, picture)).unwrap();
+            assert!(file.settings.as_mut().unwrap().values.insert(name.into(), value.into()).is_some(), "{name}");
+            write_edits(file).unwrap()
+        };
+        for picture in [false, true] {
+            assert!(!seems_edited(None, picture));
+            for kelvin in [0.0, K] {
+                let untouched = starting_edits(kelvin, picture);
+                assert!(!seems_edited(Some(untouched.clone()), picture), "untouched, with the camera's temperature");
+                assert!(!seems_edited(Some(starred(untouched)), picture), "stars are no edit");
+            }
+            assert!(seems_edited(Some(changed("exposure", "0.5", picture)), picture));
+            assert!(seems_edited(Some(changed("tint", "4", picture)), picture));
+            assert!(seems_edited(Some(write_edits(save_on_phone(EditFile::default(), starting(), "Phone".into(), 5)).unwrap()), picture));
+            assert!(!seems_edited(Some("Develop settings 99\nwhat\n".into()), picture));
+        }
+        // Only the temperature: not counted, and still left alone.
+        let warmer = changed("temp", "7000", false);
+        assert!(!seems_edited(Some(warmer.clone()), false));
+        let r = run(false, &[("a", Some(warmer.clone()))]);
+        assert_eq!(r.check("a".into(), Some(warmer), &starting(), false), RunStep::Leave);
     }
 
     #[test]

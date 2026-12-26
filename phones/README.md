@@ -17,7 +17,8 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
   `set_look_strength` and `take_look_off`. They are the computer's looks, worked out the same way.
   Faces are found with the model in `../models` (YuNet, MIT), which is built into the library. AI
   Denoise stays on the computer.
-- Auto on several photos: `already_edited` for the question to ask, `is_edited` for one photo, and
+- Auto on several photos: `seems_edited` to count them from their edit files,
+  `already_edited` for the question to ask, `is_edited` for one open photo, and
   `LookRun` for the run itself: which photo is next, which to leave alone, stopping and going on after
   the app was closed, and what to say at the end. The order of the calls is at the top of
   `../core/src/look_run.rs`.
