@@ -14,6 +14,19 @@ use crate::search::{natural_cmp, plain, About, Asked};
 /// Separates words inside one field of the saved list (they cannot contain it).
 pub(crate) const SEP: char = '\u{1f}';
 
+/// (year, month, day) from "2026:07:01 14:03:00" (EXIF) or "2026-07-01T14:03:00" (ISO).
+pub fn ymd(date: &str) -> Option<(u32, u32, u32)> {
+    let num = |r: std::ops::Range<usize>| date.get(r).and_then(|s| s.parse::<u32>().ok());
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    (y > 1800 && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
+}
+
+/// A time to the second, however it is written ("2026:07:01 14:03:00", "2026-07-01T14:03:00").
+pub fn second(date: &str) -> Option<String> {
+    let digits: String = date.chars().filter(char::is_ascii_digit).take(14).collect();
+    (digits.len() == 14 && ymd(date).is_some()).then_some(digits)
+}
+
 /// How an app points at a photo: a path, or a phone's own name for it.
 pub trait Place: Clone + Eq + Ord + Hash {
     fn text(&self) -> String;

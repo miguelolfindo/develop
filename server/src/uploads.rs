@@ -127,12 +127,7 @@ pub fn clean(text: &str) -> String {
     cleaned.chars().take(80).collect()
 }
 
-/// (year, month, day) from "2026:07:01 14:03:00" (EXIF) or "2026-07-01T14:03:00" (ISO).
-pub fn ymd(date: &str) -> Option<(u32, u32, u32)> {
-    let num = |r: std::ops::Range<usize>| date.get(r).and_then(|s| s.parse::<u32>().ok());
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    (y > 1800 && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
-}
+pub use develop_engine::library::{second, ymd};
 
 /// Where a photo goes, inside the upload folder: the pattern filled in, then the file name.
 /// Err(()) when it has no date and no-date photos are skipped.
@@ -163,12 +158,6 @@ pub fn file_name(file: &str) -> Option<String> {
 /// When the photo was taken, as its file says.
 fn date_of(path: &Path) -> Option<String> {
     files::date_from_head(path).or_else(|| files::tiff_info(path).and_then(|i| i.date))
-}
-
-/// A time to the second, however it is written ("2026:07:01 14:03:00", "2026-07-01T14:03:00").
-pub fn second(date: &str) -> Option<String> {
-    let digits: String = date.chars().filter(char::is_ascii_digit).take(14).collect();
-    (digits.len() == 14 && ymd(date).is_some()).then_some(digits)
 }
 
 /// What the library's list knows of a photo, to find one that is already there.

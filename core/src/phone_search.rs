@@ -353,6 +353,15 @@ impl ServerCopy {
         self.list.lock().unwrap().len() as u32
     }
 
+    /// Whether the photo at this path on the server is another than the one taken at `taken` (its time as
+    /// the camera wrote it, or as `/v1/uploads/check` gets it): the one this phone knew there was removed
+    /// or renamed, and its edit mustn't go to the other. False when it isn't known: the path isn't in the
+    /// list, or either has no time. Ask it for a path the phone noted itself; those the check gave are right.
+    pub fn is_another(&self, path: String, taken: Option<String>) -> bool {
+        let there = self.list.lock().unwrap().get(&path).and_then(|p| library::second(&p.taken));
+        matches!((there, taken.as_deref().and_then(library::second)), (Some(a), Some(b)) if a != b)
+    }
+
     /// An edit of one of the server's photos was made here (`edits`: its edit file as it is now),
     /// so searches go by it at once. A keyword that was taken off doesn't come back as an automatic
     /// one: it is refused too (see `refuse`).
@@ -701,6 +710,12 @@ mod tests {
         let find = |a: Asked| c.find(&a).into_iter().map(|f| (f.place, f.rating)).collect::<Vec<_>>();
         assert_eq!(find(Asked { words: "ana".into(), ..Default::default() }).len(), 2);
         assert_eq!(find(Asked { words: "ana".into(), folder: "p/x".into(), ..Default::default() }), [("p/x/a.jpg".to_owned(), 1)]);
+        // The photo it knew at a place, or another that has its name now.
+        let another = |path: &str, taken: Option<&str>| c.is_another(path.into(), taken.map(str::to_owned));
+        assert!(another("p/x/a.jpg", Some("2026-01-01T10:00:01")) && another("p/x/a.jpg", Some("2025:01:01 10:00:00")));
+        for (path, taken) in [("p/x/a.jpg", Some("2026-01-01T10:00:00")), ("p/x/a.jpg", Some("2026:01:01 10:00:00.250")), ("p/x/a.jpg", None), ("p/x/a.jpg", Some("0000:00:00 00:00:00")), ("p/x/gone.jpg", Some("2025:01:01 10:00:00"))] {
+            assert!(!another(path, taken), "{path} {taken:?}");
+        }
         // Its own change shows at once.
         c.edited("p/x/a.jpg".into(), format!("{}\nrating\t5\npeople\tBen\n", crate::dvlp::SIDECAR_HEADER));
         assert_eq!(find(Asked { stars: 5, words: "ben".into(), ..Default::default() }), [("p/x/a.jpg".to_owned(), 5)]);
