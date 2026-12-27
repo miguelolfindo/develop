@@ -192,14 +192,3 @@ impl Areas {
         });
     }
 }
-
-/// What an area is called in the panel.
-pub fn title(s: &Stroke) -> &'static str {
-    match (s.shape, s.erase) {
-        (Shape::Brush, _) => "Brush",
-        (Shape::Gradient { .. }, false) => "Gradient",
-        (Shape::Gradient { .. }, true) => "Gradient (erases)",
-        (Shape::Round { .. }, false) => "Round",
-        (Shape::Round { .. }, true) => "Round (erases)",
-    }
-}

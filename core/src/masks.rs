@@ -61,6 +61,17 @@ impl Stroke {
         Self { feather, erase, shape, ..Self::brush() }
     }
 
+    /// What it is called in the list.
+    pub fn title(&self) -> &'static str {
+        match (self.shape, self.erase) {
+            (Shape::Brush, _) => "Brush",
+            (Shape::Gradient { .. }, false) => "Gradient",
+            (Shape::Gradient { .. }, true) => "Gradient (erases)",
+            (Shape::Round { .. }, false) => "Round",
+            (Shape::Round { .. }, true) => "Round (erases)",
+        }
+    }
+
     /// For dodging and burning: soft, and a fifth at a time, so that going over a place again
     /// makes it stronger.
     pub fn gentle(self) -> Self {
@@ -107,6 +118,31 @@ impl Mask {
 /// A name for a new mask: "Mask 1", "Mask 2"... the first not taken.
 pub fn next_name(masks: &[Mask]) -> String {
     (1..).map(|n| format!("Mask {n}")).find(|n| !masks.iter().any(|m| &m.name == n)).unwrap_or_default()
+}
+
+/// The most the masks may take up in an edit file, in characters. An edit is kept more than once in its
+/// file (its versions), and a server takes files of up to a million.
+const MOST_PAINTED: usize = 200_000;
+
+/// Why nothing more can be painted, in words for the person; none while there is room. `field`: the
+/// masks as stored.
+pub fn full_line(field: &str) -> Option<String> {
+    (field.len() > MOST_PAINTED).then(|| "The painted masks leave no room for more. Delete one, or paint with a bigger brush.".into())
+}
+
+/// Why there can't be another mask.
+pub fn no_more_line(masks: &[Mask]) -> Option<String> {
+    (masks.len() >= MAX_MASKS).then(|| format!("This photo has {MAX_MASKS} masks, the most it can have. Delete one to add another."))
+}
+
+/// The most points one stroke has: minutes of painting without letting go.
+const MOST_POINTS: usize = 10_000;
+
+/// Go on with a stroke: `t` is kept once it is far enough from the last point kept.
+pub fn paint_on(stroke: &mut Stroke, t: [f32; 2], aspect: f32) {
+    if stroke.points.len() < MOST_POINTS {
+        crate::spots::paint_on(&mut stroke.points, t, stroke.radius, aspect);
+    }
 }
 
 /// Where a new area goes.

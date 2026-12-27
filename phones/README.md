@@ -25,6 +25,8 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
 - `GalleryEdits` (in develop-core): the edits of the phone's own photos, kept as `.dvlp` files in the app, and
   which photo each belongs to. The order of the calls is at the top of `core/src/gallery_edits.rs`.
 - `picture_print`: what tells one picture from another, for `GalleryEdits`.
+- `mask_list`, `add_mask`, `paint_begin`, `draw_area` and the calls around them: Dodge, Burn and masks, painted or
+  drawn. The order of the calls is at the top of `phones/src/masks.rs`.
 - `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
   search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
 

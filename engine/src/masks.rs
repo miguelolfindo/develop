@@ -26,8 +26,9 @@ use std::hash::{Hash, Hasher};
 /// stops, contrast as log2 of the power, highlights, shadows; whites, blacks, texture,
 /// clarity; dehaze, saturation), and the white balance change as log2 gains on the
 /// white-balanced camera colours. `gains` gives the camera white balance gains for a
-/// temperature and tint; `kelvin` and `tint` are the photo's own.
-pub fn fill_uniforms(masks: &[Mask], kelvin: f32, tint: f32, contrast_units: f32, gains: impl Fn(f32, f32) -> [f32; 3], u: &mut crate::pipeline::Uniforms) {
+/// temperature and tint; `kelvin` and `tint` are the photo's own. `painting`: the mask a stroke is
+/// being painted on, which shows from its first touch.
+pub fn fill_uniforms(masks: &[Mask], painting: Option<usize>, kelvin: f32, tint: f32, contrast_units: f32, gains: impl Fn(f32, f32) -> [f32; 3], u: &mut crate::pipeline::Uniforms) {
     let mut n = 0;
     let base = gains(kelvin, tint);
     for (i, m) in masks.iter().enumerate().take(MAX_MASKS) {
@@ -47,7 +48,8 @@ pub fn fill_uniforms(masks: &[Mask], kelvin: f32, tint: f32, contrast_units: f32
         };
         u.mask_wb[i] = wb;
         // Masks after the last one that changes anything need not be read at all.
-        if !m.is_idle() {
+        let begun = painting == Some(i) && m.on && m.values.iter().any(|v| v.abs() >= 1e-4);
+        if begun || !m.is_idle() {
             n = i + 1;
         }
     }
@@ -425,6 +427,14 @@ impl Drawn {
         if auto && self.features.is_none() {
             self.features = Some(Features::new(preview));
         }
+        // A stroke that was given up: its mask is as it was before it.
+        let goes_on = |p: &Painting| painting.is_some_and(|(i, _)| i == p.mask && masks.get(i).is_some_and(|m| strokes_key(&m.strokes, w, h) == p.base_key));
+        if self.painting.as_ref().is_some_and(|p| !goes_on(p)) {
+            if let Some(p) = self.painting.take() {
+                self.layers[p.mask] = Layer { key: p.base_key, data: p.base };
+                self.pending.push((p.mask, 0, h));
+            }
+        }
         for i in 0..MAX_MASKS {
             let want = masks.get(i).map_or(0, |m| strokes_key(&m.strokes, w, h));
             match painting {
@@ -439,9 +449,6 @@ impl Drawn {
                 }
                 _ => self.bring(i, want, masks, dragging),
             }
-        }
-        if painting.is_none() {
-            self.painting = None;
         }
     }
 

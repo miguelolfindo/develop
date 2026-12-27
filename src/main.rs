@@ -3314,7 +3314,7 @@ impl App {
         spots::fill_uniforms(&self.spots, &current, loaded.width / loaded.height.max(1.0), &mut u);
         // Masks, once their pictures are on the GPU at the photo's size.
         if !self.masks.is_empty() && self.mask_state.borrow().gpu_size.0 > 0 {
-            masks::fill_uniforms(&self.masks, self.adjust.kelvin, self.tint, CONTRAST_UNITS, |k, t| loaded.color.wb_gains_tinted(k, t), &mut u);
+            masks::fill_uniforms(&self.masks, self.mask_paint.as_ref().and(self.mask_selected), self.adjust.kelvin, self.tint, CONTRAST_UNITS, |k, t| loaded.color.wb_gains_tinted(k, t), &mut u);
         }
         // Tone curve and Color Mixer (the "before" view and the scene measurement leave them out).
         edit::add_colour(&mut u, &self.curve, &self.regions, &self.hsl, self.mono, &self.mono_mix);
@@ -3361,7 +3361,7 @@ impl App {
             // Only the open edit's masks are drawn, so a version shows its masks when they are
             // the same ones (its sliders may differ).
             if !v.masks.is_empty() && self.mask_state.borrow().gpu_size.0 > 0 && v.masks.iter().map(|m| &m.strokes).eq(self.masks.iter().map(|m| &m.strokes)) {
-                masks::fill_uniforms(&v.masks, Adjust::from_array(v.values).kelvin, v.tint, CONTRAST_UNITS, |k, t| loaded.color.wb_gains_tinted(k, t), &mut u);
+                masks::fill_uniforms(&v.masks, None, Adjust::from_array(v.values).kelvin, v.tint, CONTRAST_UNITS, |k, t| loaded.color.wb_gains_tinted(k, t), &mut u);
             }
             return u;
         }
@@ -5383,7 +5383,7 @@ impl App {
                 for (j, area) in self.masks[i].strokes.iter().enumerate().filter(|(_, s)| selected && s.shape != masks::Shape::Brush) {
                     ui.horizontal(|ui| {
                         ui.add_space(34.0);
-                        if ui.selectable_label(self.mask_tool && self.mask_areas.selected == Some(j), mask_areas::title(area)).on_hover_text("Show this area's handles on the photo").clicked() {
+                        if ui.selectable_label(self.mask_tool && self.mask_areas.selected == Some(j), area.title()).on_hover_text("Show this area's handles on the photo").clicked() {
                             choose_area = Some(j);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5525,7 +5525,7 @@ impl App {
             ui.label(ui::dim(if empty { "This mask is empty. Paint with Brush, or draw a Gradient or Round area." } else { "Click an area on the photo or in the list to change it." }, 11.5));
             return;
         };
-        heading(ui, mask_areas::title(area));
+        heading(ui, area.title());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Mode").color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -10840,12 +10840,7 @@ impl MaskInput<'_> {
         let released = !ui.input(|i| i.pointer.primary_down());
         if let Some(stroke) = self.paint.as_mut() {
             if let Some(p) = response.interact_pointer_pos() {
-                let t = map.to_texture(p);
-                let t = [t[0].clamp(0.0, 1.0), t[1].clamp(0.0, 1.0)];
-                let last = *stroke.points.last().unwrap_or(&t);
-                if ((t[0] - last[0]) * aspect).hypot(t[1] - last[1]) >= 0.1 * stroke.radius {
-                    stroke.points.push(t);
-                }
+                masks::paint_on(stroke, map.to_texture(p), aspect);
             }
             if released {
                 self.finish();

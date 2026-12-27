@@ -137,6 +137,9 @@ struct Server {
     uploads: Mutex<uploads::Settings>,
     /// Photos saved by uploads, with the change number they were saved at (for /v1/changes).
     uploaded: Mutex<Vec<(u64, String)>>,
+    /// The photos sent lately and the device each came from, which may send its edit after it even to
+    /// a folder phones don't see.
+    sent_from: Mutex<Vec<(String, String)>>,
     /// Photos filed into the library that its list may not have yet: path, size and time. Held while
     /// one is saved, so the same photo from two phones at once is saved once.
     just_filed: Mutex<Vec<(String, u64, String)>>,
@@ -270,6 +273,7 @@ pub fn run(o: Options) -> ! {
         edits: data.join("phone-edits"),
         uploads: Mutex::new(uploads::load(&data)),
         uploaded: Mutex::new(Vec::new()),
+        sent_from: Mutex::new(Vec::new()),
         just_filed: Mutex::new(Vec::new()),
         culls: cull::Culls::default(),
         small: small::Small::new(&data, o.thumb_size, o.thumb_quality),
@@ -808,6 +812,11 @@ fn shown(s: &Server, rel: &str) -> bool {
     list.is_empty() || list.iter().any(|p| inside(&rel, p))
 }
 
+/// What a phone is called where its key itself must not be kept.
+fn phone_id(key: &str) -> String {
+    format!("phone {}", key.chars().take(16).collect::<String>())
+}
+
 /// A path inside a folder given twice, through its own mount, where the server may be allowed
 /// to write (the copy inside the photos is usually read-only).
 fn write_place(s: &Server, rel: &str) -> String {
@@ -1180,7 +1189,11 @@ fn handle(s: &Arc<Server>, mut r: Request) {
                 Who::Phone(n) => n.clone(),
                 _ => helper_name.clone(),
             };
-            match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel)) { Ok(()) } else { Err((404, "no such photo".into())) }) {
+            let own = || {
+                let (path, from) = (canonical(s, &rel), header(&r, "X-Develop-Device").map(|k| phone_id(&k)));
+                s.sent_from.lock().unwrap().iter().any(|(p, by)| *p == path && Some(by) == from.as_ref())
+            };
+            match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel) || own()) { Ok(()) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
                 Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by) {
                     Ok(saved) => {
@@ -1205,7 +1218,7 @@ fn handle(s: &Arc<Server>, mut r: Request) {
             };
             // Phones by their key: two may have the same name.
             let device = match (&who, header(&r, "X-Develop-Device"), header(&r, "X-Develop-Key").and_then(|k| s.helper_keys.lock().unwrap().get(&k).cloned())) {
-                (Who::Phone(n), Some(key), _) => Some((format!("phone {}", key.chars().take(16).collect::<String>()), n.clone())),
+                (Who::Phone(n), Some(key), _) => Some((phone_id(&key), n.clone())),
                 (Who::Helper, _, Some(n)) => Some((format!("computer {n}"), n)),
                 _ => None,
             };
@@ -2313,6 +2326,14 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                 Ok(uploads::Saved::New(path)) => {
                     let path = canonical(s, &path);
                     s.overview.arrived(&path, by);
+                    if let Some((id, _)) = &device {
+                        let mut sent = s.sent_from.lock().unwrap();
+                        sent.push((path.clone(), id.clone()));
+                        let n = sent.len();
+                        if n > 1000 {
+                            sent.drain(..n - 1000);
+                        }
+                    }
                     // Phones waiting on /v1/changes hear about it at once.
                     let mut q = s.queue();
                     q.ready_seq += 1;

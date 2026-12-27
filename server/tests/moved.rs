@@ -174,3 +174,51 @@ fn a_computer_makes_the_pictures_a_server_cannot() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A phone may send the edit of a photo it has just sent, also when phones don't see that folder.
+#[test]
+fn an_uploaded_photos_edit_comes_along() {
+    let dir = std::env::temp_dir().join(format!("develop-sent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("library/Shown")).unwrap();
+    std::fs::create_dir_all(dir.join("library/Inbox")).unwrap();
+    std::fs::write(dir.join("library/Inbox/other.jpg"), b"not theirs").unwrap();
+    let (port, discovery) = (free_port(), free_port());
+    let at = format!("http://127.0.0.1:{port}");
+    let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
+        .arg("--library")
+        .arg(dir.join("library"))
+        .arg("--data")
+        .arg(dir.join("data"))
+        .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Running(child);
+    let since = Instant::now();
+    while request(&at, "GET", "/v1/hello", "", "").is_none() {
+        assert!(since.elapsed() < Duration::from_secs(40), "the server didn't start");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
+    let pair = |name: &str| {
+        let code = read(request(&at, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
+        let paired = read(request(&at, "POST", "/v1/pair", "", &serde_json::json!({ "code": code, "name": name }).to_string()));
+        format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap())
+    };
+    let (phone, another) = (pair("Phone"), pair("Phone"));
+    assert_eq!(request(&at, "POST", "/admin/folders", "", r#"{"show":["Shown"],"hide":[]}"#).unwrap().0, 200);
+    assert_eq!(request(&at, "POST", "/admin/uploads/folder", "", r#"{"folder":"Inbox"}"#).unwrap().0, 200);
+
+    let sent = read(request(&at, "PUT", "/v1/uploads/file?file=a.jpg&taken=2026:05:01%2010:00:00", &phone, "a photo"));
+    let path = sent["saved"].as_str().expect("saved").to_owned();
+    let edit = format!("{}\nrating\t3\n", develop_engine::dvlp::SIDECAR_HEADER);
+    let put = |key: &str, path: &str| request(&at, "PUT", &format!("/v1/edits?path={path}"), key, &edit).unwrap().0;
+    assert_eq!(put(&phone, &path), 200);
+    assert_eq!((put(&another, &path), put(&phone, "Inbox/other.jpg"), put(&phone, "Inbox/gone.jpg")), (404, 404, 404));
+    // It stays out of sight otherwise.
+    assert_eq!(request(&at, "GET", &format!("/v1/edits?path={path}"), &phone, "").unwrap().0, 404);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

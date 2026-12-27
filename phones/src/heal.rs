@@ -117,19 +117,27 @@ pub fn remove_spot(spots: String, index: u32) -> String {
     spots::to_field(&list)
 }
 
-fn to_texture(map: &PictureMap, p: Point) -> Option<[f32; 2]> {
+pub(crate) fn to_texture(map: &PictureMap, p: Point) -> Option<[f32; 2]> {
     let t = map.picture_to_texture(map.frame_to_picture([p.x, p.y]));
     // Past the horizon of a strong perspective there is no picture.
     (t.iter().all(|v| v.is_finite() && v.abs() < 5.0)).then_some(t)
 }
 
-fn to_frame(map: &PictureMap, t: [f32; 2]) -> Point {
+pub(crate) fn to_frame(map: &PictureMap, t: [f32; 2]) -> Point {
     let [x, y] = map.picture_to_frame(map.texture_to_picture(t));
     Point { x, y }
 }
 
-fn inside(t: [f32; 2]) -> bool {
+pub(crate) fn inside(t: [f32; 2]) -> bool {
     t.iter().all(|v| (0.0..=1.0).contains(v))
+}
+
+/// How far `reach` (a part of the frame's height) is on the stored picture, at `point`, which is `t`
+/// there: straightening and perspective change it.
+pub(crate) fn reach_there(map: &PictureMap, point: Point, t: [f32; 2], reach: f32) -> f32 {
+    let near = [Point { y: point.y + reach, ..point }, Point { y: point.y - reach, ..point }];
+    let far = near.iter().filter_map(|&p| to_texture(map, p)).map(|n| ((n[0] - t[0]) * map.aspect()).hypot(n[1] - t[1])).fold(f32::MAX, f32::min);
+    if far < f32::MAX { far } else { 0.0 }
 }
 
 /// The edge of everything within `radius` of `points`.
@@ -178,10 +186,7 @@ impl DrawnPhoto {
     pub fn touch(&self, spots: String, selected: Option<u32>, point: Point, reach: f32) -> Touch {
         let map = self.photo().map();
         let Some(t) = to_texture(&map, point) else { return Touch { drag: None, tap: None } };
-        // How far `reach` is on the stored picture, here: straightening and perspective change it.
-        let near = [Point { y: point.y + reach, ..point }, Point { y: point.y - reach, ..point }];
-        let far = near.iter().filter_map(|&p| to_texture(&map, p)).map(|n| ((n[0] - t[0]) * map.aspect()).hypot(n[1] - t[1])).fold(f32::MAX, f32::min);
-        let reach = if far < f32::MAX { far } else { 0.0 };
+        let reach = reach_there(&map, point, t, reach);
         let (drag, tap) = spots::touched(&spots::from_field(&spots), selected.map(|i| i as usize), t, map.aspect(), reach);
         let spot = |(index, source)| TouchedSpot { index: index as u32, source };
         Touch { drag: drag.map(spot), tap: tap.map(spot) }

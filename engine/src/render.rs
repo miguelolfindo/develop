@@ -136,6 +136,10 @@ pub struct Photo<'a> {
     pub edit: Saved,
     grids: Vec<Option<spots::HealGrid>>,
     drawn: masks::Drawn,
+    /// The stroke being painted, and on which mask (see `paint_view`). Setting an edit ends it.
+    pub painting: Option<(usize, masks::Stroke)>,
+    /// The mask to show in red on a screen.
+    pub shown_mask: Option<usize>,
     /// The small copy of the picture that healing and masks are worked out on.
     preview: spots::Preview,
     /// How the camera was held (quarter turns), and how much smaller the picture is than the photo.
@@ -200,6 +204,8 @@ impl<'a> Photo<'a> {
             color,
             grids: Vec::new(),
             drawn: masks::Drawn::default(),
+            painting: None,
+            shown_mask: None,
             // Heal spots and masks are drawn on a reduced copy of the picture.
             preview: spots::Preview::from_mips(&image.mips, 2400),
             camera_turns: image.quarter_turns,
@@ -223,12 +229,14 @@ impl<'a> Photo<'a> {
     /// Put `saved` on the photo (None: as it opens, with no edit), for the next drawing. Only what
     /// the change touches is worked out again, so it can follow a slider.
     pub fn set_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32) -> Result<(), String> {
-        self.apply_edit(gpu, saved, exposure_shift);
+        self.apply_edit(gpu, saved, exposure_shift, false);
         self.measure_scene(gpu)
     }
 
-    /// `set_edit` without measuring the photo's levels for it.
-    fn apply_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32) {
+    /// `set_edit` without measuring the photo's levels for it. `moving`: something is being dragged, a
+    /// mask's area perhaps.
+    fn apply_edit(&mut self, gpu: &Gpu, saved: Option<&Saved>, exposure_shift: f32, moving: bool) {
+        self.painting = None;
         // The photo as it opens, then its saved edit on top.
         let as_shot = self.color.as_shot_kelvin;
         self.adjust = Adjust { kelvin: as_shot, ..Adjust::default() };
@@ -276,28 +284,38 @@ impl<'a> Photo<'a> {
             };
             self.grids.push(grid);
         }
-        if !self.edit.masks.is_empty() {
-            let drawn = &mut self.drawn;
-            drawn.sync(&self.edit.masks, None, false, &self.preview);
-            let (w, h) = drawn.size;
-            if w > 0 && h > 0 {
-                let mut pending = std::mem::take(&mut drawn.pending);
-                if drawn.gpu_size != (w, h) {
-                    self.renderer.set_mask_size(&gpu.device, w as u32, h as u32);
-                    drawn.gpu_size = (w, h);
-                    pending = (0..drawn.layers.len()).map(|i| (i, 0, h)).collect();
-                }
-                let zeros = vec![0u8; w * h];
-                for (i, y0, y1) in pending {
-                    let data = &drawn.layers[i].data;
-                    self.renderer.write_mask_rows(&gpu.queue, i, if data.is_empty() { &zeros } else { data }, y0, y1);
-                }
-            }
-        }
+        self.sync_masks(gpu, moving);
         // A straightened or perspective-corrected photo's crop is fit inside the picture again.
         if !crate::transform::is_identity(&self.edit.transform) || self.edit.angle != 0.0 {
             let inside = self.frame().geometry().constrain(crop::to_display(self.edit.quarter_turns, self.edit.crop));
             self.edit.crop = crop::to_stored(self.edit.quarter_turns, inside);
+        }
+    }
+
+    /// Bring the masks' pictures on the GPU up to date.
+    fn sync_masks(&mut self, gpu: &Gpu, moving: bool) {
+        if self.edit.masks.is_empty() {
+            return;
+        }
+        let drawn = &mut self.drawn;
+        drawn.sync(&self.edit.masks, self.painting.as_ref().map(|(i, s)| (*i, s)), moving, &self.preview);
+        let (w, h) = drawn.size;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let mut pending = std::mem::take(&mut drawn.pending);
+        if drawn.gpu_size != (w, h) {
+            self.renderer.set_mask_size(&gpu.device, w as u32, h as u32);
+            drawn.gpu_size = (w, h);
+            pending = (0..drawn.layers.len()).map(|i| (i, 0, h)).collect();
+        }
+        let mut zeros = Vec::new();
+        for (i, y0, y1) in pending {
+            let data = &drawn.layers[i].data;
+            if data.is_empty() && zeros.is_empty() {
+                zeros = vec![0u8; w * h];
+            }
+            self.renderer.write_mask_rows(&gpu.queue, i, if data.is_empty() { &zeros } else { data }, y0, y1);
         }
     }
 
@@ -373,10 +391,38 @@ impl<'a> Photo<'a> {
         spots::fill_uniforms(&edit.spots, &current, self.width / self.height.max(1.0), &mut u);
         if !edit.masks.is_empty() && self.drawn.gpu_size.0 > 0 {
             let color = &self.color;
-            masks::fill_uniforms(&edit.masks, adjust.kelvin, edit.tint, edit::CONTRAST_UNITS, |k, t| color.wb_gains_tinted(k, t), &mut u);
+            masks::fill_uniforms(&edit.masks, self.painting.as_ref().map(|p| p.0), adjust.kelvin, edit.tint, edit::CONTRAST_UNITS, |k, t| color.wb_gains_tinted(k, t), &mut u);
         }
         edit::add_colour(&mut u, &edit.curve, &edit.regions, &edit.hsl, edit.mono, &edit.mono_mix);
         u
+    }
+
+    /// `uniforms` for a part of the picture on a screen: with the mask to show, and the whole
+    /// picture when not `cropped`.
+    fn for_screen(&self, region: [f32; 4], cropped: bool) -> crate::pipeline::Uniforms {
+        let mut u = self.uniforms(Self::view(region));
+        if !cropped {
+            u.crop = EVERYTHING;
+        }
+        if let Some(i) = self.shown_mask.filter(|&i| i < self.edit.masks.len() && self.drawn.gpu_size.0 > 0) {
+            u.mask_info[1] = (i + 1) as f32;
+        }
+        u
+    }
+
+    /// `render_view` while a stroke is being painted (`painting`): only what was painted since the
+    /// last time is worked out, and nothing else of the edit.
+    pub fn paint_view(&mut self, gpu: &Gpu, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
+        self.sync_masks(gpu, false);
+        self.render_view(gpu, region, width, height, cropped)
+    }
+
+    /// The stroke being painted is done: it goes on its mask as `stroke` (as it is stored).
+    pub fn paint_done(&mut self, stroke: masks::Stroke) {
+        let Some((i, _)) = self.painting.take() else { return };
+        let Some(m) = self.edit.masks.get_mut(i) else { return };
+        self.drawn.finish(i, &m.strokes, &stroke, &self.preview);
+        m.strokes.push(stroke);
     }
 
     /// Draw the photo as it opens, unedited, in the edit's shape (turns, crop, straightening and
@@ -444,10 +490,7 @@ impl<'a> Photo<'a> {
     /// `cropped`: leave out what the crop cuts off, as in the finished photo.
     pub fn render_view(&mut self, gpu: &Gpu, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
         self.sync_profile(gpu);
-        let mut u = self.uniforms(Self::view(region));
-        if !cropped {
-            u.crop = EVERYTHING;
-        }
+        let u = self.for_screen(region, cropped);
         self.renderer.render_view(&gpu.device, &gpu.queue, &u, width, height)
     }
 
@@ -457,11 +500,8 @@ impl<'a> Photo<'a> {
     /// with `set_edit` and `render_view`: the levels are then ready, and the picture exact.
     #[allow(clippy::too_many_arguments)]
     pub fn render_moving(&mut self, gpu: &Gpu, saved: Option<&Saved>, region: [f32; 4], width: u32, height: u32, cropped: bool) -> Result<Vec<u8>, String> {
-        self.apply_edit(gpu, saved, 0.0);
-        let mut u = self.uniforms(Self::view(region));
-        if !cropped {
-            u.crop = EVERYTHING;
-        }
+        self.apply_edit(gpu, saved, 0.0, true);
+        let u = self.for_screen(region, cropped);
         let wanted = self.scene_wanted();
         let (view, small) = self.renderer.render_view_and(&gpu.device, &gpu.queue, &u, width, height, wanted.as_ref().map(|(u, w, h)| (&**u, *w, *h)))?;
         if let (Some((uniforms, _, _)), Some(small)) = (wanted, small) {

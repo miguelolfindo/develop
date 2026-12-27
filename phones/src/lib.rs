@@ -22,9 +22,11 @@ use develop_engine::{crop, lens, raw, transform, wgpu};
 mod details;
 mod auto;
 mod heal;
+mod masks;
 pub use auto::{auto_looks, auto_looks_version, look_in, AutoChoice, AutoLook, LookOn, Looked};
 pub use details::{picture_print, read_photo_details, PhotoDetails, PhotoFile};
 pub use heal::{change_spot, new_spot_look, remove_spot, spot_looks, spot_sizes, AddedSpot, SpotLook, SpotOutline, SpotSizes, Touch, TouchedSpot};
+pub use masks::*;
 
 uniffi::setup_scaffolding!("develop_phones");
 // The edit file's calls (develop-core) are in this library too.
@@ -315,6 +317,14 @@ pub struct DrawnPhoto {
 impl DrawnPhoto {
     fn finished(&self, long_side: Option<u32>) -> Result<Drawn, DrawError> {
         let mut photo = self.photo();
+        // The red mask is for the screen.
+        let shown = photo.shown_mask.take();
+        let drawn = self.finished_of(&mut photo, long_side);
+        photo.shown_mask = shown;
+        drawn
+    }
+
+    fn finished_of(&self, photo: &mut Photo<'static>, long_side: Option<u32>) -> Result<Drawn, DrawError> {
         let (w, h) = photo.output_size();
         if let Some(long) = long_side.filter(|&l| l < w.max(h)) {
             let s = long.max(1) as f32 / w.max(h) as f32;
