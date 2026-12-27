@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use crate::phone::{merge_offline_edit, EditsError, OfflineMerge};
+use crate::phone::{merge_offline_edit, read_edits, write_edits, EditFile, EditsError, OfflineMerge};
 
 /// The edit couldn't be kept on this device. It isn't safe: tell the person, and keep the photo open.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +103,12 @@ const ENDING: &str = "waiting";
 const REFUSED_FOR: Duration = Duration::from_secs(600);
 /// Sendings kept in mind for a photo: more never got an answer.
 const MOST_SENDINGS: usize = 8;
+
+/// `base`, or an edit file with nothing in it, with the settings of `starting`.
+fn with_settings_of(base: Option<String>, starting: &str) -> Result<String, EditsError> {
+    let base = base.map_or(Ok(EditFile::default()), read_edits)?;
+    write_edits(EditFile { settings: read_edits(starting.to_owned())?.settings, ..base })
+}
 
 impl Item {
     /// A first line with the photo and how long each part is, so half a file is never taken for a
@@ -249,17 +255,20 @@ impl WaitingEdits {
     }
 
     /// What to send for this photo, now that the server answers. `there`: the photo's edit file as
-    /// the server gives it at this moment; `phone`: this device's name. None when nothing waits.
+    /// the server gives it at this moment; `phone`: this device's name; `starting`: the server said it
+    /// is only a starting edit (`X-Develop-From` "start"), so nobody has edited the photo there and this
+    /// edit becomes the photo's own, whatever it was made on. None when nothing waits.
     /// Save `text` on the server unless `save` is false, then call `sent`
     /// with its `number`; `refused` when it won't, and nothing when no answer came.
-    pub fn to_send(&self, path: String, there: String, phone: String) -> Result<Option<EditToSend>, EditsError> {
+    pub fn to_send(&self, path: String, there: String, phone: String, starting: bool) -> Result<Option<EditToSend>, EditsError> {
         let mut items = self.items();
         let Some(i) = items.iter_mut().find(|i| i.path == path) else { return Ok(None) };
         // Nothing changed there since, or an earlier try did arrive and only its answer was lost.
         let merged = if i.base.as_ref() == Some(&there) || i.edits == there {
             OfflineMerge { text: i.edits.clone(), aside: None }
         } else {
-            merge_offline_edit(i.base.clone(), i.edits.clone(), there.clone(), phone, crate::clock::now() as i64)?
+            let base = if starting { Some(with_settings_of(i.base.clone(), &there)?) } else { i.base.clone() };
+            merge_offline_edit(base, i.edits.clone(), there.clone(), phone, crate::clock::now() as i64)?
         };
         let number = self.last_number.fetch_add(1, Ordering::Relaxed) + 1;
         if i.sending.len() == MOST_SENDINGS {
@@ -344,11 +353,11 @@ mod tests {
         let w = WaitingEdits::new(at.clone());
         assert_eq!(w.all().iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["p/b.arw", "p/é.arw"]);
         // The server's changed meanwhile: both changes are in what is sent.
-        let send = w.to_send("p/é.arw".into(), file("keywords\tsea\tboat"), "Phone".into()).unwrap().unwrap();
+        let send = w.to_send("p/é.arw".into(), file("keywords\tsea\tboat"), "Phone".into(), false).unwrap().unwrap();
         assert!(send.save && send.aside.is_none());
         assert_eq!(keywords(&send.text), ["sea", "boat", "sun", "sand"]);
         // The answer got lost: the server has it now, and nothing is sent twice.
-        let again = w.to_send("p/é.arw".into(), send.text.clone(), "Phone".into()).unwrap().unwrap();
+        let again = w.to_send("p/é.arw".into(), send.text.clone(), "Phone".into(), false).unwrap().unwrap();
         assert_eq!((again.save, &again.text), (false, &send.text));
         w.sent("p/é.arw".into(), again.number);
         w.sent("p/é.arw".into(), again.number);
@@ -364,12 +373,12 @@ mod tests {
         let at = folder("meanwhile");
         let w = WaitingEdits::new(at.clone());
         w.put("a".into(), Some(file("keywords\tsea")), file("keywords\tsea\tsun")).unwrap();
-        let send = w.to_send("a".into(), file("keywords\tsea\tboat"), "Phone".into()).unwrap().unwrap();
+        let send = w.to_send("a".into(), file("keywords\tsea\tboat"), "Phone".into(), false).unwrap().unwrap();
         w.put("a".into(), None, file("keywords\tsea\tsun\tsand")).unwrap();
         w.sent("a".into(), send.number);
         let w = WaitingEdits::new(at.clone());
         assert_eq!(w.count(), 1);
-        let next = w.to_send("a".into(), send.text, "Phone".into()).unwrap().unwrap();
+        let next = w.to_send("a".into(), send.text, "Phone".into(), false).unwrap().unwrap();
         // The other device's "boat" isn't taken for one removed here.
         assert_eq!(keywords(&next.text), ["sea", "boat", "sun", "sand"]);
         w.sent("a".into(), next.number);
@@ -385,9 +394,9 @@ mod tests {
         let w = WaitingEdits::new(at.clone());
         let there = file("keywords\tsea");
         w.put("a".into(), Some(there.clone()), file("keywords\tsea\tsun")).unwrap();
-        let first = w.to_send("a".into(), there.clone(), "Phone".into()).unwrap().unwrap();
+        let first = w.to_send("a".into(), there.clone(), "Phone".into(), false).unwrap().unwrap();
         w.put("a".into(), None, file("keywords\tsea\tsun\tsand")).unwrap();
-        let second = w.to_send("a".into(), there, "Phone".into()).unwrap().unwrap();
+        let second = w.to_send("a".into(), there, "Phone".into(), false).unwrap().unwrap();
         assert_ne!(first.number, second.number);
         w.sent("a".into(), first.number);
         assert_eq!(keywords(&WaitingEdits::new(at.clone()).edits("a".into()).unwrap()), ["sea", "sun", "sand"], "still the only copy");
@@ -395,7 +404,7 @@ mod tests {
         assert_eq!((w.count(), w.server_had("a".into())), (0, Some(second.text)));
         // A late answer to an earlier one takes nothing away.
         w.put("a".into(), None, file("keywords\tsea")).unwrap();
-        w.to_send("a".into(), file("keywords\tsun"), "Phone".into()).unwrap().unwrap();
+        w.to_send("a".into(), file("keywords\tsun"), "Phone".into(), false).unwrap().unwrap();
         for old in [first.number, second.number] {
             w.sent("a".into(), old);
             assert_eq!(w.count(), 1);
@@ -414,8 +423,40 @@ mod tests {
         // What is read later doesn't change what the edit was made on.
         w.server_has("a".into(), file("keywords\tsea\tboat\tsun"));
         let w = WaitingEdits::new(at.clone());
-        let send = w.to_send("a".into(), file("keywords\tsea\tboat\tsun"), "Phone".into()).unwrap().unwrap();
+        let send = w.to_send("a".into(), file("keywords\tsea\tboat\tsun"), "Phone".into(), false).unwrap().unwrap();
         assert_eq!(keywords(&send.text), ["sea", "sun"]);
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    /// A photo nobody edited on the server gets the phone's edit as its own, not as a version beside the
+    /// starting one: sent with an upload (made on nothing the server knows), or after its edits were removed.
+    #[test]
+    fn a_starting_edit_is_nobodys() {
+        let at = folder("starting");
+        let exposure = |text: &str| read_edits(text.into()).unwrap().settings.map(|s| crate::phone::settings_line(s).unwrap());
+        let edited = |value: f32| {
+            let mut f = read_edits(crate::phone::starting_edits(0.0, true)).unwrap();
+            f.settings.as_mut().unwrap().values.insert("exposure".into(), value.to_string());
+            f.keywords = vec!["sea".into()];
+            write_edits(f).unwrap()
+        };
+        let start = crate::phone::starting_edits(5200.0, true);
+        for base in [None, Some(edited(0.5)), Some(start.clone())] {
+            let w = WaitingEdits::new(at.clone());
+            w.put("a".into(), base, edited(1.0)).unwrap();
+            let send = w.to_send("a".into(), start.clone(), "Phone".into(), true).unwrap().unwrap();
+            assert!(send.save && send.aside.is_none());
+            assert_eq!(exposure(&send.text), exposure(&edited(1.0)));
+            w.remove("a".into());
+        }
+        // Someone's own edit is never replaced.
+        let w = WaitingEdits::new(at.clone());
+        w.put("a".into(), None, edited(1.0)).unwrap();
+        let send = w.to_send("a".into(), edited(2.0), "Phone".into(), false).unwrap().unwrap();
+        assert_eq!((send.aside.as_deref(), exposure(&send.text)), (Some("Phone, offline"), exposure(&edited(2.0))));
+        // Stars and keywords given on the phone go along with it.
+        let send = w.to_send("a".into(), start, "Phone".into(), true).unwrap().unwrap();
+        assert_eq!(keywords(&send.text), ["sea"]);
         std::fs::remove_dir_all(at).unwrap();
     }
 
@@ -466,7 +507,7 @@ mod tests {
         let at = folder("stays");
         let w = WaitingEdits::new(at.clone());
         w.put("a".into(), None, file("rating\t3")).unwrap();
-        assert!(w.to_send("a".into(), "nonsense".into(), "Phone".into()).is_err());
+        assert!(w.to_send("a".into(), "nonsense".into(), "Phone".into(), false).is_err());
         w.refused("a".into(), Refused::Gone);
         assert!(w.all()[0].trouble.as_ref().unwrap().contains("no longer on your server"));
         assert_eq!(w.count(), 1);
