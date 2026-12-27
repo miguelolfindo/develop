@@ -364,7 +364,9 @@ fn as_stored(stroke: &Stroke) -> Option<Stroke> {
 
 #[uniffi::export]
 impl DrawnPhoto {
-    /// Show this mask in red (None: none). Off until the person asks for it. It shows in what `draw`,
+    /// Show this mask in red (None: none). As on the computer: off for a mask to dodge or burn with
+    /// (`gentle`) until the person asks for it, on for one of their own, which may change nothing yet. It
+    /// shows in what `draw`,
     /// `draw_moving` and `paint` give, never in the finished photo.
     pub fn show_mask(&self, index: Option<u32>) {
         self.photo().shown_mask = index.map(|i| i as usize);
