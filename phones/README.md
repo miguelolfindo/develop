@@ -22,6 +22,9 @@ on every device. The edit file's calls (`../core`) are in this library too: an a
   `LookRun` for the run itself: which photo is next, which to leave alone, stopping and going on after
   the app was closed, and what to say at the end. The order of the calls is at the top of
   `../core/src/look_run.rs`.
+- `GalleryEdits` (in develop-core): the edits of the phone's own photos, kept as `.dvlp` files in the app, and
+  which photo each belongs to. The order of the calls is at the top of `core/src/gallery_edits.rs`.
+- `picture_print`: what tells one picture from another, for `GalleryEdits`.
 - `read_photo_details`: camera, lens and the time a photo was taken, read as on the computer, for the
   search of the phone's own photos. The app hands over a `PhotoFile` that reads parts of the file.
 
