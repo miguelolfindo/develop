@@ -2356,11 +2356,15 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                 places.into_iter().filter_map(|p| resolve(s, &p).ok().map(|on_disk| (p, on_disk))).collect()
             };
             let saved = uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body, &find);
-            if let (Some(just), Ok(uploads::Saved::New(path))) = (&mut just, &saved) {
+            if let Ok(uploads::Saved::New(path)) = &saved {
+                // Also with an upload folder of its own: the check says where a photo just sent is.
+                let just = just.get_or_insert_with(|| s.just_filed.lock().unwrap());
+                let when = when.take();
+                let when = if when.is_empty() { taken.clone().unwrap_or_default() } else { when };
                 if just.len() >= 1000 {
                     s.search.with_photos(|p| just.retain(|j| !p.contains_key(&j.0)));
                 }
-                just.push((canonical(s, path), body.len() as u64, when.take()));
+                just.push((canonical(s, path), body.len() as u64, when));
             }
             drop(just);
             match saved {

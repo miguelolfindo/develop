@@ -217,6 +217,8 @@ fn an_uploaded_photos_edit_comes_along() {
 
     let sent = read(request(&at, "PUT", "/v1/uploads/file?file=a.jpg&taken=2026:05:01%2010:00:00", &phone, "a photo"));
     let path = sent["saved"].as_str().expect("saved").to_owned();
+    let v = read(request(&at, "POST", "/v1/uploads/check", &phone, r#"{"files":[{"file":"a.jpg","bytes":7,"taken":"2026:05:01 10:00:00"}]}"#));
+    assert_eq!((&v["sent"][0], v["paths"][0].as_str()), (&0.into(), Some(path.as_str())), "an upload folder of its own");
     let edit = format!("{}\nrating\t3\n", develop_engine::dvlp::SIDECAR_HEADER);
     let put = |key: &str, path: &str| request(&at, "PUT", &format!("/v1/edits?path={path}"), key, &edit).unwrap().0;
     let get = |key: &str, path: &str| request(&at, "GET", &format!("/v1/edits?path={path}"), key, "").unwrap();
