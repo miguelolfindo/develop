@@ -180,6 +180,25 @@ fn about_path(edit: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// A new photo got this place. An edit still here is of the one that was there before and is gone: it
+/// must not count for the new one. Kept beside, under another name, as it may be the only copy.
+pub fn set_aside(edits: &Path, rel: &str) {
+    let path = edit_path(edits, rel);
+    let about = about_path(&path);
+    if !path.exists() && !about.exists() {
+        return;
+    }
+    let other = |p: &Path, n: u32| {
+        let mut name = p.as_os_str().to_owned();
+        name.push(format!(".before-{n}"));
+        PathBuf::from(name)
+    };
+    let n = (1..).find(|n| !other(&path, *n).exists() && !other(&about, *n).exists()).unwrap_or(1);
+    // (The note first: without it the edit isn't used.)
+    let _ = std::fs::rename(&about, other(&about, n));
+    let _ = std::fs::rename(&path, other(&path, n));
+}
+
 /// Whether the photo's edit here is one this phone sent.
 pub fn sent_by(edits: &Path, rel: &str, from: &str) -> bool {
     let about = std::fs::read(about_path(&edit_path(edits, rel))).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());

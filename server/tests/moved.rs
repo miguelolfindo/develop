@@ -262,8 +262,15 @@ fn an_uploaded_photos_edit_comes_along() {
     std::fs::remove_dir(dir.join("library/Shown")).unwrap();
     assert_eq!(gone(&phone, "b.jpg", &shown), (0, 0), "no folder");
     std::fs::rename(&away, dir.join("library/Shown")).unwrap();
-    // Sent again on purpose, it is saved.
-    assert!(read(request(&at, "PUT", "/v1/uploads/file?file=b.jpg&taken=2026:05:02%2010:00:00", &phone, "one shown"))["saved"].is_string());
+    // Sent again on purpose, it is saved, and an edit left from before isn't taken for the new photo's.
+    assert_eq!(get(&phone, &shown).0, 404);
+    std::fs::write(&on_disk, b"for a moment").unwrap();
+    assert_eq!((put(&phone, &shown), get(&another, &shown).1), (200, edit.clone().into_bytes()));
+    std::fs::remove_file(&on_disk).unwrap();
+    assert_eq!(read(request(&at, "PUT", "/v1/uploads/file?file=b.jpg&taken=2026:05:02%2010:00:00", &phone, "one shown"))["saved"].as_str(), Some(shown.as_str()));
+    assert_ne!(get(&another, &shown).1, edit.clone().into_bytes());
+    let kept = std::fs::read_dir(dir.join("data/phone-edits/Shown")).unwrap().flatten().filter(|e| std::fs::read(e.path()).is_ok_and(|b| b == edit.as_bytes())).count();
+    assert_eq!(kept, 1, "set aside, not lost");
     assert_eq!(gone(&phone, "b.jpg", &shown), (1, 0));
     assert_eq!(request(&at, "POST", "/admin/uploads/folder", "", r#"{"folder":"Inbox","library":true}"#).unwrap().0, 200);
     let hidden = read(request(&at, "PUT", "/v1/uploads/file?file=c.jpg&taken=2026:05:03%2010:00:00", &phone, "one hidden"))["saved"].as_str().unwrap().to_owned();

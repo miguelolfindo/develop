@@ -2330,11 +2330,16 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             // Photos the phone sent before (`path`: where it noted they went) that are neither there nor
             // found elsewhere: removed, so the person may send them again. Not said when the library folder
             // itself is away, or of a place this phone can't see.
+            // Or another photo has the place now, by its time.
+            let another = |i: usize, p: &str| {
+                let there = s.search.with_photos(|all| all.get(p).and_then(|q| uploads::second(&q.taken)));
+                matches!((there, files[i].2.as_deref().and_then(uploads::second)), (Some(a), Some(b)) if a != b)
+            };
             let gone: Vec<usize> = (0..files.len())
                 .filter(|i| !sent.contains(i) && places[*i].is_empty())
                 .filter(|i| list[*i]["path"].as_str().map(|p| canonical(s, p.trim_matches('/'))).is_some_and(|p| {
                     let library = p.split('/').next().is_some_and(|top| std::fs::read_dir(s.real(top)).is_ok_and(|mut d| d.next().is_some()));
-                    p.contains('/') && may_see(&p) && library && resolve(s, &p).is_ok_and(|f| !f.exists())
+                    p.contains('/') && may_see(&p) && library && resolve(s, &p).is_ok_and(|f| !f.exists() || another(*i, &p))
                 }))
                 .collect();
             json(200, serde_json::json!({ "sent": sent, "paths": paths, "gone": gone }))
@@ -2371,6 +2376,8 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             };
             let saved = uploads::save_upload(&u, &root, &folder, &file, &name, taken.as_deref(), body, &find);
             if let Ok(uploads::Saved::New(path)) = &saved {
+                phones::set_aside(&s.edits, path);
+                phones::set_aside(&s.edits, &canonical(s, path));
                 // Also with an upload folder of its own: the check says where a photo just sent is.
                 let just = just.get_or_insert_with(|| s.just_filed.lock().unwrap());
                 let when = when.take();
