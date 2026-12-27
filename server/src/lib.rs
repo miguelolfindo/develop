@@ -28,7 +28,7 @@ mod small;
 mod tailscale;
 mod uploads;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -819,9 +819,12 @@ fn phone_id(key: &str) -> String {
 
 /// A photo this phone sent itself: just now, or one whose edit here is the phone's own. `key`: the phone's.
 fn own_photo(s: &Server, rel: &str, key: Option<String>) -> bool {
-    let Some(from) = key.map(|k| phone_id(&k)) else { return false };
+    key.is_some_and(|k| sent_by(s, rel, &phone_id(&k)))
+}
+
+fn sent_by(s: &Server, rel: &str, phone: &str) -> bool {
     let path = canonical(s, rel);
-    s.sent_from.lock().unwrap().iter().any(|(p, by)| *p == path && *by == from) || phones::sent_by(&s.edits, rel, &from)
+    s.sent_from.lock().unwrap().iter().any(|(p, by)| *p == path && by == phone) || phones::sent_by(&s.edits, rel, phone)
 }
 
 /// An edit file, with who made it, when, and where it is from ("phone", "library" or "start").
@@ -2293,15 +2296,34 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
                 .map(|f| (f["file"].as_str().unwrap_or("").to_owned(), f["bytes"].as_u64().unwrap_or(0), f["taken"].as_str().map(str::to_owned), f["name"].as_str().unwrap_or("").to_owned()))
                 .collect();
             let mut sent = uploads::already_sent(&u, &root, &files);
+            // Anywhere in the library, by name, size and time: the places of each.
+            let of = |file: &str, bytes: u64, taken: &str| Some((file.to_lowercase(), bytes, uploads::second(taken)?));
+            let mut places: Vec<Vec<String>> = vec![Vec::new(); files.len()];
+            let mut asked: HashMap<_, Vec<usize>> = HashMap::new();
+            for (i, (file, bytes, taken, _)) in files.iter().enumerate() {
+                if let Some(k) = of(file, *bytes, taken.as_deref().unwrap_or("")) {
+                    asked.entry(k).or_default().push(i);
+                }
+            }
+            let mut found = |path: &str, bytes: u64, taken: &str| {
+                for i in of(search::name_of(path), bytes, taken).and_then(|k| asked.get(&k)).into_iter().flatten() {
+                    places[*i].push(path.to_owned());
+                }
+            };
+            s.just_filed.lock().unwrap().iter().for_each(|(path, bytes, taken)| found(path, *bytes, taken));
+            s.search.with_photos(|p| p.iter().for_each(|(path, p)| found(path, p.stamp.0, &p.taken)));
             if u.library {
-                // Anywhere in the library, by name, size and time.
-                let of = |file: &str, bytes: u64, taken: Option<&str>| (file.to_lowercase(), bytes, uploads::second(taken.unwrap_or("")));
-                let there: HashSet<_> = s.search.with_photos(|p| p.iter().map(|(path, p)| of(search::name_of(path), p.stamp.0, Some(&p.taken))).filter(|k| k.2.is_some()).collect());
-                sent.extend(files.iter().enumerate().filter(|(_, (file, bytes, taken, _))| there.contains(&of(file, *bytes, taken.as_deref()))).map(|(i, _)| i));
+                sent.extend(places.iter().enumerate().filter(|(_, p)| !p.is_empty()).map(|(i, _)| i));
                 sent.sort();
                 sent.dedup();
             }
-            json(200, serde_json::json!({ "sent": sent }))
+            // Where each of them is, for an edit that is to go to it: only a place phones see or a photo
+            // this one sent, and only where the time agrees too, as many cameras make every raw the same size.
+            let paths: Vec<Option<String>> = sent
+                .iter()
+                .map(|i| places[*i].iter().map(|p| canonical(s, p)).filter(|p| (shown(s, p) || id.is_some_and(|id| sent_by(s, p, id))) && resolve(s, p).is_ok_and(|f| f.is_file())).min())
+                .collect();
+            json(200, serde_json::json!({ "sent": sent, "paths": paths }))
         }
         (Method::Put, ["file"]) => {
             let u = settings();

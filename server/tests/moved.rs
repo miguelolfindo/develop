@@ -228,6 +228,23 @@ fn an_uploaded_photos_edit_comes_along() {
     assert_eq!(get(&phone, &path), (200, edit.clone().into_bytes()));
     assert_eq!((get(&another, &path).0, get(&phone, "Inbox/other.jpg").0), (404, 404));
     assert_eq!(request(&at, "GET", &format!("/v1/thumb?size=300&path={path}"), &phone, "").unwrap().0, 404);
+    // Asked about a photo that is there, the server says where, so nothing is sent again to find out:
+    // by name, size and time, and in a hidden folder only to the phone it came from.
+    let check = |key: &str, file: &str, bytes: u64, taken: &str| {
+        let v = read(request(&at, "POST", "/v1/uploads/check", key, &serde_json::json!({ "files": [{ "file": file, "bytes": bytes, "taken": taken }] }).to_string()));
+        (v["sent"].as_array().unwrap().len(), v["paths"].as_array().unwrap().first().and_then(|p| p.as_str()).map(str::to_owned))
+    };
+    assert_eq!(request(&at, "POST", "/admin/uploads/folder", "", r#"{"folder":"Shown","library":true}"#).unwrap().0, 200);
+    let shown = read(request(&at, "PUT", "/v1/uploads/file?file=b.jpg&taken=2026:05:02%2010:00:00", &phone, "one shown"))["saved"].as_str().unwrap().to_owned();
+    for key in [&phone, &another] {
+        assert_eq!(check(key, "B.JPG", 9, "2026-05-02T10:00:00"), (1, Some(shown.clone())));
+        assert_eq!(check(key, "b.jpg", 9, "2026:05:02 10:00:01").1, None, "another time");
+        assert_eq!(check(key, "b.jpg", 8, "2026:05:02 10:00:00"), (0, None));
+    }
+    assert_eq!(request(&at, "POST", "/admin/uploads/folder", "", r#"{"folder":"Inbox","library":true}"#).unwrap().0, 200);
+    let hidden = read(request(&at, "PUT", "/v1/uploads/file?file=c.jpg&taken=2026:05:03%2010:00:00", &phone, "one hidden"))["saved"].as_str().unwrap().to_owned();
+    assert_eq!(check(&phone, "c.jpg", 10, "2026:05:03 10:00:00"), (1, Some(hidden)));
+    assert_eq!(check(&another, "c.jpg", 10, "2026:05:03 10:00:00"), (1, None));
     // Also when the server was started again.
     drop(server);
     let server = start();
