@@ -151,7 +151,8 @@ fn edit_path(edits: &Path, rel: &str) -> PathBuf {
 
 /// Keep the phone's edit of a photo: a Develop edit file (`.dvlp`, the same one Develop writes
 /// beside each photo), kept as it is, with which phone sent it and when beside it (`.dvlp.json`).
-pub fn save_edit(edits: &Path, rel: &str, body: &[u8], phone: &str) -> Result<u64, String> {
+/// `from`: which phone that is, whatever it is called (see `sent_by`).
+pub fn save_edit(edits: &Path, rel: &str, body: &[u8], phone: &str, from: Option<&str>) -> Result<u64, String> {
     if body.len() > MAX_EDIT_BYTES {
         return Err("edit too big".into());
     }
@@ -162,7 +163,7 @@ pub fn save_edit(edits: &Path, rel: &str, body: &[u8], phone: &str) -> Result<u6
     let path = edit_path(edits, rel);
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("could not keep the edit: {e}"))?;
     let saved = now();
-    let about = serde_json::json!({ "photo": rel, "saved": saved, "by": phone });
+    let about = serde_json::json!({ "photo": rel, "saved": saved, "by": phone, "from": from });
     let keep = |path: &Path, bytes: &[u8]| -> Result<(), String> {
         let temp = path.with_extension("part");
         std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, path)).map_err(|e| format!("could not keep the edit: {e}"))
@@ -177,6 +178,12 @@ fn about_path(edit: &Path) -> PathBuf {
     let mut name = edit.as_os_str().to_owned();
     name.push(".json");
     PathBuf::from(name)
+}
+
+/// Whether the photo's edit here is one this phone sent.
+pub fn sent_by(edits: &Path, rel: &str, from: &str) -> bool {
+    let about = std::fs::read(about_path(&edit_path(edits, rel))).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    about.is_some_and(|a| a["from"].as_str() == Some(from))
 }
 
 /// The phone's edit file of a photo, with which phone sent it and when (seconds since 1970).

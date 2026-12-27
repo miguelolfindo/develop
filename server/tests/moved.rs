@@ -185,22 +185,26 @@ fn an_uploaded_photos_edit_comes_along() {
     std::fs::write(dir.join("library/Inbox/other.jpg"), b"not theirs").unwrap();
     let (port, discovery) = (free_port(), free_port());
     let at = format!("http://127.0.0.1:{port}");
-    let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
-        .arg("--library")
-        .arg(dir.join("library"))
-        .arg("--data")
-        .arg(dir.join("data"))
-        .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let server = Running(child);
-    let since = Instant::now();
-    while request(&at, "GET", "/v1/hello", "", "").is_none() {
-        assert!(since.elapsed() < Duration::from_secs(40), "the server didn't start");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let start = || {
+        let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
+            .arg("--library")
+            .arg(dir.join("library"))
+            .arg("--data")
+            .arg(dir.join("data"))
+            .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = Running(child);
+        let since = Instant::now();
+        while request(&at, "GET", "/v1/hello", "", "").is_none() {
+            assert!(since.elapsed() < Duration::from_secs(40), "the server didn't start");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        server
+    };
+    let server = start();
     let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
     let pair = |name: &str| {
         let code = read(request(&at, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
@@ -215,10 +219,19 @@ fn an_uploaded_photos_edit_comes_along() {
     let path = sent["saved"].as_str().expect("saved").to_owned();
     let edit = format!("{}\nrating\t3\n", develop_engine::dvlp::SIDECAR_HEADER);
     let put = |key: &str, path: &str| request(&at, "PUT", &format!("/v1/edits?path={path}"), key, &edit).unwrap().0;
+    let get = |key: &str, path: &str| request(&at, "GET", &format!("/v1/edits?path={path}"), key, "").unwrap();
+    assert_eq!(get(&phone, &path).0, 200, "no edit yet: the starting one");
     assert_eq!(put(&phone, &path), 200);
     assert_eq!((put(&another, &path), put(&phone, "Inbox/other.jpg"), put(&phone, "Inbox/gone.jpg")), (404, 404, 404));
-    // It stays out of sight otherwise.
-    assert_eq!(request(&at, "GET", &format!("/v1/edits?path={path}"), &phone, "").unwrap().0, 404);
+    // It gets back what it sent, and nothing others wrote beside the photo; the others get nothing.
+    std::fs::write(dir.join("library").join(format!("{}.dvlp", path.trim_start_matches("library/"))), edit.replace("rating\t3", "rating\t5")).unwrap();
+    assert_eq!(get(&phone, &path), (200, edit.clone().into_bytes()));
+    assert_eq!((get(&another, &path).0, get(&phone, "Inbox/other.jpg").0), (404, 404));
+    assert_eq!(request(&at, "GET", &format!("/v1/thumb?size=300&path={path}"), &phone, "").unwrap().0, 404);
+    // Also when the server was started again.
+    drop(server);
+    let server = start();
+    assert_eq!((get(&phone, &path).0, put(&phone, &path), put(&another, &path)), (200, 200, 404));
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

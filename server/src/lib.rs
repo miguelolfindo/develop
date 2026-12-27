@@ -817,6 +817,22 @@ fn phone_id(key: &str) -> String {
     format!("phone {}", key.chars().take(16).collect::<String>())
 }
 
+/// A photo this phone sent itself: just now, or one whose edit here is the phone's own. `key`: the phone's.
+fn own_photo(s: &Server, rel: &str, key: Option<String>) -> bool {
+    let Some(from) = key.map(|k| phone_id(&k)) else { return false };
+    let path = canonical(s, rel);
+    s.sent_from.lock().unwrap().iter().any(|(p, by)| *p == path && *by == from) || phones::sent_by(&s.edits, rel, &from)
+}
+
+/// An edit file, with who made it, when, and where it is from ("phone", "library" or "start").
+fn edit_answer(bytes: Vec<u8>, by: &str, saved: u64, from: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(bytes)
+        .with_header(Header::from_bytes("Content-Type", "text/plain; charset=utf-8").unwrap())
+        .with_header(Header::from_bytes("X-Develop-By", helper::percent_encode(by)).unwrap())
+        .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap())
+        .with_header(Header::from_bytes("X-Develop-From", from).unwrap())
+}
+
 /// A path inside a folder given twice, through its own mount, where the server may be allowed
 /// to write (the copy inside the photos is usually read-only).
 fn write_place(s: &Server, rel: &str) -> String {
@@ -1149,8 +1165,17 @@ fn handle(s: &Arc<Server>, mut r: Request) {
         }
         (Method::Get, ["v1", "edits"]) => {
             let rel = query(&url, "path").unwrap_or_default();
-            match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel)) { Ok(p) } else { Err((404, "no such photo".into())) }) {
+            let seen = who == Who::Helper || shown(s, &rel);
+            match resolve(s, &rel).and_then(|p| if p.is_file() && (seen || own_photo(s, &rel, header(&r, "X-Develop-Device"))) { Ok(p) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
+                // A photo it sent to a folder phones don't see: only what it sent itself.
+                Ok(path) if !seen => {
+                    let from = header(&r, "X-Develop-Device").map(|k| phone_id(&k)).unwrap_or_default();
+                    match phones::load_edit_with(&s.edits, &rel).filter(|_| phones::sent_by(&s.edits, &rel, &from)) {
+                        Some((bytes, by, saved)) => edit_answer(bytes, &by, saved, "phone"),
+                        None => edit_answer(starting_edit(s, &rel, &path).into_bytes(), "", 0, "start"),
+                    }
+                }
                 Ok(path) => match develop_engine::dvlp::read_file(&develop_engine::dvlp::sidecar_path(&path)) {
                     // An edit file is there, but can't be read: a phone is told so, and doesn't open
                     // the photo as if it had no edits. A computer fetching the phone's edit gets it;
@@ -1174,11 +1199,7 @@ fn handle(s: &Arc<Server>, mut r: Request) {
                             None => (starting_edit(s, &rel, &path).into_bytes(), String::new(), 0, "start"),
                         },
                     };
-                    Response::from_data(bytes)
-                        .with_header(Header::from_bytes("Content-Type", "text/plain; charset=utf-8").unwrap())
-                        .with_header(Header::from_bytes("X-Develop-By", helper::percent_encode(&by)).unwrap())
-                        .with_header(Header::from_bytes("X-Develop-Saved", saved.to_string()).unwrap())
-                        .with_header(Header::from_bytes("X-Develop-From", from).unwrap())
+                    edit_answer(bytes, &by, saved, from)
                     }
                 }
             }
@@ -1189,13 +1210,11 @@ fn handle(s: &Arc<Server>, mut r: Request) {
                 Who::Phone(n) => n.clone(),
                 _ => helper_name.clone(),
             };
-            let own = || {
-                let (path, from) = (canonical(s, &rel), header(&r, "X-Develop-Device").map(|k| phone_id(&k)));
-                s.sent_from.lock().unwrap().iter().any(|(p, by)| *p == path && Some(by) == from.as_ref())
-            };
+            let device = header(&r, "X-Develop-Device");
+            let own = || own_photo(s, &rel, device.clone());
             match resolve(s, &rel).and_then(|p| if p.is_file() && (who == Who::Helper || shown(s, &rel) || own()) { Ok(()) } else { Err((404, "no such photo".into())) }) {
                 Err((c, e)) => json(c, serde_json::json!({ "error": e })),
-                Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by) {
+                Ok(()) => match phones::save_edit(&s.edits, &rel, &body, &by, device.as_deref().map(phone_id).as_deref()) {
                     Ok(saved) => {
                         let path = canonical(s, &rel);
                         let words = waiting_words(s, Some(&path)).remove(&path);
