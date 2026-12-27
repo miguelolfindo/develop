@@ -2312,6 +2312,9 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             };
             s.just_filed.lock().unwrap().iter().for_each(|(path, bytes, taken)| found(path, *bytes, taken));
             s.search.with_photos(|p| p.iter().for_each(|(path, p)| found(path, p.stamp.0, &p.taken)));
+            // (The list may not know yet that one was removed.)
+            let is_there = |p: &str| resolve(s, p).is_ok_and(|f| f.is_file());
+            places.iter_mut().for_each(|p| p.retain(|p| is_there(p)));
             if u.library {
                 sent.extend(places.iter().enumerate().filter(|(_, p)| !p.is_empty()).map(|(i, _)| i));
                 sent.sort();
@@ -2319,11 +2322,22 @@ fn uploads_request(s: &Server, method: &Method, rest: &[&str], url: &str, body: 
             }
             // Where each of them is, for an edit that is to go to it: only a place phones see or a photo
             // this one sent, and only where the time agrees too, as many cameras make every raw the same size.
+            let may_see = |p: &str| shown(s, p) || id.is_some_and(|id| sent_by(s, p, id));
             let paths: Vec<Option<String>> = sent
                 .iter()
-                .map(|i| places[*i].iter().map(|p| canonical(s, p)).filter(|p| (shown(s, p) || id.is_some_and(|id| sent_by(s, p, id))) && resolve(s, p).is_ok_and(|f| f.is_file())).min())
+                .map(|i| places[*i].iter().map(|p| canonical(s, p)).filter(|p| may_see(p)).min())
                 .collect();
-            json(200, serde_json::json!({ "sent": sent, "paths": paths }))
+            // Photos the phone sent before (`path`: where it noted they went) that are neither there nor
+            // found elsewhere: removed, so the person may send them again. Not said when the library folder
+            // itself is away, or of a place this phone can't see.
+            let gone: Vec<usize> = (0..files.len())
+                .filter(|i| !sent.contains(i) && places[*i].is_empty())
+                .filter(|i| list[*i]["path"].as_str().map(|p| canonical(s, p.trim_matches('/'))).is_some_and(|p| {
+                    let library = p.split('/').next().is_some_and(|top| std::fs::read_dir(s.real(top)).is_ok_and(|mut d| d.next().is_some()));
+                    p.contains('/') && may_see(&p) && library && resolve(s, &p).is_ok_and(|f| !f.exists())
+                }))
+                .collect();
+            json(200, serde_json::json!({ "sent": sent, "paths": paths, "gone": gone }))
         }
         (Method::Put, ["file"]) => {
             let u = settings();

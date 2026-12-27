@@ -243,6 +243,28 @@ fn an_uploaded_photos_edit_comes_along() {
         assert_eq!(check(key, "b.jpg", 9, "2026:05:02 10:00:01").1, None, "another time");
         assert_eq!(check(key, "b.jpg", 8, "2026:05:02 10:00:00"), (0, None));
     }
+    // Removed on the server: said of the place the phone noted, so it can offer to send it again.
+    let gone = |key: &str, file: &str, path: &str| {
+        let v = read(request(&at, "POST", "/v1/uploads/check", key, &serde_json::json!({ "files": [{ "file": file, "bytes": 9, "taken": "2026:05:02 10:00:00", "path": path }] }).to_string()));
+        (v["sent"].as_array().unwrap().len(), v["gone"].as_array().unwrap().len())
+    };
+    let on_disk = dir.join("library").join(shown.trim_start_matches("library/"));
+    std::fs::write(dir.join("library/Shown/stays.jpg"), b"another photo").unwrap();
+    assert_eq!((gone(&phone, "b.jpg", &shown), gone(&phone, "other.jpg", &shown)), ((1, 0), (0, 0)), "there");
+    std::fs::remove_file(&on_disk).unwrap();
+    assert_eq!(gone(&phone, "b.jpg", &shown), (0, 1));
+    assert_eq!(gone(&phone, "b.jpg", "Inbox/b.jpg"), (0, 0), "a place it can't see");
+    assert_eq!((gone(&phone, "b.jpg", "Shown/../b.jpg"), gone(&phone, "b.jpg", "Elsewhere/b.jpg"), gone(&phone, "b.jpg", "")), ((0, 0), (0, 0), (0, 0)));
+    let away = dir.join("library/Shown-away");
+    std::fs::rename(dir.join("library/Shown"), &away).unwrap();
+    std::fs::create_dir(dir.join("library/Shown")).unwrap();
+    assert_eq!(gone(&phone, "b.jpg", &shown), (0, 0), "the folder is there but empty: a disk that is away");
+    std::fs::remove_dir(dir.join("library/Shown")).unwrap();
+    assert_eq!(gone(&phone, "b.jpg", &shown), (0, 0), "no folder");
+    std::fs::rename(&away, dir.join("library/Shown")).unwrap();
+    // Sent again on purpose, it is saved.
+    assert!(read(request(&at, "PUT", "/v1/uploads/file?file=b.jpg&taken=2026:05:02%2010:00:00", &phone, "one shown"))["saved"].is_string());
+    assert_eq!(gone(&phone, "b.jpg", &shown), (1, 0));
     assert_eq!(request(&at, "POST", "/admin/uploads/folder", "", r#"{"folder":"Inbox","library":true}"#).unwrap().0, 200);
     let hidden = read(request(&at, "PUT", "/v1/uploads/file?file=c.jpg&taken=2026:05:03%2010:00:00", &phone, "one hidden"))["saved"].as_str().unwrap().to_owned();
     assert_eq!(check(&phone, "c.jpg", 10, "2026:05:03 10:00:00"), (1, Some(hidden)));
