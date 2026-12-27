@@ -89,6 +89,18 @@ impl Found {
     }
 }
 
+/// A month of the phone's own photos, for showing them all.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "phones", derive(uniffi::Record))]
+pub struct PhotoMonth {
+    /// "December 2026"; "No date" for photos without one, which come last.
+    pub title: String,
+    /// The phone's own names for them, newest first.
+    pub ids: Vec<String>,
+}
+
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
 /// The list of the phone's own photos, kept in a file.
 #[cfg_attr(feature = "phones", derive(uniffi::Object))]
 pub struct PhoneLibrary {
@@ -192,6 +204,35 @@ impl PhoneLibrary {
         }
         // (Not kept: they are read again next time.)
         let _ = list.write(&changes);
+    }
+
+    /// All the photos in the list by month, the newest first: how the phone's gallery is shown. By
+    /// `PhonePhoto::taken`, so it gets better once each photo was opened for its camera and lens; for one
+    /// the camera wrote no time in, put the file's.
+    pub fn months(&self) -> Vec<PhotoMonth> {
+        let mut all: Vec<(String, String)> = Vec::new();
+        library::Photos::each(&*self.list.lock().unwrap(), &mut |k, p| all.push((p.taken.clone(), k.to_owned())));
+        let mut dated = Vec::with_capacity(all.len());
+        for (taken, key) in all {
+            let month = || Some((taken.get(..4)?.parse::<u32>().ok().filter(|y| *y > 0)?, taken.get(5..7)?.parse::<usize>().ok().filter(|m| (1..=12).contains(m))?));
+            dated.push((month(), taken.clone(), key));
+        }
+        // (Those of the same second by file name, as in a burst, the last first too.)
+        let name = |k: &str| k.rsplit('/').next().unwrap_or(k).to_owned();
+        dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| crate::search::natural_cmp(&name(&b.2), &name(&a.2))).then_with(|| b.2.cmp(&a.2)));
+        let mut out: Vec<PhotoMonth> = Vec::new();
+        let mut last = None;
+        for (month, _, key) in dated {
+            if out.is_empty() || last != Some(month) {
+                let title = month.map_or("No date".to_owned(), |(y, m)| format!("{} {y}", MONTHS[m - 1]));
+                out.push(PhotoMonth { title, ids: Vec::new() });
+                last = Some(month);
+            }
+            if let Some(m) = out.last_mut() {
+                m.ids.push(id_of(&key).to_owned());
+            }
+        }
+        out
     }
 
     /// Photos no longer on the phone, or that the app may no longer see.
@@ -627,6 +668,22 @@ mod tests {
         assert_eq!(l.known().len(), 1);
         drop(l);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn the_gallery_by_month() {
+        let l = PhoneLibrary { list: Mutex::new(ListFile::in_memory()) };
+        let photo = |id: &str, name: &str, taken: &str| PhonePhoto { id: id.into(), name: name.into(), taken: taken.into(), ..Default::default() };
+        l.put(vec![
+            photo("1", "IMG_9.jpg", "2026:12:24 18:30:00"), photo("2", "IMG_10.jpg", "2026:12:24 18:30:00"), photo("3", "a.jpg", ""),
+            photo("4", "b.jpg", "2025:12:31 23:59:59"), photo("5", "c.jpg", "2026:01:01 00:00:00"), photo("6", "d.jpg", "0000:00:00 00:00:00"),
+        ]);
+        let got: Vec<(String, Vec<String>)> = l.months().into_iter().map(|m| (m.title, m.ids)).collect();
+        let want = [("December 2026", vec!["2", "1"]), ("January 2026", vec!["5"]), ("December 2025", vec!["4"]), ("No date", vec!["6", "3"])];
+        assert_eq!(got, want.map(|(t, i)| (t.to_owned(), i.into_iter().map(str::to_owned).collect::<Vec<_>>())));
+        // Its own time read from the photo moves it.
+        l.put(vec![photo("3", "a.jpg", "2026:01:05 10:00:00")]);
+        assert_eq!(l.months()[1].ids, ["3", "5"]);
     }
 
     #[test]

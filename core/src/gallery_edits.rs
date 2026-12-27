@@ -37,7 +37,9 @@ pub struct GalleryPhoto {
     pub lasting: Option<String>,
     /// The file name.
     pub name: String,
-    /// "2026:12:24 18:30:00", as the camera wrote it (see `PhonePhoto::taken`). None when not known.
+    /// "2026:12:24 18:30:00", as the camera wrote it (see `PhonePhoto::taken`). None when that isn't
+    /// known without opening the photo: never a time moved to the phone's own time zone. `find`,
+    /// `put_on` and `save` want it as the photo has it; `look` does without.
     pub taken: Option<String>,
     /// The file's size.
     pub bytes: u64,
@@ -59,9 +61,10 @@ pub enum GalleryEdit {
     Its { key: String, edits: String },
     /// Can't be told without the picture itself: ask again with its print.
     NeedsPrint,
-    /// It may be one of these. Show `question` with the choices and "None of these"; then `put_on` with
-    /// the one chosen, or `not_these`.
-    Ask { question: String, choices: Vec<GalleryChoice> },
+    /// It may be one of these. Show `question`, the choices, and `no` beside them. With a single choice
+    /// there is a `yes` too: then the two are the answers. After it `put_on` with the one chosen, or
+    /// `not_these` with all of them.
+    Ask { question: String, choices: Vec<GalleryChoice>, yes: Option<String>, no: String },
     /// It has an edit that can't be read. Say `line`; it is never written over.
     Damaged { line: String },
 }
@@ -246,6 +249,25 @@ fn second(taken: &Option<String>) -> Option<&str> {
     taken.as_deref().and_then(|t| t.get(..19))
 }
 
+/// The phone's own name for it, and nothing was written in the file: the same photo, whatever is known
+/// of the time it was taken.
+fn untouched(o: &GalleryPhoto, p: &GalleryPhoto) -> bool {
+    !p.id.is_empty() && o.id == p.id && o.mark == p.mark && o.bytes == p.bytes
+}
+
+/// The time doesn't tell them apart: it is the same, or not known of one that has the other's name.
+fn may_be(o: &GalleryPhoto, p: &GalleryPhoto) -> bool {
+    match (second(&o.taken), second(&p.taken)) {
+        (Some(a), Some(b)) => a == b,
+        _ => same_name(&o.name, &p.name),
+    }
+}
+
+/// The photo as it is now, with the time it was taken from before when that isn't known now.
+fn with_time(p: &GalleryPhoto, before: &GalleryPhoto) -> GalleryPhoto {
+    GalleryPhoto { taken: p.taken.clone().or_else(|| before.taken.clone()), ..p.clone() }
+}
+
 impl State {
     fn path(&self, key: &str) -> PathBuf {
         self.folder.join(key)
@@ -269,20 +291,19 @@ impl State {
         std::fs::read_to_string(self.path(key)).ok()
     }
 
-    /// The edit made on exactly this photo, by the phone's own name for it. A name given to another
+    /// The edits made on exactly this photo, by the phone's own name for it. A name given to another
     /// photo later (on a new phone, say) doesn't count: the time it was taken differs.
     fn by_id(&self, p: &GalleryPhoto) -> impl Iterator<Item = (&String, &One)> {
-        let (id, taken, name) = (p.id.clone(), p.taken.clone(), p.name.clone());
-        self.all.iter().filter(move |(_, o)| !id.is_empty() && o.photo.id == id && second(&o.photo.taken) == second(&taken) && (second(&taken).is_some() || same_name(&o.photo.name, &name)))
+        let p = p.clone();
+        self.all.iter().filter(move |(_, o)| !p.id.is_empty() && o.photo.id == p.id && may_be(&o.photo, &p))
     }
 
     fn find(&self, p: &GalleryPhoto, print: Option<&str>) -> Found {
-        // A photo renamed on the phone and without a date is still itself while nothing was written in it.
-        let untouched = |o: &One| !p.id.is_empty() && o.photo.id == p.id && o.photo.mark == p.mark && o.photo.bytes == p.bytes && second(&o.photo.taken) == second(&p.taken);
-        if let Some((key, _)) = self.all.iter().find(|(_, o)| untouched(o)) {
+        if let Some((key, _)) = self.all.iter().find(|(_, o)| untouched(&o.photo, p)) {
             return Found::Its(key.clone());
         }
-        if let Some((key, o)) = self.by_id(p).next() {
+        // (One the person said isn't of it comes last: the photo may have another since.)
+        if let Some((key, o)) = self.by_id(p).min_by_key(|(_, o)| o.not.contains(&p.id)) {
             return match (print, &o.print) {
                 (None, Some(_)) => Found::NeedsPrint,
                 (Some(a), Some(b)) if a == b => Found::Its(key.clone()),
@@ -334,6 +355,7 @@ impl State {
     fn move_to(&mut self, key: &str, photo: &GalleryPhoto, print: Option<String>) -> Option<String> {
         let mut one = self.all.get(key)?.clone();
         let text = self.text(key)?;
+        let photo = &with_time(photo, &one.photo);
         if one.photo != *photo || (print.is_some() && one.print != print) {
             if one.photo.mark != photo.mark || one.photo.bytes != photo.bytes || print.is_some() {
                 one.print = print;
@@ -379,7 +401,7 @@ impl GalleryEdits {
         }
         for p in &photos {
             let own = ids.get(p.id.as_str()).into_iter().flatten().find(|(_, o)| {
-                second(&o.photo.taken) == second(&p.taken) && (second(&p.taken).is_some() || same_name(&o.photo.name, &p.name) || (o.photo.mark == p.mark && o.photo.bytes == p.bytes))
+                untouched(&o.photo, p) || (!p.id.is_empty() && !o.not.contains(&p.id) && may_be(&o.photo, p))
             });
             if let Some((k, _)) = own {
                 home.insert(&p.id, (*k).clone());
@@ -393,23 +415,24 @@ impl GalleryEdits {
             st.home.extend(at_home.iter().cloned());
         }
         // The others, by what stays the same when a photo comes back.
-        let (mut times, mut names, mut sizes) = (HashMap::<&str, Vec<&GalleryPhoto>>::new(), HashSet::<String>::new(), HashSet::<u64>::new());
+        let (mut times, mut names, mut sizes, mut there) = (HashSet::<&str>::new(), HashMap::<String, Vec<&GalleryPhoto>>::new(), HashSet::<u64>::new(), HashSet::<&str>::new());
         for p in &photos {
-            match second(&p.taken) {
-                Some(t) => times.entry(t).or_default().push(p),
-                None => drop(names.insert(p.name.to_lowercase())),
-            }
+            times.extend(second(&p.taken));
+            names.entry(p.name.to_lowercase()).or_default().push(p);
             sizes.insert(p.bytes);
+            there.insert(&p.id);
         }
         let mut marks: HashMap<String, GalleryMark> = home.iter().map(|(id, k)| ((*id).to_owned(), st.all[k].mark.clone())).collect();
         let mut seen = at_home;
         let mut came_back: HashMap<String, Vec<String>> = HashMap::new();
         for (k, o) in st.all.iter().filter(|(k, _)| !st.home.contains(*k)) {
-            let then = second(&o.photo.taken).and_then(|t| times.get(t));
-            if then.is_some() || sizes.contains(&o.photo.bytes) || (second(&o.photo.taken).is_none() && names.contains(&o.photo.name.to_lowercase())) {
+            let named = || names.get(&o.photo.name.to_lowercase()).into_iter().flatten().filter(|p| may_be(&o.photo, p));
+            // Rather one kept too many: a photo with the phone's name for it is there, whatever else differs.
+            let its_name = !o.photo.id.is_empty() && there.contains(o.photo.id.as_str());
+            if its_name || second(&o.photo.taken).is_some_and(|t| times.contains(t)) || sizes.contains(&o.photo.bytes) || named().next().is_some() {
                 seen.insert(k.clone());
             }
-            for p in then.into_iter().flatten().filter(|p| same_name(&p.name, &o.photo.name) && p.bytes == o.photo.bytes && !o.not.contains(&p.id)) {
+            for p in named().filter(|p| p.bytes == o.photo.bytes && !o.not.contains(&p.id)) {
                 came_back.entry(p.id.clone()).or_default().push(k.clone());
             }
         }
@@ -442,11 +465,14 @@ impl GalleryEdits {
                 None => GalleryEdit::Damaged { line: DAMAGED.into() },
             },
             Found::Changed(key) => {
-                GalleryEdit::Ask { question: "The picture has changed since you edited it. Put your edit on it as it is now?".into(), choices: st.choices(&[key]) }
+                let question = "The picture has changed since you edited it. Put your edit on it as it is now?".into();
+                GalleryEdit::Ask { question, choices: st.choices(&[key]), yes: Some("Use my edit".into()), no: "Start without it".into() }
             }
             Found::Which(keys) => {
-                let question = if keys.len() == 1 { "You edited a photo like this one before. Is this the same photo?" } else { "You edited photos like this one before. Which of them is it?" };
-                GalleryEdit::Ask { question: question.into(), choices: st.choices(&keys) }
+                let one = keys.len() == 1;
+                let question = if one { "You edited a photo like this one before. Is this the same photo?" } else { "You edited photos like this one before. Which of them is it?" };
+                let no = if one { "No, another photo" } else { "None of these" };
+                GalleryEdit::Ask { question: question.into(), choices: st.choices(&keys), yes: one.then(|| "Yes, use my edit".into()), no: no.into() }
             }
         }
     }
@@ -497,6 +523,7 @@ impl GalleryEdits {
         let old = had.as_ref().map(|k| &st.all[k]);
         // The print goes with the picture it was made of.
         let print = print.or_else(|| old.filter(|o| o.photo.mark == photo.mark && o.photo.bytes == photo.bytes).and_then(|o| o.print.clone()));
+        let photo = old.map_or_else(|| photo.clone(), |o| with_time(&photo, &o.photo));
         let one = One { not: old.map(|o| o.not.clone()).unwrap_or_default(), photo, print, saved: now, mark: GalleryMark { edited: false, rating: 0 }, damaged: false };
         let key = had.unwrap_or_else(|| st.free_key(&one.photo.name));
         st.put(&key, one, &edits)?;
@@ -765,6 +792,77 @@ mod tests {
         assert_eq!(g.gone().unwrap().keys, gone.keys);
         assert_eq!((g.clear(gone.keys), g.gone()), (1, None));
         assert_eq!(std::fs::read_dir(&f.0).unwrap().count(), 2);
+    }
+
+    /// As a phone gives them for the whole gallery: without the camera's time, or with one it moved to its
+    /// own time zone.
+    #[test]
+    fn a_gallery_without_the_cameras_times() {
+        let f = Folder::new("times");
+        let g = f.open();
+        let (a, b, c) = (photo("1", "P1.jpg", T, 10), photo("2", "P2.jpg", T, 20), photo("3", "P3.jpg", "2026:01:01 00:00:00", 30));
+        let keys: Vec<String> = [&a, &b, &c].map(|p| g.save(None, p.clone(), Some(format!("p{}", p.id)), edit("1"), 1).unwrap()).into();
+        let marks = |g: &GalleryEdits, all: &[&GalleryPhoto]| {
+            let mut m: Vec<String> = g.look(all.iter().map(|p| (*p).clone()).collect(), true).into_keys().collect();
+            m.sort();
+            m
+        };
+        for taken in [None, Some("2026:12:25 01:30:00".to_owned())] {
+            let g = f.open();
+            let listed = |p: &GalleryPhoto| GalleryPhoto { taken: taken.clone(), ..p.clone() };
+            assert_eq!(marks(&g, &[&listed(&a), &listed(&b), &listed(&c)]), ["1", "2", "3"]);
+            assert_eq!(g.gone(), None);
+            // Another picture written into the second: its edit isn't gone, and asks when it is opened.
+            let painted = GalleryPhoto { bytes: 25, mark: "new".into(), ..b.clone() };
+            marks(&g, &[&listed(&a), &listed(&painted)]);
+            assert_eq!(g.gone().unwrap().keys, [keys[2].clone()]);
+            assert_eq!(g.clear(keys[..2].to_vec()), 0);
+            let GalleryEdit::Ask { choices, yes, .. } = g.find(painted, Some("other".into())) else { panic!() };
+            assert_eq!((choices[0].key.as_str(), yes.is_some()), (keys[1].as_str(), true));
+            // Opened by what the list says, the camera's time stays with the edit.
+            assert_eq!(its(g.find(listed(&a), None)), edit("1"));
+        }
+        let kept = |key: &str| std::fs::read_to_string(f.0.join(key)).unwrap();
+        g.find(GalleryPhoto { taken: None, name: "beach.jpg".into(), ..c.clone() }, None);
+        assert!(kept(&keys[2]).contains("2026:01:01 00:00:00") && kept(&keys[2]).contains("beach.jpg"));
+        // Back under other names, without times: by file name and size, or, recompressed, at least not gone.
+        let g = f.open();
+        let back = |p: &GalleryPhoto, id: &str, bytes: u64| GalleryPhoto { id: id.into(), taken: None, mark: "x".into(), bytes, ..p.clone() };
+        assert_eq!(marks(&g, &[&back(&a, "11", 10), &back(&b, "12", 15)]), ["11"]);
+        assert_eq!(g.gone().unwrap().keys, [keys[2].clone()]);
+    }
+
+    /// The person said no to an edit; the photo got another; then the picture changed once more.
+    #[test]
+    fn a_no_doesnt_hide_the_newer_edit() {
+        let f = Folder::new("no");
+        let g = f.open();
+        let key = g.save(None, photo("1", "a.jpg", T, 10), Some("p1".into()), edit("1"), 1).unwrap();
+        let second = photo("1", "a.jpg", T, 20);
+        g.not_these(vec![key.clone()], second.clone());
+        let newer = g.save(None, second, Some("p2".into()), edit("2"), 2).unwrap();
+        let GalleryEdit::Ask { choices, .. } = g.find(photo("1", "a.jpg", T, 30), Some("p3".into())) else { panic!() };
+        assert_eq!(choices[0].key, newer);
+        assert_eq!(its(g.find(photo("1", "a.jpg", T, 31), Some("p2".into()))), edit("2"));
+    }
+
+    /// A gallery of 20,000 with 2,000 edits.
+    #[test]
+    fn a_large_gallery_is_quick() {
+        let f = Folder::new("large");
+        let g = f.open();
+        let at = |n: u64| photo(&n.to_string(), &format!("IMG_{:04}.jpg", n % 10_000), "", 1_000_000 + n);
+        {
+            let mut st = g.lock();
+            for n in 0..2_000 {
+                let one = One { photo: at(n * 10), print: None, saved: 1, not: Vec::new(), mark: GalleryMark { edited: true, rating: 0 }, damaged: false };
+                st.all.insert(format!("{n}.dvlp"), one);
+            }
+        }
+        let photos: Vec<_> = (0..20_000).map(at).collect();
+        let since = std::time::Instant::now();
+        assert_eq!(g.look(photos, true).len(), 2_000);
+        assert!(since.elapsed().as_millis() < 1_000, "{:?}", since.elapsed());
     }
 
     #[test]
