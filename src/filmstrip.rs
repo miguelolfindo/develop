@@ -1306,7 +1306,7 @@ impl Filmstrip {
     }
 
     fn draw_cards(&mut self, ui: &mut egui::Ui, index: usize, d: &Draw, store: &Store, action: &mut Option<Action>, vw: f32) {
-        use crate::theme;
+        use crate::{theme, ui};
         let versions: Vec<crate::settings::Version> = store.versions(&self.items[index].path).to_vec();
         // A photo with versions and its version cards share one frame, drawn
         // behind them once their positions are known.
@@ -1375,18 +1375,32 @@ impl Filmstrip {
             let back = egui::Rect::from_min_size(card.min + egui::vec2(5.0, 5.0), label.size() + egui::vec2(8.0, 3.0));
             painter.rect(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(badge_color, 0.45)));
             painter.galley(back.min + egui::vec2(4.0, 1.5), label, badge_color);
-            // Where the photo is, once there is a server: only here, on the server, or both.
-            if let Some(place) = crate::uploads::place(&item.path).filter(|_| d.card >= 80.0) {
-                let (text, color) = match place {
-                    crate::uploads::Place::ThisPc => ("THIS PC", theme::FADED),
-                    crate::uploads::Place::Server => ("SERVER", theme::TEAL),
-                    crate::uploads::Place::Both => ("BOTH", theme::TEAL),
-                };
-                let galley = painter.layout_no_wrap(text.to_owned(), theme::bold(8.0), color);
-                let pill = egui::Rect::from_min_size(egui::pos2(back.max.x + 4.0, back.min.y), egui::vec2(galley.size().x + 8.0, back.height()));
-                let fill = if place == crate::uploads::Place::Both { theme::tint(theme::TEAL, 0.25) } else { egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0) };
-                painter.rect(pill, 3.0, fill, egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)));
-                painter.galley(egui::pos2(pill.min.x + 4.0, pill.center().y - galley.size().y * 0.5), galley, color);
+            // Beside it, as icons: where the photo is, once there is a server, and that it was edited on
+            // a phone and not since here. One with no room before the "edited" mark goes on the next row.
+            let mut at = egui::pos2(back.max.x + 4.0, back.min.y);
+            let mut mark = |icons: &[ui::Icon], color: egui::Color32| {
+                let size = egui::vec2(icons.len() as f32 * 13.0 + 4.0, back.height());
+                if at.x + size.x > card.right() - 22.0 {
+                    at = egui::pos2(back.min.x, at.y + back.height() + 3.0);
+                }
+                let pill = egui::Rect::from_min_size(at, size);
+                painter.rect(pill, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)));
+                for (i, icon) in icons.iter().enumerate() {
+                    let middle = egui::pos2(pill.min.x + 8.5 + i as f32 * 13.0, pill.center().y);
+                    ui::draw_icon(&painter, *icon, egui::Rect::from_center_size(middle, egui::vec2(9.0, 9.0)), color);
+                }
+                at.x = pill.max.x + 4.0;
+            };
+            if d.card >= 80.0 {
+                match crate::uploads::place(&item.path) {
+                    Some(crate::uploads::Place::ThisPc) => mark(&[ui::Icon::Computer], theme::FADED),
+                    Some(crate::uploads::Place::Server) => mark(&[ui::Icon::Server], theme::TEAL),
+                    Some(crate::uploads::Place::Both) => mark(&[ui::Icon::Computer, ui::Icon::Server], theme::TEAL),
+                    None => {}
+                }
+            }
+            if store.edited_on_phone(&item.path).is_some() {
+                mark(&[ui::Icon::Phone], theme::TEAL);
             }
             if is_edited {
                 // "Edited" mark, top right: a dark disc with two little sliders.
@@ -1408,13 +1422,6 @@ impl Filmstrip {
                 painter.rect_stroke(icon.translate(egui::vec2(2.5, -1.5)), 1.0, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.6)));
                 painter.rect(icon, 1.0, egui::Color32::from_rgb(0x11, 0x13, 0x17), egui::Stroke::new(1.0_f32, theme::TEAL));
                 painter.galley(egui::pos2(back.min.x + 15.0, back.min.y + 2.0), galley, theme::TEAL);
-            }
-            // Edited on a phone (Develop mobile) and not since here.
-            if store.edited_on_phone(&item.path).is_some() {
-                let galley = painter.layout_no_wrap("PHONE".to_owned(), theme::bold(8.5), theme::TEAL);
-                let back = egui::Rect::from_min_size(card.left_top() + egui::vec2(5.0, 5.0), galley.size() + egui::vec2(8.0, 4.0));
-                painter.rect(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.5)));
-                painter.galley(back.min + egui::vec2(4.0, 2.0), galley, theme::TEAL);
             }
             let rating = store.rating(&item.path);
             if rating > 0 {
@@ -1473,10 +1480,22 @@ impl Filmstrip {
             self.set_grid(false);
         }
         let path = &self.items[index].path;
-        let hover = match versions.len() {
+        let mut hover = match versions.len() {
             0 => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             n => format!("{}  ·  the current edit, and {n} saved version{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), if n == 1 { "" } else { "s" }),
         };
+        // What the icons on the card mean, for this photo.
+        if d.card >= 80.0 {
+            hover.push_str(match crate::uploads::place(path) {
+                Some(crate::uploads::Place::ThisPc) => "\nOn this computer only",
+                Some(crate::uploads::Place::Server) => "\nOn the server",
+                Some(crate::uploads::Place::Both) => "\nOn this computer and on the server",
+                None => "",
+            });
+        }
+        if let Some((phone, _)) = store.edited_on_phone(path) {
+            hover.push_str(&format!("\nEdited on {phone}"));
+        }
         response.on_hover_text(hover).context_menu(|ui| {
             let targets = if is_selected && d.selection_paths.len() > 1 { d.selection_paths.to_vec() } else { vec![path.clone()] };
             if let Some(picked) = edit_menu(ui, path, &targets, is_current || is_edited, d.can_paste, targets.iter().any(|t| store.checks(t).stars > 0)) {

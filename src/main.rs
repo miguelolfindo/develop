@@ -146,7 +146,8 @@ fn draft_size(ctx: &egui::Context, canvas: egui::Rect) -> Option<(u32, u32)> {
         return None;
     }
     if !settings_window::use_smaller() {
-        settings_window::note_full_frame(ctx.input(|i| i.unstable_dt));
+        settings_window::note_full_frame(ctx.frame_nr(), ctx.input(|i| i.unstable_dt));
+        ctx.request_repaint();
         return None;
     }
     let ppp = ctx.pixels_per_point();

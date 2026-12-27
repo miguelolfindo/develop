@@ -431,6 +431,9 @@ pub enum Icon {
     Descending,
     Grid,
     Gear,
+    Computer,
+    Server,
+    Phone,
 }
 
 /// Points along an arc; angles in radians, clockwise from the positive x axis (screen y down).
@@ -476,6 +479,30 @@ pub fn draw_icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32
             }
             painter.circle_stroke(c, r * 0.62, stroke);
             painter.circle_stroke(c, r * 0.26, stroke);
+        }
+        // (These three are drawn small, on the filmstrip's cards.)
+        Icon::Computer => {
+            // A screen on its foot.
+            let thin = Stroke::new(1.1_f32, color);
+            let (w, h) = (rect.width(), rect.height());
+            painter.rect_stroke(Rect::from_min_size(rect.min + egui::vec2(0.0, h * 0.08), egui::vec2(w, h * 0.62)), 1.0, thin);
+            painter.line_segment([egui::pos2(c.x, rect.top() + h * 0.7), egui::pos2(c.x, rect.bottom() - h * 0.06)], thin);
+            painter.line_segment([egui::pos2(c.x - w * 0.26, rect.bottom() - h * 0.04), egui::pos2(c.x + w * 0.26, rect.bottom() - h * 0.04)], thin);
+        }
+        Icon::Server => {
+            // Two boxes, one on the other, each with a light.
+            let thin = Stroke::new(1.1_f32, color);
+            let size = egui::vec2(rect.width(), rect.height() * 0.44);
+            for y in [rect.top(), rect.bottom() - size.y] {
+                let one = Rect::from_min_size(egui::pos2(rect.left(), y), size);
+                painter.rect_stroke(one, 1.0, thin);
+                painter.circle_filled(egui::pos2(one.left() + rect.width() * 0.25, one.center().y), 0.8, color);
+            }
+        }
+        Icon::Phone => {
+            let one = Rect::from_center_size(c, egui::vec2(rect.width() * 0.6, rect.height() * 1.06));
+            painter.rect_stroke(one, 1.5, Stroke::new(1.1_f32, color));
+            painter.circle_filled(egui::pos2(c.x, one.bottom() - rect.height() * 0.2), 0.8, color);
         }
         Icon::Grid => {
             // Four small squares.

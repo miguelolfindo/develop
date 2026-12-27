@@ -6,7 +6,7 @@ use crate::prefs::{self, Preview};
 use crate::{theme, ui};
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// A change slower than this to show at full size, while dragging, makes Automatic switch to the
 /// smaller preview (about 20 changes a second still feels smooth).
@@ -16,20 +16,35 @@ const SLOW_MS: f32 = 50.0;
 /// average, ms), and whether it was too slow. Measured again for each photo.
 static FULL_MS: AtomicU32 = AtomicU32::new(0);
 static SLOW: AtomicBool = AtomicBool::new(false);
+/// The last frame drawn while dragging at full size, and how many slow ones came one after the other.
+static LAST: AtomicU64 = AtomicU64::new(0);
+static SLOW_ONES: AtomicU32 = AtomicU32::new(0);
+/// This many slow changes in a row mean that the computer can't keep up; fewer are a hiccup.
+const TOO_MANY: u32 = 6;
 
 /// A new photo: measure again.
 pub fn new_photo() {
     FULL_MS.store(0, Ordering::Relaxed);
     SLOW.store(false, Ordering::Relaxed);
+    SLOW_ONES.store(0, Ordering::Relaxed);
 }
 
-/// While dragging at full size, note how long the last change took (`dt` seconds).
-pub fn note_full_frame(dt: f32) {
+/// While dragging at full size, note how long the last change took. `frame`: this frame's number,
+/// and `dt` the seconds since the one before. The caller draws again at once after this, so between two
+/// frames that both come here `dt` is work, not the time the mouse was held still.
+pub fn note_full_frame(frame: u64, dt: f32) {
+    if LAST.swap(frame, Ordering::Relaxed) + 1 != frame {
+        // The first frame of a drag: `dt` is how long nothing happened before it.
+        SLOW_ONES.store(0, Ordering::Relaxed);
+        return;
+    }
     let ms = (dt * 1000.0).clamp(0.0, 2000.0);
     let old = f32::from_bits(FULL_MS.load(Ordering::Relaxed));
     let avg = if old == 0.0 { ms } else { old * 0.8 + ms * 0.2 };
     FULL_MS.store(avg.to_bits(), Ordering::Relaxed);
-    if avg > SLOW_MS {
+    if ms <= SLOW_MS {
+        SLOW_ONES.store(0, Ordering::Relaxed);
+    } else if SLOW_ONES.fetch_add(1, Ordering::Relaxed) + 1 >= TOO_MANY {
         SLOW.store(true, Ordering::Relaxed);
     }
 }
@@ -264,4 +279,26 @@ impl Window {
 fn remove_files(dir: &Path) -> usize {
     let files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     files.iter().filter(|f| std::fs::remove_file(f).is_ok()).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holding_still_is_not_slow() {
+        new_photo();
+        // Quick frames, with the mouse let go for seconds in between, and one hiccup.
+        for (first, gap) in [(100, 5.0), (200, 60.0), (300, 0.4)] {
+            note_full_frame(first, gap);
+            (1..20).for_each(|n| note_full_frame(first + n, if n == 7 { 0.5 } else { 0.01 }));
+        }
+        assert!(!SLOW.load(Ordering::Relaxed));
+        // A computer that really is slow.
+        note_full_frame(400, 0.1);
+        (1..=TOO_MANY as u64).for_each(|n| note_full_frame(400 + n, 0.12));
+        assert!(SLOW.load(Ordering::Relaxed));
+        new_photo();
+        assert!(!SLOW.load(Ordering::Relaxed));
+    }
 }

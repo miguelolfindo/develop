@@ -277,6 +277,10 @@ when it has saved versions. The stars and marks show as soon as the folder's edi
 are read, before the picture: a card still waiting for its picture shows a soft, slow pulse, and
 one whose picture can't be made says *no preview*.
 
+With [Develop server](#your-phone-without-a-file-server), small icons beside the file type say where the photo is: a **screen** for this
+computer, two **stacked boxes** for the server, both when it is in both places. A **phone** means that its
+latest edit was made on a phone. Point at the card to read it in words.
+
 - **Click** a card to open that photo. **Ctrl-click** (Cmd-click) adds or removes photos from the
   selection; **Shift-click** selects everything from the open photo to the one clicked.
 - **Select all** (or **Ctrl+A**, Cmd+A on a Mac) selects every photo shown, also in the grid. When you
