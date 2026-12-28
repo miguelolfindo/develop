@@ -50,7 +50,7 @@ The release workflow's first job fails, and no release is made, unless:
 - `Cargo.toml` has that version;
 - `RELEASE_NOTES.md`, `README.md` and `docs/USER-GUIDE.md` all changed since the previous release
   tag; and
-- if the MCP server (`src/mcp.rs`, `src/measure.rs`) changed since the previous release,
+- if the MCP server (`src/mcp.rs`, `engine/src/measure.rs`) changed since the previous release,
   `docs/MCP.md` and `docs/develop-skill/SKILL.md` changed too.
 
 The check can only see that files changed, not that they are complete: that part is the rule

@@ -1,3 +1,69 @@
+## Develop 0.6.8
+
+Lighten and darken parts of a photo with the new Dodge and Burn, change a sky with a gradient, and have photos
+from your phone filed straight into your library. Small copies for phones are made much faster. Update both
+Develop and Develop server.
+
+
+### New
+- **Dodge and Burn,** in Masks: ready-made masks for making parts of a photo lighter or darker. The soft brush
+  builds up gently: paint over a place again to make it stronger.
+- **Gradient and round areas** in Masks: drag across a sky, or around a face, instead of painting it. You can
+  move, turn and reshape an area later, add areas together, or take one out of another (a mountain out of a sky).
+- **Uploads straight into your library.** Develop server can file the photos you send it among your other
+  photos, in folders made by your own rule, such as year and month. A photo your library already has is
+  skipped, and a raw and its JPEG keep the same number. A computer or phone can have a rule of its own. The
+  server only adds photos: it never changes, replaces or removes any. It keeps working as before until you
+  choose this on the server's page.
+- **Select all** (Ctrl+A, Cmd+A on a Mac) selects every photo shown.
+
+
+### Changed
+- **Phone copies are made much faster.** Computers running Develop now finish the small copies themselves, two at a
+  time when they have the power, and the server no longer waits because of its own work. In a test with
+  everything on one fast computer, each photo took about a third of a second. Over a network it takes longer, and
+  how much you gain depends on your computer. This needs both Develop and Develop server 0.6.8.
+- **An Auto look on several photos asks first** when some are already edited: skip those, or replace their edits.
+- **"Retouch" is now called "Heal".** It works as before, and still opens with **Q**.
+- **Small icons on the photo cards** show whether a photo is on this computer, on the server or both, and whether
+  its latest edit came from a phone. The words they replace could cover each other.
+- **Photos that a filter, a search or new stars hide are no longer selected**, so nothing happens to
+  photos you can't see.
+- **Ready for the next phone apps:** healing, masks, Dodge and Burn, the same Auto looks as here, and edits that
+  travel with a photo you send. The phone apps are not released yet.
+
+
+### Fixed
+- **Updating on a Mac really installs the new version.** Before, Develop could close, open the old version
+  again and offer the same update. If the update can't be put in place, Develop now says why.
+- **The preview stays sharp while you move a slider.** On **Automatic**, Develop took the time you held the
+  mouse still for slow drawing, and went to the softer preview on fast computers too.
+- **Painting a long heal spot no longer freezes Develop** when the photo has no room for more. The panel now
+  says so.
+- **A mask stroke you give up halfway no longer stays in the picture.**
+- **Delete with a heal spot selected** removes only the spot, and no longer asks about deleting the photo too.
+
+
+### Good to know
+- **Update Develop on every computer, and Develop server.** An older one keeps working, without the new parts.
+- **Develop 0.6.7 or earlier shows a photo without its gradient and round areas.** It keeps them when it saves
+  the photo.
+- **To file uploads into your library**, the server must be allowed to write to your photos folder. See
+  "Uploads" in the [setup notes](https://github.com/miguelolfindo/develop/blob/v0.6.8/server/docker/SETUP.md#uploads).
+- **On a Mac, this update is still put in place by the version you have now.** If 0.6.8 is offered again afterwards,
+  download it from the releases page and drag Develop into Applications.
+
+
+### Installing
+- **Windows:** run `develop_0.6.8_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files. If Develop's icon is by the clock, see
+  "Uninstall" in the user guide before removing Develop.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.6.8_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.6.8/server/docker/SETUP.md).
+
+
 ## Develop 0.6.7
 
 Develop can find keywords for your photos by itself, and Develop server can now run on your own computer if

@@ -9,7 +9,7 @@ name: Server image
 on:
   push:
     branches: [main]
-    paths: ["core/**", "engine/**", "server/**", "Cargo.lock", "Cargo.toml", ".github/workflows/server-image.yml"]
+    paths: ["core/**", "engine/**", "server/**", "patches/**", "Cargo.lock", "Cargo.toml", ".github/workflows/server-image.yml"]
   workflow_dispatch:
 
 permissions:

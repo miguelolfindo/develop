@@ -70,7 +70,7 @@ Management** and try again. Or click **Download it yourself**, open the download
 Develop into Applications.
 
 When the AI models on your computer are already the ones the new version uses, Develop downloads
-a small update package (about 26 MB) instead of the full installer (about 228 MB). Otherwise it downloads the full installer, as before.
+a small update package (about 50 MB) instead of the full installer (about 240 MB). Otherwise it downloads the full installer, as before.
 
 **Starting up:** while Develop reads your library, a box shows its name, version and a progress
 bar saying what it is reading. The full window follows a few seconds later.
@@ -243,8 +243,28 @@ the small copies phones use. The server's own page, at its address in a browser 
 **Pause** there stops one computer from helping. They also make small pictures of HEIC photos when the
 server can't open those itself, as on most file servers: leave Develop open on a computer for a while after
 new ones arrive, and phones get their thumbnails from the server. Until then a phone can make its own, which
-takes longer and downloads each photo. What else the page does is in the server's
+takes longer and downloads each photo. From 0.6.8 on, a computer finishes each copy itself and works on two
+photos at once when it has enough power, which is much faster; both Develop and the server need 0.6.8 for that. What else the page does is in the server's
 [setup notes](../server/docker/SETUP.md).
+
+### Sending photos to the server
+
+Photos that are only on this computer can be copied to Develop server, into the place chosen on the
+server's page under **Uploads** (until one is chosen there, uploads are off). It can be one folder for
+uploads, or your library itself.
+
+- Select the photos, right-click one and choose **Send to the server…** Develop shows where the first
+  one will go. Your photos here stay as they are, and nothing on the server is replaced: a photo that is
+  already there is skipped, and a different one with the same name gets a number. Photos in a folder that
+  is on the server already are left out.
+- **Filing…**, under **Uploads to the server** in the Library panel, sets the folders they go in:
+  `{year}`, `{month}`, `{day}`, `{name}` (a name you give each batch) and your own words, with `/`
+  between folders. **Everyone** changes it for all phones and computers; **Only this computer** gives this one
+  a rule of its own. Photos with no date are not sent, or go into a folder you choose.
+- The Library panel shows how the sending goes. If it says *not connected*, click **Connect…** and type
+  the code from the server's page.
+
+How to set it up on a file server is in the server's [setup notes](../server/docker/SETUP.md#uploads).
 
 ### Folder panel
 
@@ -645,6 +665,7 @@ Right-click a photo in the filmstrip, or the photo in the viewer:
 - **Export…** (or **Export N photos…** when several are selected)
 - **Convert to DNG…** and **Convert to DNG, embedding the original…**
 - **Copy settings** and **Paste settings** (to N photos)
+- **Send to the server…**, with Develop server (see [Sending photos to the server](#sending-photos-to-the-server))
 - **Quick rating…** and, when it added stars, **Remove Quick rating stars**
 - **Rating**
 - **Show in File Explorer** (Windows) or **Show in Finder** (Mac): opens the photo's folder with
@@ -1013,7 +1034,7 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   **Done** button, the mask's sliders come right below, and the sliders for the whole photo are
   folded under **Whole photo** (click it to open them).
 
-  ![Painting a mask: Editing: Mask 2, with Done](images/mask-editing.png)
+  ![The Masks panel while a gradient is edited: Editing: Mask 1, with Done](images/mask-editing.png)
 - **Gradient:** click it, then drag across the photo, from where the change should be strongest to
   where it should end. Good for a sky or a foreground. **Shift** keeps it straight.
 - **Round:** click it, then drag from the middle of the area outwards. Good for a face. **Shift**
@@ -1051,7 +1072,7 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   the selected mask under the list.
 - **Space**+drag (or the middle mouse button) pans while the brush is on.
 
-Develop 0.6.7, and a phone app from before there were gradients, show a photo without its gradient
+Develop 0.6.7 or earlier, and a phone app from before there were gradients, show a photo without its gradient
 and round areas, but keep them when they save it.
 
 Masks are kept with the photo's other edits, in versions, and in Undo; they are copied with

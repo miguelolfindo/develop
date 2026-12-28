@@ -52,7 +52,7 @@ jobs:
             for f in RELEASE_NOTES.md README.md docs/USER-GUIDE.md; do
               echo "$changed" | grep -qx "$f" || fail "$f was not updated since ${prev}."
             done
-            if echo "$changed" | grep -qE '^src/(mcp|measure)\.rs$'; then
+            if echo "$changed" | grep -qE '^(src/mcp|engine/src/measure)\.rs$'; then
               for f in docs/MCP.md docs/develop-skill/SKILL.md; do
                 echo "$changed" | grep -qx "$f" || fail "The MCP server changed since ${prev} but $f was not updated."
               done

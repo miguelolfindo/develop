@@ -410,8 +410,8 @@ brought inside it.
 | `lens_correction` | true / false | Lens profile correction |
 
 `get_settings` also reports `retouch_spots` (how many heal and clone spots the photo has),
-`masks` (the names of the photo's masks: sliders painted onto parts of the photo) and
-`ai_denoise`. Those, retouching and masks themselves, are changed in the app.
+`masks` (the names of the photo's masks: sliders for parts of the photo, painted or drawn as a
+gradient or round area, Dodge and Burn included) and `ai_denoise`. Those, healing and masks themselves, are changed in the app.
 So are the **Auto** looks (Neutral, Portrait, Punchy, De-log): they set the same tone, white balance,
 colour and detail sliders listed here (and AI denoise on a noisy raw), so their values show up in `get_settings`.
 De-log can also add a tone curve, which is changed in the app.

@@ -182,6 +182,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   photos; you choose whether the window closes, freeing its memory, or only hides.
 - **Away from home:** any VPN into your home network reaches Develop server. For those without one,
   Tailscale comes with the server, off until you turn it on.
+- **Send photos to Develop server:** copies of photos on this computer go into one folder or straight into your
+  library there, in folders made by your own rule (year and month, for example). Nothing there is changed or replaced.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
   last and your folders, pair a phone, pause a computer, and choose what the server does itself. A
   photo that can't be prepared is listed and skipped, and the others carry on. See the [setup notes](server/docker/SETUP.md).
