@@ -308,7 +308,8 @@ with what you were doing at the time.
 
 ## Building from source
 
-Requires [Rust](https://rustup.rs/) (stable).
+Requires [Rust](https://rustup.rs/) (stable), [CMake](https://cmake.org/) and, on Windows, the Clang tools of
+Visual Studio (they build the encoder for the small copies phones use).
 
 ```bash
 cargo build --release
@@ -317,8 +318,7 @@ cargo build --release
 The program is `target/release/develop` (`develop.exe` on Windows).
 
 **Develop server**, for running it on this computer, is a program of its own that Develop looks for beside
-itself. Building it also needs [CMake](https://cmake.org/) and, on Windows, the Clang tools of Visual Studio.
-Without it Develop works, and only Settings, **Phones** can't turn the server on.
+itself. Without it Develop works, and only Settings, **Phones** can't turn the server on.
 
 ```bash
 cargo build --release -p develop-server
