@@ -29,6 +29,11 @@ pub fn work(s: &Server, idle_below: f32) {
         }
         let own = s.overview.own.load(Ordering::Relaxed);
         let wait = |seconds| std::thread::sleep(Duration::from_secs(seconds));
+        // Copies phones wait for come first.
+        if !s.queue().jobs.is_empty() {
+            wait(2);
+            continue;
+        }
         if !words.on() || own == overview::OWN_NEVER || s.paused.load(Ordering::Relaxed) || !words.own_turn() || s.search.updating_all() {
             batch.clear();
             wait(2);

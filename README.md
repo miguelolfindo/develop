@@ -362,6 +362,8 @@ full text.
 - `patches/objc2` and `patches/objc2-0.3`: modified copies of
   [objc2](https://github.com/madsmtm/objc2), MIT license (see the `LICENSE-MIT` file in
   each).
+- `patches/cmake`: a modified copy of [cmake](https://github.com/rust-lang/cmake-rs), MIT or
+  Apache-2.0 license (see the files in it).
 - Making the small copies of raws that phones edit: [libjxl](https://github.com/libjxl/libjxl)
   (BSD-3-Clause), through [jpegxl-rs](https://github.com/inflation/jpegxl-rs) (GPL-3.0); opening them: [jxl-oxide](https://github.com/tirr-c/jxl-oxide) (MIT or
   Apache-2.0).

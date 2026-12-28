@@ -292,8 +292,8 @@ fn pack(magic: &[u8; 4], header: &serde_json::Value, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a desktop helper sends back: the prepared picture, lossless (16-bit PNG), for the
-/// server to compress. Every copy is then compressed by the same encoder.
+/// What a desktop helper sends back to a server that doesn't take finished copies (0.6.7 and
+/// before): the prepared picture, lossless (16-bit PNG), for the server to compress.
 pub fn to_upload(p: &Prepared) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
     let bytes: Vec<u8> = p.data.iter().flat_map(|v| v.to_ne_bytes()).collect();
@@ -322,10 +322,35 @@ pub fn from_upload(bytes: &[u8]) -> Result<Prepared, String> {
 
 const UPLOAD_MAGIC: &[u8; 4] = b"DVWU";
 
+/// Whether what a helper sent back is a finished working copy (see `finished`).
+pub fn is_finished(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
+/// Check a working copy a helper finished itself: made by this format and engine, and a picture
+/// of the size it says. The same version of Develop has the same encoder, so it is as if the
+/// server had made it.
+pub fn finished(bytes: &[u8]) -> Result<(), String> {
+    let (header, jxl) = split(bytes)?;
+    if header["format"].as_u64() != Some(FORMAT as u64) || header["engine"].as_str() != Some(env!("CARGO_PKG_VERSION")) {
+        return Err(format!("made by another version ({} / {})", header["format"], header["engine"]));
+    }
+    let image = jxl_oxide::JxlImage::builder().read(std::io::Cursor::new(jxl)).map_err(|e| format!("working copy picture: {e}"))?;
+    if header["width"].as_u64() != Some(image.width() as u64) || header["height"].as_u64() != Some(image.height() as u64) {
+        return Err("picture size does not match its header".into());
+    }
+    if !image.is_loading_done() {
+        return Err("working copy cut short".into());
+    }
+    Ok(())
+}
+
 /// Compress a prepared picture into the working copy sent to the phone.
 #[cfg(feature = "encode")]
 pub fn encode(p: &Prepared) -> Result<Vec<u8>, String> {
-    let runner = jpegxl_rs::ThreadsRunner::default();
+    // As many threads as background work may use here.
+    let threads = rayon::current_num_threads().min(crate::threads::background()).max(1);
+    let runner = jpegxl_rs::ThreadsRunner::new(None, Some(threads)).ok_or("JPEG XL encoder: no threads")?;
     let mut encoder = jpegxl_rs::encoder_builder().parallel_runner(&runner).quality(DISTANCE).build().map_err(|e| format!("JPEG XL encoder: {e}"))?;
     let jxl: jpegxl_rs::encode::EncoderResult<u16> = encoder.encode::<u16, u16>(&p.data, p.width, p.height).map_err(|e| format!("JPEG XL encoding: {e}"))?;
     Ok(pack(MAGIC, &p.header, &jxl.data))
@@ -349,6 +374,25 @@ mod tests {
         assert_eq!(embedded.unwrap().knots, knots);
     }
 
+    #[cfg(feature = "encode")]
+    #[test]
+    fn a_finished_copy_is_checked() {
+        let copy = |engine: &str, says: u32| {
+            let data: Vec<u16> = (0..64 * 40 * 3).map(|i| (i * 7 % 60000) as u16).collect();
+            let header = serde_json::json!({ "format": FORMAT, "engine": engine, "width": says, "height": 40 });
+            encode(&Prepared { header, width: 64, height: 40, data, made_on: "" }).unwrap()
+        };
+        let good = copy(env!("CARGO_PKG_VERSION"), 64);
+        assert!(is_finished(&good));
+        finished(&good).unwrap();
+        // Cut short on the way, of another size than it says, by another engine, or not a picture.
+        assert!(finished(&good[..good.len() - 20]).is_err());
+        assert!(finished(&copy(env!("CARGO_PKG_VERSION"), 65)).is_err());
+        assert!(finished(&copy("0.0.1", 64)).is_err());
+        let header = serde_json::json!({ "format": FORMAT, "engine": env!("CARGO_PKG_VERSION"), "width": 64, "height": 40 });
+        assert!(finished(&pack(MAGIC, &header, b"not a picture")).is_err());
+    }
+
     #[test]
     fn upload_round_trip() {
         let data: Vec<u16> = (0..6 * 4 * 3).map(|i| (i * 900) as u16).collect();
@@ -356,6 +400,7 @@ mod tests {
         let p = Prepared { header, width: 6, height: 4, data: data.clone(), made_on: "" };
         let back = from_upload(&to_upload(&p).unwrap()).unwrap();
         assert_eq!(back.data, data);
+        assert!(!is_finished(&to_upload(&p).unwrap()));
         // Another engine's upload is refused.
         let other = Prepared { header: serde_json::json!({ "format": FORMAT, "engine": "0.0.1", "width": 6, "height": 4 }), width: 6, height: 4, data, made_on: "" };
         assert!(from_upload(&to_upload(&other).unwrap()).is_err());

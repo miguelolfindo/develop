@@ -43,15 +43,53 @@ fn vm_stat_free(text: &str) -> Option<u64> {
     Some((pages("Pages free:") + pages("Pages inactive:") + pages("Pages speculative:")) * page)
 }
 
-/// How busy the processor is, in percent over the last second. None where this can't be told
-/// (the server then always helps).
+/// How busy the processor is with other programs' work, in percent over the last second: the
+/// server's own work doesn't count. None where this can't be told (the server then always helps).
 pub fn busy() -> Option<f32> {
-    let (t0, i0) = ticks()?;
+    let ((t0, i0), o0) = (ticks()?, own_ticks().unwrap_or(0));
     std::thread::sleep(Duration::from_secs(1));
-    let (t1, i1) = ticks()?;
+    let ((t1, i1), o1) = (ticks()?, own_ticks().unwrap_or(0));
     // (Wrapping: macOS counts in 32 bits.)
     let total = t1.wrapping_sub(t0).max(1) as f32;
-    Some((100.0 * (1.0 - i1.wrapping_sub(i0) as f32 / total)).clamp(0.0, 100.0))
+    let quiet = i1.wrapping_sub(i0).saturating_add(o1.saturating_sub(o0));
+    Some((100.0 * (1.0 - quiet as f32 / total)).clamp(0.0, 100.0))
+}
+
+/// Processor time this program has used, counted as `ticks` counts.
+#[cfg(target_os = "linux")]
+fn own_ticks() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // (After the name, which is in brackets and may hold spaces: user time and system time.)
+    let mut after = text.rsplit_once(')')?.1.split_whitespace().skip(11);
+    Some(after.next()?.parse::<u64>().ok()? + after.next()?.parse::<u64>().ok()?)
+}
+
+#[cfg(windows)]
+fn own_ticks() -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut start, mut end, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: a plain query into four times, about this process.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut kernel, &mut user) }.ok()?;
+    let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    Some(n(kernel) + n(user))
+}
+
+#[cfg(target_os = "macos")]
+fn own_ticks() -> Option<u64> {
+    // SAFETY: a plain query into a struct of the documented size, all zeros being a valid one.
+    let used = unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        (libc::getrusage(libc::RUSAGE_SELF, &mut u) == 0).then_some(u)
+    }?;
+    // (The machine's time is counted in hundredths of a second.)
+    let n = |t: libc::timeval| t.tv_sec as u64 * 100 + t.tv_usec as u64 / 10_000;
+    Some(n(used.ru_utime) + n(used.ru_stime))
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn own_ticks() -> Option<u64> {
+    None
 }
 
 /// Processor time so far: in all, and idle.
@@ -121,6 +159,25 @@ mod tests {
         assert!(free_memory().is_some_and(|m| m > 1 << 20));
         assert!(free_space(&std::env::temp_dir()).is_some_and(|b| b > 0));
         assert!(busy().is_some_and(|b| (0.0..=100.0).contains(&b)));
+    }
+
+    #[test]
+    fn its_own_work_is_told_apart() {
+        let work = |time: Duration| {
+            let end = std::time::Instant::now() + time;
+            while std::time::Instant::now() < end {
+                std::hint::black_box(0);
+            }
+        };
+        let ((t0, i0), o0) = (ticks().unwrap(), own_ticks().unwrap());
+        work(Duration::from_millis(1000));
+        let ((t1, i1), o1) = (ticks().unwrap(), own_ticks().unwrap());
+        // In the same units as the whole machine's: a second of one processor, at least half of
+        // which it got, and never more than was used in all.
+        let second = (t1 - t0) as f32 / std::thread::available_parallelism().unwrap().get() as f32;
+        let own = (o1 - o0) as f32;
+        assert!(own > second * 0.4, "{own} of {second}");
+        assert!(own <= (t1 - t0).saturating_sub(i1 - i0) as f32 + second * 0.2, "{own}");
     }
 
     #[test]

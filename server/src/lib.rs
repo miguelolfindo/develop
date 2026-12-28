@@ -2057,7 +2057,7 @@ fn claim_request(s: &Server, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> 
         h.asked = Some(Instant::now());
     }
     match claim(s, &who) {
-        Some((id, rel, bytes)) => json(200, serde_json::json!({ "id": id, "path": rel, "bytes": bytes, "lease_seconds": LEASE.as_secs() })),
+        Some((id, rel, bytes)) => json(200, serde_json::json!({ "id": id, "path": rel, "bytes": bytes, "lease_seconds": LEASE.as_secs(), "finished": true })),
         None => Response::from_data(Vec::new()).with_status_code(204),
     }
 }
@@ -2089,18 +2089,24 @@ fn renew(s: &Server, id: u64, who: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     }
 }
 
-/// A helper sent its picture back: compress it and keep it.
+/// A helper sent its copy back: keep it. (One from 0.6.7 or before sends the picture for the server
+/// to compress.)
 fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
     let (key, rel, queued, started) = {
         let q = s.queue();
         let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return json(404, serde_json::json!({ "error": "no such job (made already?)" })) };
         (j.key.clone(), j.rel.clone(), j.queued, j.started)
     };
-    let prepared = match workcopy::from_upload(body) {
-        Ok(p) => p,
+    let copy = if workcopy::is_finished(body) {
+        workcopy::finished(body).map(|()| std::borrow::Cow::Borrowed(body))
+    } else {
+        workcopy::from_upload(body).and_then(|p| workcopy::encode(&p)).map(std::borrow::Cow::Owned)
+    };
+    let copy = match copy {
+        Ok(c) => c,
         Err(e) => return json(400, serde_json::json!({ "error": e })),
     };
-    match store(s, &key, &prepared) {
+    match store(s, &key, &copy) {
         Ok(size) => {
             let mut q = s.queue();
             q.jobs.retain(|j| j.id != id);
@@ -2117,12 +2123,11 @@ fn done(s: &Server, id: u64, who: &str, body: &[u8]) -> Response<std::io::Cursor
     }
 }
 
-fn store(s: &Server, key: &str, prepared: &workcopy::Prepared) -> Result<u64, String> {
-    let bytes = workcopy::encode(prepared)?;
+fn store(s: &Server, key: &str, bytes: &[u8]) -> Result<u64, String> {
     let path = cache_path(s, key);
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let temp = path.with_extension("part");
-    std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
     if over_limit(s, s.cache_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64) {
         trim_cache(s);
@@ -2453,7 +2458,7 @@ fn self_worker(s: &Server, idle_below: f32, generation: u64) {
         let result = workcopy::guarded(|| {
             let prepared = resolve(s, &rel).map_err(|e| e.1).and_then(|p| workcopy::prepare(&p, None))?;
             // Kept also when this took so long that the photo was given up on.
-            store(s, &key, &prepared)
+            store(s, &key, &workcopy::encode(&prepared)?)
         });
         match result {
             Ok(size) => {

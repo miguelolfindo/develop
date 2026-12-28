@@ -10,7 +10,7 @@ authors = ["Miguel Olfindo"]
 members = ["core", "engine", "phones", "server"]
 
 [dependencies]
-develop-engine = { path = "engine", features = ["helper"] }
+develop-engine = { path = "engine", features = ["encode", "helper"] }
 raw-window-handle = "0.6"
 # wgpu is used through eframe's re-export (eframe::wgpu) so the versions can never drift apart.
 eframe = { version = "0.27", features = ["wgpu"] }
@@ -129,3 +129,7 @@ panic = "unwind"
 # have Iterator overrides that current Rust rejects; the patched copies drop them.
 objc2 = { path = "patches/objc2" }
 objc2-03 = { package = "objc2", path = "patches/objc2-0.3" }
+# Windows: cmake 0.1.58 leaves out the optimization flags, so the JPEG XL encoder was many times
+# slower than it should be; the patched copy puts them back. It also builds it for the same C++
+# runtime as the rest, or the desktop app doesn't link.
+cmake = { path = "patches/cmake" }

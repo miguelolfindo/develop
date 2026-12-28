@@ -36,7 +36,7 @@ default = ["ai", "raws"]
 ai = ["dep:ort"]
 # Opening camera raws. The phone apps leave it out: they open the server's working copies.
 raws = ["dep:rawler"]
-# Compressing working copies (the server). Helpers send theirs back uncompressed.
+# Compressing working copies (the server, and the desktop app when it helps one).
 encode = ["dep:jpegxl-rs", "raws"]
 # Looking at photos for automatic keywords (the server; the desktop app has its own way).
 look = ["dep:tract-onnx"]

@@ -6,8 +6,8 @@
 //! folders in its own library and checks this computer can read them (a fingerprint of part of
 //! one photo), then gives a key. The helper takes one job at a time, renews its hold on
 //! the job every 30 seconds (the server gives the job to someone else after 2 minutes without
-//! word), decodes the raw on this computer and sends the picture back losslessly. The server
-//! compresses it, so every working copy goes through the same encoder.
+//! word), decodes the raw on this computer, compresses the picture and sends the working copy
+//! back. (A server from 0.6.7 or before compresses it itself: it gets the picture losslessly.)
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
@@ -415,28 +415,71 @@ fn agent() -> ureq::Agent {
 /// tells the server about any change in this computer's library folders), or until the server
 /// stops answering or no longer knows this computer's key (it restarted without its data):
 /// the caller then looks for it and joins again.
-pub fn run(settings: &Settings, controls: &Controls, log: &dyn Fn(String), for_at_most: Duration) {
+///
+/// While there is more to do, two photos are worked on at once, so that the next is read while
+/// one is compressed and sent: only for a server that takes finished copies, and only on a
+/// computer with threads to spare.
+pub fn run(settings: &Settings, controls: &Controls, log: &(dyn Fn(String) + Sync), for_at_most: Duration) {
+    let (more, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+    let started = Instant::now();
+    let over = || ended.load(Ordering::Relaxed) || controls.stop.load(Ordering::Relaxed) || started.elapsed() >= for_at_most;
+    std::thread::scope(|threads| {
+        if crate::threads::background() >= 4 {
+            threads.spawn(|| {
+                let agent = agent();
+                while !over() {
+                    if !more.load(Ordering::Relaxed) || controls.busy.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+                    match work_one(&agent, settings) {
+                        Ok(Some(done)) => log(done.said),
+                        Ok(None) => more.store(false, Ordering::Relaxed),
+                        // The first one looks after what goes wrong with the server.
+                        Err(e) => {
+                            more.store(false, Ordering::Relaxed);
+                            log(format!("helper: {e}"));
+                        }
+                    }
+                }
+            });
+        }
+        // (However this ends, the other must end too.)
+        struct Ended<'a>(&'a AtomicBool);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _ended = Ended(&ended);
+        take_jobs(settings, controls, log, &more, &over);
+    });
+}
+
+fn take_jobs(settings: &Settings, controls: &Controls, log: &(dyn Fn(String) + Sync), more: &AtomicBool, over: &dyn Fn() -> bool) {
     let agent = agent();
     let mut quiet = Duration::from_secs(2);
-    let started = Instant::now();
     let mut failures = 0;
-    while !controls.stop.load(Ordering::Relaxed) && started.elapsed() < for_at_most {
+    while !over() {
         if controls.busy.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
         match work_one(&agent, settings) {
-            Ok(Some(msg)) => {
-                log(msg);
+            Ok(Some(done)) => {
+                more.store(done.finished, Ordering::Relaxed);
+                log(done.said);
                 quiet = Duration::from_secs(2);
                 failures = 0;
             }
             Ok(None) => {
+                more.store(false, Ordering::Relaxed);
                 std::thread::sleep(quiet);
                 quiet = (quiet * 2).min(Duration::from_secs(15));
                 failures = 0;
             }
             Err(e) => {
+                more.store(false, Ordering::Relaxed);
                 if e.starts_with("server said 401") || e.starts_with("server said 403") {
                     return;
                 }
@@ -451,8 +494,16 @@ pub fn run(settings: &Settings, controls: &Controls, log: &dyn Fn(String), for_a
     }
 }
 
+/// A job done.
+pub struct Done {
+    /// For the log.
+    pub said: String,
+    /// The server takes finished copies.
+    pub finished: bool,
+}
+
 /// Take one job and make it. Ok(None) when there is no work.
-pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, String> {
+pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<Done>, String> {
     let ask = serde_json::json!({ "helper": s.name, "version": workcopy::version(), "speed": s.speed });
     let mut r = agent
         .post(format!("{}/v1/jobs/claim", s.server))
@@ -468,33 +519,25 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
     let id = job["id"].as_u64().ok_or("job without id")?;
     let rel = job["path"].as_str().ok_or("job without path")?.to_string();
     let size = job["bytes"].as_u64();
+    let finish = cfg!(feature = "encode") && job["finished"] == true;
     let started = Instant::now();
 
-    // Tell the server every 30 seconds that the job is still being worked on. `Finished` stops
-    // that however this ends, so the server can always give the photo to another.
-    struct Finished(Arc<AtomicBool>);
-    impl Drop for Finished {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-    }
-    let done = Arc::new(AtomicBool::new(false));
-    let finished = Finished(done.clone());
+    // Tell the server every 30 seconds that the job is still being worked on. That ends at once
+    // when `working` goes, however this ends, so the server can always give the photo to another.
+    let (working, ended) = std::sync::mpsc::channel::<()>();
     let renewer = {
-        let (agent, done, url, key, name) = (agent.clone(), done.clone(), format!("{}/v1/jobs/{id}/renew", s.server), s.key.clone(), s.name.clone());
+        let (agent, url, key, name) = (agent.clone(), format!("{}/v1/jobs/{id}/renew", s.server), s.key.clone(), s.name.clone());
         std::thread::spawn(move || {
-            let mut last = Instant::now();
-            while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
-                if last.elapsed() >= RENEW {
-                    let _ = agent.post(&url).header("X-Develop-Key", &key).header("X-Develop-Helper", &name).send(&[][..]);
-                    last = Instant::now();
-                }
+            while ended.recv_timeout(RENEW) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = agent.post(&url).header("X-Develop-Key", &key).header("X-Develop-Helper", &name).send(&[][..]);
             }
         })
     };
-    let result = workcopy::guarded(|| make(agent, s, id, &rel, size));
-    drop(finished);
+    let result = workcopy::guarded(|| {
+        let (prepared, read_local) = make(agent, s, id, &rel, size)?;
+        Ok((if finish { finished_copy(&prepared)? } else { workcopy::to_upload(&prepared)? }, read_local))
+    });
+    drop(working);
     let _ = renewer.join();
 
     match result {
@@ -508,22 +551,34 @@ pub fn work_one(agent: &ureq::Agent, s: &Settings) -> Result<Option<String>, Str
             if r.status().as_u16() != 200 {
                 return Err(format!("server refused {rel}: {}", r.body_mut().read_to_string().unwrap_or_default()));
             }
-            Ok(Some(format!("made {rel} in {:.1} s ({})", started.elapsed().as_secs_f32(), if read_local { "read from the library" } else { "downloaded" })))
+            let said = format!("made {rel} in {:.1} s ({})", started.elapsed().as_secs_f32(), if read_local { "read from the library" } else { "downloaded" });
+            Ok(Some(Done { said, finished: finish }))
         }
         Err(e) => {
             let _ = agent.post(format!("{}/v1/jobs/{id}/fail", s.server)).header("X-Develop-Key", &s.key).header("X-Develop-Helper", &s.name).send(e.as_bytes());
             // That photo's own trouble, not the server's: on to the next one at once.
             if e == workcopy::CRASHED {
-                return Ok(Some(format!("{rel}: {e}")));
+                return Ok(Some(Done { said: format!("{rel}: {e}"), finished: finish }));
             }
             Err(format!("{rel}: {e}"))
         }
     }
 }
 
+#[cfg(feature = "encode")]
+fn finished_copy(p: &workcopy::Prepared) -> Result<Vec<u8>, String> {
+    workcopy::encode(p)
+}
+
+/// (Never asked for: see `finish` in `work_one`.)
+#[cfg(not(feature = "encode"))]
+fn finished_copy(_: &workcopy::Prepared) -> Result<Vec<u8>, String> {
+    Err("this build can't compress working copies".into())
+}
+
 /// Decode the job's raw: from the library folder when this computer sees the same file, else
 /// downloaded from the server.
-fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>) -> Result<(Vec<u8>, bool), String> {
+fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>) -> Result<(workcopy::Prepared, bool), String> {
     let local = s.folders.iter().filter_map(|(there, here)| {
         let rest = rel.strip_prefix(there.as_str())?;
         (there.is_empty() || rest.starts_with('/')).then(|| (there.len(), here.join(rest.trim_start_matches('/'))))
@@ -531,7 +586,7 @@ fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>
     let local = local.filter(|l| !rel.split(['/', '\\']).any(|p| p == "..") && size.is_some() && std::fs::metadata(l).ok().map(|m| m.len()) == size);
     if let Some(local) = local {
         let prepared = s.maker.prepare(&local)?;
-        return Ok((workcopy::to_upload(&prepared)?, true));
+        return Ok((prepared, true));
     }
     let mut r = agent
         .get(format!("{}/v1/jobs/{id}/source", s.server))
@@ -549,7 +604,7 @@ fn make(agent: &ureq::Agent, s: &Settings, id: u64, rel: &str, size: Option<u64>
     std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
     let prepared = workcopy::guarded(|| s.maker.prepare(&temp));
     let _ = std::fs::remove_file(&temp);
-    Ok((workcopy::to_upload(&prepared?)?, false))
+    Ok((prepared?, false))
 }
 
 /// Quick rating asked for from a phone: wait up to `wait` for the next request the server holds
