@@ -481,6 +481,73 @@ pub fn choices<K: Place>(list: &dyn Photos<K>, newer: &HashMap<K, Words>, shown:
     Choices { people, keywords, cameras, lenses, first: day(first), last: day(last) }
 }
 
+/// The keywords of a library, the photos' own apart from those found automatically.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordCounts {
+    /// Each word and how many photos have it, most first.
+    pub own: Vec<(String, usize)>,
+    pub automatic: Vec<(String, usize)>,
+    /// Photos without a keyword of their own.
+    pub without: usize,
+}
+
+/// Count the keywords. (An automatic word that is among a photo's own is counted there only.)
+pub fn word_counts<K: Place>(list: &dyn Photos<K>) -> WordCounts {
+    let (mut own, mut automatic): (HashMap<String, (String, usize)>, HashMap<String, (String, usize)>) = Default::default();
+    let mut without = 0;
+    let count = |all: &mut HashMap<String, (String, usize)>, word: &String| {
+        let one = all.entry(word.to_lowercase()).or_insert_with(|| (word.clone(), 0));
+        one.1 += 1;
+        // Whichever way it is written, the same one each time.
+        if *word < one.0 {
+            one.0 = word.clone();
+        }
+    };
+    list.each(&mut |_, p| {
+        without += p.keywords.is_empty() as usize;
+        p.keywords.iter().for_each(|w| count(&mut own, w));
+        besides(&p.automatic, &p.keywords).for_each(|a| count(&mut automatic, &a.word));
+    });
+    let sorted = |all: HashMap<String, (String, usize)>| {
+        let mut all: Vec<(String, usize)> = all.into_values().collect();
+        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natural_cmp(&a.0, &b.0)));
+        all
+    };
+    WordCounts { own: sorted(own), automatic: sorted(automatic), without }
+}
+
+/// Which photos to list for a keyword.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WordPhotos {
+    /// Those with it among their own.
+    Own(String),
+    /// Those it was found on automatically, and that don't have it of their own.
+    Automatic(String),
+    /// Those without a keyword of their own.
+    Without,
+}
+
+/// These photos, oldest first.
+pub fn photos_with<K: Place>(list: &dyn Photos<K>, which: &WordPhotos) -> Vec<K> {
+    let word = match which {
+        WordPhotos::Own(w) | WordPhotos::Automatic(w) => w.to_lowercase(),
+        WordPhotos::Without => String::new(),
+    };
+    let mut found: Vec<(String, K)> = Vec::new();
+    list.each(&mut |k, p| {
+        let fits = match which {
+            WordPhotos::Own(_) => p.keywords.iter().any(|w| w.to_lowercase() == word),
+            WordPhotos::Automatic(_) => besides(&p.automatic, &p.keywords).any(|a| a.word.to_lowercase() == word),
+            WordPhotos::Without => p.keywords.is_empty(),
+        };
+        if fits {
+            found.push((p.taken.clone(), k.clone()));
+        }
+    });
+    found.sort();
+    found.into_iter().map(|(_, k)| k).collect()
+}
+
 /// The folders with photos, by name, each counting those in the folders inside it too.
 pub fn folders<K: Place>(list: &dyn Photos<K>, shown: &dyn Fn(&K) -> bool) -> Vec<Tag<K>> {
     let mut own: HashMap<String, (usize, Newest<K>)> = HashMap::new();
@@ -653,6 +720,28 @@ mod tests {
             p.raw = k.ends_with("ARW");
         }
         l
+    }
+
+    #[test]
+    fn own_and_automatic_words_are_counted_apart() {
+        let photo = |taken: &str, own: &[&str], found: &[&str]| Photo {
+            taken: taken.into(),
+            keywords: own.iter().map(|w| w.to_string()).collect(),
+            automatic: found.iter().map(|w| Automatic { word: w.to_string(), sure: LIKELY }).collect(),
+            ..Default::default()
+        };
+        let list = Library::of([
+            ("c".to_owned(), photo("2024", &["Sea", "dog"], &["sea", "sky"])),
+            ("b".to_owned(), photo("2023", &["sea"], &[])),
+            ("a".to_owned(), photo("2025", &[], &["Sea"])),
+        ]);
+        let counts = word_counts(&list);
+        assert_eq!(counts.own, [("Sea".to_owned(), 2), ("dog".to_owned(), 1)]);
+        assert_eq!(counts.automatic, [("Sea".to_owned(), 1), ("sky".to_owned(), 1)]);
+        assert_eq!(counts.without, 1);
+        assert_eq!(photos_with(&list, &WordPhotos::Own("SEA".into())), ["b", "c"]);
+        assert_eq!(photos_with(&list, &WordPhotos::Automatic("sea".into())), ["a"]);
+        assert_eq!(photos_with(&list, &WordPhotos::Without), ["a"]);
     }
 
     #[test]

@@ -169,6 +169,182 @@ struct Tags {
     job: Option<std::sync::mpsc::Receiver<(u64, Vec<Tag>)>>,
 }
 
+/// Everyone found in the library, named or not, with the facts about them.
+pub struct Groups {
+    /// Another one each time they are worked out again.
+    pub number: u64,
+    /// The named first, then those in most photos.
+    pub list: Vec<Group>,
+    /// What `Group::folders` counts from.
+    pub folders: Vec<PathBuf>,
+    /// Faces without a name that are in one photo only: not in `list`.
+    pub alone: usize,
+    places: HashMap<u32, usize>,
+}
+
+#[derive(Default)]
+pub struct Group {
+    pub id: u32,
+    pub name: Option<String>,
+    pub photos: u32,
+    /// Different days they were photographed on (0: no date is known), the first and the last:
+    /// 20261229 is December 29, 2026.
+    pub days: u32,
+    pub first: Option<u32>,
+    pub last: Option<u32>,
+    /// The most of a picture that one of the faces fills (0..1).
+    pub largest: f32,
+    /// The named people in the same photos (id, photos), most first.
+    pub with: Vec<(u32, u32)>,
+    /// The folders their photos are in (place in `Groups::folders`, photos), most first.
+    pub folders: Vec<(u32, u32)>,
+    /// Set aside, as nobody to name.
+    pub aside: bool,
+    /// Their best faces, as places among the faces when this was worked out.
+    best: Vec<u32>,
+}
+
+/// How alike two groups' average faces must be to be suggested as one person.
+/// (Measured on 77 people taken apart into their days: at 0.65, 99 sets in 100 were one person, and
+/// nine in ten groups were in a set; at 0.60, 97 in 100.)
+const LOOK_ALIKE: f32 = 0.65;
+
+/// Everyone's sets being checked for faces that may be someone else's, one person after another.
+pub struct CheckJob {
+    rx: std::sync::mpsc::Receiver<Checked>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    /// People checked, and in all (0 until that is known).
+    progress: Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>,
+    pub over: bool,
+}
+
+/// A person whose set was checked: the doubtful ones, most doubtful first.
+pub struct Checked {
+    pub id: u32,
+    pub doubts: Vec<crate::people::Doubt>,
+}
+
+impl CheckJob {
+    pub fn progress(&self) -> (usize, usize) {
+        let of = std::sync::atomic::Ordering::Relaxed;
+        (self.progress.0.load(of), self.progress.1.load(of))
+    }
+
+    /// Those checked since this was last asked. `over` says when there are no more to come.
+    pub fn poll(&mut self) -> Vec<Checked> {
+        let mut found = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(one) => found.push(one),
+                Err(e) => {
+                    self.over |= e == std::sync::mpsc::TryRecvError::Disconnected;
+                    return found;
+                }
+            }
+        }
+    }
+
+    /// Stop; what was found so far stays.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for CheckJob {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A face to show for a group.
+#[derive(Clone)]
+pub struct GroupFace {
+    pub key: String,
+    pub n: u8,
+    pub photo: PathBuf,
+    pub area: [f32; 4],
+}
+
+impl Groups {
+    pub fn get(&self, id: u32) -> Option<&Group> {
+        self.places.get(&id).map(|&i| &self.list[i])
+    }
+}
+
+/// The counts of the keywords shown now (and the list's revision they were counted from), and the
+/// next ones being counted.
+#[derive(Default)]
+struct WordsKept {
+    shown: Option<(u64, Arc<develop_engine::library::WordCounts>)>,
+    job: Option<std::sync::mpsc::Receiver<(u64, develop_engine::library::WordCounts)>>,
+    started: Option<Instant>,
+}
+
+/// The groups shown now, and the next ones being worked out.
+#[derive(Default)]
+struct GroupsKept {
+    shown: Option<Arc<Groups>>,
+    /// The people, how many faces, and the list these were worked out from.
+    from: Option<(u64, usize, (usize, bool))>,
+    job: Option<std::sync::mpsc::Receiver<Groups>>,
+    made: Option<Instant>,
+    looked: Option<Instant>,
+}
+
+/// Look for changes in the people this often, and while new faces are being found, work the
+/// groups out again only this often.
+const LOOK_AT_GROUPS: Duration = Duration::from_millis(500);
+const GROUPS_WHILE_FINDING: Duration = Duration::from_secs(10);
+
+fn photo_number(photo: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    photo.hash(&mut h);
+    h.finish()
+}
+
+/// Work out the groups anew: on a thread of its own, with the people and the list each locked
+/// only while they are copied from.
+fn make_groups(number: u64, people: &Mutex<crate::people::People>, shared: &Mutex<Shared>) -> Option<Groups> {
+    use develop_engine::groups;
+    let (faces, mut names) = people.lock().ok()?.in_short(photo_number);
+    let (mut folders, mut known): (Vec<PathBuf>, HashMap<PathBuf, u32>) = Default::default();
+    let mut photos: HashMap<u64, groups::Taken> = HashMap::new();
+    let wanted: std::collections::HashSet<u64> = faces.iter().map(|f| f.photo).collect();
+    for (photo, p) in shared.lock().ok()?.list.photos() {
+        let number = photo_number(photo);
+        if !wanted.contains(&number) {
+            continue;
+        }
+        let folder = photo.parent().map(|f| match known.get(f) {
+            Some(&i) => i,
+            None => {
+                let i = folders.len() as u32;
+                folders.push(f.to_path_buf());
+                known.insert(f.to_path_buf(), i);
+                i
+            }
+        });
+        photos.insert(number, groups::Taken { day: groups::day(&p.taken), folder });
+    }
+    let facts = groups::facts(&faces, &names.keys().copied().collect(), &photos);
+    let mut alone = 0;
+    let mut list: Vec<Group> = Vec::new();
+    for f in facts {
+        let name = names.remove(&f.id);
+        if name.is_none() && f.photos < 2 {
+            alone += 1;
+            continue;
+        }
+        list.push(Group { id: f.id, name, photos: f.photos, days: f.days, first: f.first, last: f.last, largest: f.largest, with: f.with, folders: f.folders, aside: f.aside, best: f.best });
+    }
+    // Named people with no photo left are still people.
+    list.extend(names.into_iter().map(|(id, name)| Group { id, name: Some(name), photos: 0, days: 0, first: None, last: None, largest: 0.0, with: Vec::new(), folders: Vec::new(), aside: false, best: Vec::new() }));
+    list.sort_by(|a, b| b.name.is_some().cmp(&a.name.is_some()).then(b.photos.cmp(&a.photos)).then(a.id.cmp(&b.id)));
+    let places = list.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+    Some(Groups { number, list, folders, alone, places })
+}
+
 pub struct Library {
     folders: Vec<PathBuf>,
     shared: Arc<Mutex<Shared>>,
@@ -188,6 +364,8 @@ pub struct Library {
     taking: Option<std::sync::mpsc::Receiver<Waiting>>,
     pub changed_elsewhere: Option<Instant>,
     tags: Mutex<Tags>,
+    groups: Mutex<GroupsKept>,
+    words: Mutex<WordsKept>,
     /// The shared places this library's data was read from.
     loaded: Vec<crate::store::Place>,
     /// Sharing to do, or shared libraries to take in, once nothing else is at the library (see
@@ -217,6 +395,11 @@ fn take_in(waiting: Waiting, people: &Mutex<crate::people::People>, pictures: &M
     let mut all: Vec<_> = waiting.into_iter().collect();
     all.sort_by_key(|((_, kind), _)| kind != "people");
     for ((data, kind), names) in all {
+        if kind == crate::strangers::KIND {
+            let theirs = crate::strangers::read(&data);
+            let _ = people.lock().map(|mut p| p.strangers.take(theirs));
+            continue;
+        }
         if kind == "content" {
             let Some(known) = pictures.lock().ok().and_then(|p| p.known_files(&data)) else { continue };
             let found = crate::store::changed_since(&known, names.as_ref());
@@ -487,6 +670,17 @@ fn photos_under(start: Vec<PathBuf>, dates: &mut Dates<PathBuf>, only_new: bool,
     out
 }
 
+/// Add what is known of the photos in folders that could not be read to a new list: they are not
+/// gone, their drive is off or asleep.
+fn keep_unreachable(fresh: &mut HashMap<PathBuf, Photo>, list: &Photos, unreachable: &[PathBuf]) {
+    if unreachable.is_empty() {
+        return;
+    }
+    for (path, photo) in list.photos().iter().filter(|(p, _)| unreachable.iter().any(|u| p.starts_with(u))) {
+        fresh.entry(path.clone()).or_insert_with(|| photo.clone());
+    }
+}
+
 /// Look at the folders that changed since they were listed: photos just added are in the list at
 /// once, before the pass that finds their faces. Whether anything was different.
 fn catch_up(shared: &Mutex<Shared>) -> bool {
@@ -743,7 +937,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), file: Arc::new(Mutex::new(ListFile::in_memory())), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
+        Self { folders: Vec::new(), shared: Default::default(), file: Arc::new(Mutex::new(ListFile::in_memory())), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), groups: Default::default(), words: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -783,7 +977,7 @@ impl Library {
             }
             (!w.make.is_empty()).then_some(w)
         });
-        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), file: Arc::new(Mutex::new(file)), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), file: Arc::new(Mutex::new(file)), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), groups: Default::default(), words: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -1393,6 +1587,7 @@ impl Library {
                         None => fresh.remove(&p),
                     };
                 }
+                keep_unreachable(&mut fresh, &s.list, &unreachable);
                 s.list.replace(fresh);
                 let changed: Vec<PathBuf> = s.list.changed().iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
                 s.news.extend(changed);
@@ -1426,7 +1621,7 @@ impl Library {
                     }
                 }
                 crate::store::Change::All(data) => {
-                    for kind in ["people", "faces", "content"] {
+                    for kind in ["people", "faces", "content", crate::strangers::KIND] {
                         self.waiting.insert((data.clone(), kind.to_owned()), None);
                     }
                 }
@@ -1493,6 +1688,77 @@ impl Library {
             s.tell(photo);
             s.revision += 1;
         }
+    }
+
+    /// Note the keywords of many photos at once (what else is known of them as it was).
+    pub fn note_keywords<'a>(&self, photos: impl Iterator<Item = (&'a PathBuf, &'a Vec<String>)>) {
+        let Ok(mut s) = crate::freeze::lock(&self.shared, "the library index") else { return };
+        for (photo, words) in photos {
+            let changed = s.list.change(photo, |entry| {
+                entry.keywords = words.clone();
+                entry.stamp = (0, 0, 0); // read it again on the next pass
+            });
+            if changed {
+                s.noted.insert(photo.clone());
+                s.tell(photo);
+                s.revision += 1;
+            }
+        }
+    }
+
+    /// Lists the photos with a keyword, oldest first, from any thread.
+    pub fn photos_finder(&self) -> impl Fn(&develop_engine::library::WordPhotos) -> Vec<PathBuf> + Send + 'static {
+        let shared = self.shared.clone();
+        move |which| shared.lock().map(|s| develop_engine::library::photos_with(&s.list, which)).unwrap_or_default()
+    }
+
+    /// The photos with a keyword, oldest first, found in the background.
+    pub fn word_photos(&self, which: develop_engine::library::WordPhotos, ctx: &egui::Context) -> std::sync::mpsc::Receiver<Vec<PathBuf>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (find, ctx) = (self.photos_finder(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(find(&which));
+            ctx.request_repaint();
+        });
+        rx
+    }
+
+    /// The library's keywords with their counts, and a number that changes with them; None until
+    /// they were counted once. To be asked on every frame they are shown: they are counted again
+    /// in the background when something changed, and the last counts stay until then.
+    pub fn word_counts(&self, ctx: &egui::Context) -> Option<(u64, Arc<develop_engine::library::WordCounts>)> {
+        let mut kept = self.words.lock().ok()?;
+        match kept.job.as_ref().map(|j| j.try_recv()) {
+            Some(Ok((revision, counts))) => {
+                kept.shown = Some((revision, Arc::new(counts)));
+                kept.job = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => kept.job = None,
+            _ => {}
+        }
+        let rested = kept.started.map_or(true, |t| t.elapsed() >= Duration::from_secs(1));
+        let now = self.shared.try_lock().ok().map(|s| s.revision);
+        if kept.job.is_none() && rested && now.is_some_and(|now| kept.shown.as_ref().map_or(true, |s| s.0 != now)) {
+            kept.started = Some(Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (shared, ctx) = (self.shared.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Ok(s) = shared.lock() {
+                    let _ = tx.send((s.revision, develop_engine::library::word_counts(&s.list)));
+                }
+                ctx.request_repaint();
+            });
+            kept.job = Some(rx);
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+        kept.shown.clone()
+    }
+
+    #[cfg(test)]
+    pub fn with_photos(photos: impl IntoIterator<Item = (PathBuf, Photo)>) -> Library {
+        let library = Library::empty();
+        library.shared.lock().unwrap().list = Photos::of(photos);
+        library
     }
 
     /// Goes up when something in the list changes.
@@ -1576,6 +1842,156 @@ impl Library {
             tags.list.clone()
         };
         develop_engine::library::suggestions(&list, query)
+    }
+
+    /// Everyone found, with the facts about them; None until they were worked out once. To be asked
+    /// on every frame they are shown: when the people changed, they are worked out again in the
+    /// background, and the last ones stay until then.
+    pub fn groups(&self, ctx: &egui::Context) -> Option<Arc<Groups>> {
+        let mut kept = self.groups.lock().ok()?;
+        match kept.job.as_ref().map(|j| j.try_recv()) {
+            Some(Ok(groups)) => {
+                kept.shown = Some(Arc::new(groups));
+                kept.made = Some(Instant::now());
+                kept.job = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                kept.job = None;
+                kept.from = None;
+            }
+            _ => {}
+        }
+        if kept.job.is_none() && kept.looked.map_or(true, |t| t.elapsed() >= LOOK_AT_GROUPS) {
+            kept.looked = Some(Instant::now());
+            // (When either is busy, the next look will do.)
+            let now = self.people.try_lock().ok().map(|p| (p.generation() ^ p.strangers.version.rotate_right(20), p.faces.len())).zip(self.shared.try_lock().ok().map(|s| (s.list.photos().len(), s.indexing)));
+            let due = now.filter(|&((people, faces), list)| match kept.from {
+                Some(from) if from == (people, faces, list) => false,
+                Some((_, before, _)) if faces > before => kept.made.map_or(true, |t| t.elapsed() >= GROUPS_WHILE_FINDING),
+                _ => true,
+            });
+            if let Some(((generation, faces), list)) = due {
+                kept.from = Some((generation, faces, list));
+                let number = kept.shown.as_ref().map_or(0, |g| g.number) + 1;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (people, shared, ctx) = (self.people.clone(), self.shared.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let t = Instant::now();
+                    if let Some(groups) = make_groups(number, &people, &shared) {
+                        crate::timing(&format!("groups: {}", groups.list.len()), t);
+                        let _ = tx.send(groups);
+                    }
+                    ctx.request_repaint();
+                });
+                kept.job = Some(rx);
+            }
+        }
+        ctx.request_repaint_after(LOOK_AT_GROUPS * 2);
+        kept.shown.clone()
+    }
+
+    /// Change something about the people (name groups, move photos, take that back) without the
+    /// window waiting. Changes are made one after another, in the order they were asked for, and
+    /// saved. `act` answers with what the caller wants back and the photos whose people changed;
+    /// back come the first, and those photos with the names that are in each now (for their edit
+    /// files).
+    pub fn change_people<T: Send + 'static>(&self, act: impl FnOnce(&mut crate::people::People) -> (T, Vec<PathBuf>) + Send + 'static, ctx: &egui::Context) -> std::sync::mpsc::Receiver<(T, Vec<(PathBuf, Vec<String>)>)> {
+        use std::sync::atomic::Ordering::AcqRel;
+        type Act = Box<dyn FnOnce() + Send>;
+        static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<Act>> = std::sync::OnceLock::new();
+        let queue = QUEUE.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Act>();
+            std::thread::spawn(move || {
+                for act in rx {
+                    // (One that fails doesn't take the others with it.)
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
+                    crate::people::CHANGES.fetch_sub(1, AcqRel);
+                }
+            });
+            tx
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (people, ctx) = (self.people.clone(), ctx.clone());
+        crate::people::CHANGES.fetch_add(1, AcqRel);
+        let sent = queue.send(Box::new(move || {
+            let mut p = people.lock().unwrap_or_else(|e| e.into_inner());
+            let (done, touched) = act(&mut p);
+            let names = p.names_for(&touched);
+            let _ = tx.send((done, names));
+            // The last of those asked for together saves for all of them.
+            if crate::people::CHANGES.load(std::sync::atomic::Ordering::Acquire) == 1 {
+                p.save();
+            }
+            drop(p);
+            ctx.request_repaint();
+        }));
+        if sent.is_err() {
+            crate::people::CHANGES.fetch_sub(1, AcqRel);
+        }
+        rx
+    }
+
+    /// Sets of groups that may each be one person, among `ids` (those shown). Only suggestions.
+    pub fn look_alikes(&self, ids: std::collections::HashSet<u32>, ctx: &egui::Context) -> std::sync::mpsc::Receiver<Vec<Vec<u32>>> {
+        self.about_groups(ids, false, |all| develop_engine::alike::sets(&all, LOOK_ALIKE), ctx)
+    }
+
+    /// For each of these groups without a name, the named person it is most like, if any, and how
+    /// much (0..1).
+    pub fn most_like(&self, ids: std::collections::HashSet<u32>, ctx: &egui::Context) -> std::sync::mpsc::Receiver<HashMap<u32, (u32, f32)>> {
+        self.about_groups(ids, true, |all| develop_engine::alike::most_like(&all, crate::faces::MAYBE_SAME_PERSON), ctx)
+    }
+
+    fn about_groups<T: Send + 'static>(&self, ids: std::collections::HashSet<u32>, named: bool, ask: impl FnOnce(Vec<develop_engine::alike::One>) -> T + Send + 'static, ctx: &egui::Context) -> std::sync::mpsc::Receiver<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (people, ctx) = (self.people.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // (Copied out, so that the window can have the people while this is worked out.)
+            let copied = people.lock().map(|p| p.with_groups(&ids, named, |all| all.into_iter().map(|o| (o.id, o.named, o.centre.to_vec(), o.photos, o.not)).collect::<Vec<_>>(), photo_number));
+            if let Ok(mut copied) = copied {
+                let all = copied.iter_mut().map(|(id, named, centre, photos, not)| develop_engine::alike::One { id: *id, named: *named, centre, photos: std::mem::take(photos), not: std::mem::take(not) }).collect();
+                let _ = tx.send(ask(all));
+            }
+            ctx.request_repaint();
+        });
+        rx
+    }
+
+    /// Check the set of everyone with a name, those with most photos first.
+    pub fn check_everyone(&self, ctx: &egui::Context) -> CheckJob {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = CheckJob { rx, stop: Default::default(), progress: Default::default(), over: false };
+        let (people, stop, progress, ctx) = (self.people.clone(), job.stop.clone(), job.progress.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            use std::sync::atomic::Ordering::Relaxed;
+            let Ok(input) = people.lock().map(|p| p.recheck_everyone()) else { return };
+            progress.1.store(input.ids().len(), Relaxed);
+            // (Threads of its own, below the window's: this can take minutes.)
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+            let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| crate::workers::lower_priority()).build() else { return };
+            for &id in input.ids() {
+                let doubts = pool.install(|| input.check(id, &stop));
+                // (Stopped halfway through a set: that one wasn't checked.)
+                if stop.load(Relaxed) || tx.send(Checked { id, doubts }).is_err() {
+                    break;
+                }
+                progress.0.fetch_add(1, Relaxed);
+                ctx.request_repaint();
+            }
+            drop(tx);
+            ctx.request_repaint();
+        });
+        job
+    }
+
+    /// The best faces of a group, each from another photo: for the groups that are in view. None
+    /// while the people are busy: ask again on the next frame.
+    pub fn group_faces(&self, groups: &Groups, id: u32) -> Option<Vec<GroupFace>> {
+        let Some(group) = groups.get(id) else { return Some(Vec::new()) };
+        let p = self.people.try_lock().ok()?;
+        // (One that was moved or taken away since isn't theirs any more.)
+        let theirs = group.best.iter().filter_map(|&i| p.faces.get(i as usize)).filter(|f| f.person == id);
+        Some(theirs.map(|f| GroupFace { key: f.key.clone(), n: f.n, photo: f.photo.clone(), area: f.area }).collect())
     }
 
     /// People's names the app should write into photos' `.dvlp` files (taken once).
@@ -1684,6 +2100,170 @@ mod tests {
 
     fn entry(path: &str, keywords: &[&str], people: &[&str]) -> (PathBuf, Photo) {
         (PathBuf::from(path), Photo { keywords: keywords.iter().map(|s| s.to_string()).collect(), people: people.iter().map(|s| s.to_string()).collect(), ..Default::default() })
+    }
+
+    /// How long the Tag page's lists take in a big library, and how often look-alikes are right:
+    /// DEVELOP_BIG names a copy of a shared library's folder.
+    #[test]
+    fn people_are_changed_in_the_order_asked() {
+        let library = Library::empty();
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let all: Vec<_> = (0..50).map(|i| { let tx = tx.clone(); library.change_people(move |_| { tx.send(i).unwrap(); (i, Vec::new()) }, &ctx) }).collect();
+        assert_eq!(all.into_iter().map(|r| r.recv().unwrap().0).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>());
+        assert_eq!(rx.try_iter().collect::<Vec<i32>>(), (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[ignore]
+    fn time_the_groups_of_a_big_library() {
+        use develop_engine::alike;
+        let top = PathBuf::from(std::env::var_os("DEVELOP_BIG").unwrap());
+        let place = crate::store::Place { data: top.join(crate::store::SHARED_DIR), photos: Some(top) };
+        let library = Library::empty();
+        *library.people.lock().unwrap() = crate::people::People::read_from(&place);
+        let time = |what: String, t: Instant| println!("{:>8.0} ms  {what}", t.elapsed().as_secs_f64() * 1000.0);
+        {
+            // The dates are not in the copy: the time of each photo's file stands in.
+            let p = library.people.lock().unwrap();
+            let day = |key: &str| key.rsplit_once("|t").and_then(|(_, t)| t.parse::<u64>().ok()).map(|t| { let d = t / 86_400; format!("{:04}:{:02}:{:02} 00:00:00", 1970 + d / 372, d % 372 / 31 + 1, d % 31 + 1) });
+            library.shared.lock().unwrap().list = Photos::of(p.seen.iter().map(|(k, (photo, _))| (photo.clone(), Photo { taken: day(k).unwrap_or_default(), keywords: vec![format!("word {}", k.len() % 50)], ..Default::default() })));
+        }
+        let t = Instant::now();
+        let (faces, _) = library.people.lock().unwrap().in_short(photo_number);
+        time(format!("{} faces copied (people locked)", faces.len()), t);
+        let t = Instant::now();
+        let groups = make_groups(1, &library.people, &library.shared).unwrap();
+        time(format!("all groups worked out: {} listed, {} alone, {} with a name", groups.list.len(), groups.alone, groups.list.iter().filter(|g| g.name.is_some()).count()), t);
+        let t = Instant::now();
+        let shown = groups.list.iter().take(200).map(|g| library.group_faces(&groups, g.id).unwrap().len()).sum::<usize>();
+        time(format!("{shown} faces of 200 groups"), t);
+        let t = Instant::now();
+        let counts = develop_engine::library::word_counts(&library.shared.lock().unwrap().list);
+        time(format!("{} keywords counted (list locked)", counts.own.len()), t);
+        let unnamed: std::collections::HashSet<u32> = groups.list.iter().filter(|g| g.name.is_none()).take(5000).map(|g| g.id).collect();
+        let ctx = egui::Context::default();
+        let t = Instant::now();
+        let sets = library.look_alikes(unnamed.clone(), &ctx).recv().unwrap();
+        time(format!("look-alikes among {}: {} sets, the largest of {}", unnamed.len(), sets.len(), sets.first().map_or(0, Vec::len)), t);
+        let t = Instant::now();
+        time(format!("{} of them like someone with a name", library.most_like(unnamed.clone(), &ctx).recv().unwrap().len()), t);
+        let t = Instant::now();
+        library.people.lock().unwrap().set_strangers(&unnamed, true);
+        time("5,000 groups set aside (people locked)".into(), t);
+
+        {
+            let mut p = library.people.lock().unwrap();
+            let t = Instant::now();
+            let done = p.name_groups(&unnamed.iter().copied().take(5).collect::<Vec<_>>(), "Somebody New");
+            time("5 groups named (people locked)".into(), t);
+            let t = Instant::now();
+            p.save();
+            time("and saved, all of it".into(), t);
+            let t = Instant::now();
+            p.changed_for_test();
+            time("a save planned (people locked)".into(), t);
+            let t = Instant::now();
+            p.undo_name_groups(done);
+            time("taken back".into(), t);
+        }
+
+        // Named people taken apart into groups of a day each, as if nobody had named them: how
+        // often is a set one person?
+        let mut p = library.people.lock().unwrap();
+        let mut by_day: HashMap<(u32, u64), Vec<&crate::people::Face>> = HashMap::new();
+        let named: std::collections::HashSet<u32> = p.people.iter().filter(|x| x.name.is_some()).map(|x| x.id).collect();
+        for f in p.faces.iter().filter(|f| named.contains(&f.person)) {
+            let Some(t) = f.key.rsplit_once("|t").and_then(|(_, t)| t.parse::<u64>().ok()) else { continue };
+            by_day.entry((f.person, t / 86_400)).or_default().push(f);
+        }
+        let mut days: Vec<_> = by_day.into_iter().filter(|(_, f)| f.len() >= 3).collect();
+        days.sort_by_key(|(k, _)| (photo_number(Path::new(&format!("{k:?}"))), *k));
+        let mut each: HashMap<u32, usize> = HashMap::new();
+        days.retain(|(k, _)| { let n = each.entry(k.0).or_default(); *n += 1; *n <= 60 });
+        let centres: Vec<Vec<f32>> = days.iter().map(|(_, faces)| {
+            let mut c = vec![0.0f32; faces[0].print.len()];
+            faces.iter().for_each(|f| c.iter_mut().zip(&f.print).for_each(|(a, b)| *a += b));
+            let long = c.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+            c.iter().map(|x| x / long).collect()
+        }).collect();
+        for least in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75] {
+            let all: Vec<alike::One> = days.iter().zip(&centres).enumerate().map(|(i, ((_, faces), c))| alike::One { id: i as u32, named: false, centre: c, photos: faces.iter().map(|f| photo_number(&f.photo)).collect(), not: Default::default() }).collect();
+            let sets = alike::sets(&all, least);
+            let one_person = sets.iter().filter(|s| s.iter().all(|&i| days[i as usize].0.0 == days[s[0] as usize].0.0)).count();
+            println!("at {least}: {} groups of {} people make {} sets, {:.1}% of them one person; {} groups are in a set", all.len(), each.len(), sets.len(), one_person as f32 * 100.0 / sets.len().max(1) as f32, sets.iter().map(Vec::len).sum::<usize>());
+        }
+        let t = Instant::now();
+        let input = p.recheck_everyone();
+        time("faces copied for To check (people locked)".into(), t);
+        // Faces filed under the wrong person on purpose: are they found, and are the right ones
+        // left alone?
+        let ids = input.ids();
+        for (from, to) in [(6, 9), (12, 7), (15, 20), (22, 14), (25, 30)] {
+            let Some((&from, &to)) = ids.get(from).zip(ids.get(to)) else { continue };
+            let wrong = p.misfile(from, to, 4);
+            let after = p.recheck_everyone();
+            let stop = Default::default();
+            let found = |d: Vec<crate::people::Doubt>| d.iter().filter(|d| wrong.contains(&d.photo)).count();
+            println!("4 filed wrong: {} doubts of the right person before, {} with every face counting, {} now; found {} of 4, then {} (of {} doubts, then {})",
+                input.check_one_by_one(from, false, &stop).len(), after.check_one_by_one(from, false, &stop).len(), after.check(from, &stop).len(),
+                found(after.check_one_by_one(to, false, &stop)), found(after.check(to, &stop)), after.check_one_by_one(to, false, &stop).len(), after.check(to, &stop).len());
+        }
+        drop(p);
+        let (t, mut n) = (Instant::now(), 0);
+        for &id in input.ids().iter().skip(3) {
+            input.check(id, &Default::default());
+            n += 1;
+            if t.elapsed() > Duration::from_secs(15) {
+                break;
+            }
+        }
+        time(format!("{n} of {} people checked, from the fourth biggest on", input.ids().len()), t);
+        let t = Instant::now();
+        input.check(input.ids()[0], &Default::default());
+        time("the biggest checked".into(), t);
+        // The same answers as face by face.
+        let some = input.ids()[input.ids().len() / 3];
+        let as_text = |d: Vec<crate::people::Doubt>| d.into_iter().map(|d| format!("{} {:.4} {:?}", d.photo.display(), d.own, d.like.map(|l| (l.0, (l.1 * 1e4).round())))).collect::<Vec<_>>();
+        let (new, old) = (as_text(input.check(some, &Default::default())), as_text(input.check_one_by_one(some, true, &Default::default())));
+        println!("{} doubts for someone in the middle, by both ways the same: {}", new.len(), new == old);
+        assert_eq!(new, old);
+    }
+
+    #[test]
+    fn photos_on_a_drive_that_is_off_stay_in_the_list() {
+        let top = std::env::temp_dir().join(format!("develop-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        for f in ["on", "off/in"] {
+            std::fs::create_dir_all(top.join(f)).unwrap();
+        }
+        for f in ["on/a.jpg", "on/b.jpg", "off/in/c.jpg"] {
+            std::fs::write(top.join(f), b"x").unwrap();
+        }
+        let look = |list: &Photos| {
+            let mut failed = Vec::new();
+            let photos = photos_under(vec![top.join("on"), top.join("off")], &mut Dates::new(), false, &mut failed);
+            let mut fresh: HashMap<PathBuf, Photo> = photos.iter().map(|l| (l.path.clone(), entry_for(list, &l.path, l.stamp))).collect();
+            keep_unreachable(&mut fresh, list, &failed);
+            fresh
+        };
+        let mut list = Photos::default();
+        list.replace(look(&list));
+        assert_eq!(list.photos().len(), 3);
+        list.change(&top.join("off/in/c.jpg"), |p| p.keywords = vec!["beach".into()]);
+        // The drive goes off, and a photo is deleted on the other one.
+        std::fs::rename(top.join("off"), top.join("elsewhere")).unwrap();
+        std::fs::remove_file(top.join("on/b.jpg")).unwrap();
+        list.replace(look(&list));
+        let mut left: Vec<_> = list.photos().keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, [top.join("off/in/c.jpg"), top.join("on/a.jpg")]);
+        assert_eq!(list.photos()[&top.join("off/in/c.jpg")].keywords, ["beach"]);
+        // Back on, with that photo deleted: now it is gone.
+        std::fs::create_dir_all(top.join("off/in")).unwrap();
+        list.replace(look(&list));
+        assert_eq!(list.photos().len(), 1);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! The two rooms of the window. Choose is for finding and picking photos: the library, people
-//! and folders on the left, the photos in the middle, their details on the right, and a bar with
+//! The rooms of the window. Choose is for finding and picking photos: the library and folders
+//! on the left, the photos in the middle, their details on the right, and a bar with
 //! what can be done to the picked ones. Edit is one photo, large, with the editing tools (see
-//! tools_column.rs). G goes from one to the other; double-clicking a photo opens it in Edit.
+//! tools_column.rs). Tag is for who is in the photos (see tag.rs). G goes between Choose and
+//! Edit, T to Tag; double-clicking a photo opens it in Edit.
 
 use super::*;
 use tools_column::Page;
@@ -10,6 +11,7 @@ use tools_column::Page;
 pub enum Room {
     Choose,
     Edit,
+    Tag,
 }
 
 /// Heights of the bar at the top, the bars above and under the photos.
@@ -40,7 +42,7 @@ fn star_row(ui: &mut egui::Ui, now: u8, hint: &str) -> Option<u8> {
 }
 
 /// One row of the list on the left.
-fn list_row(ui: &mut egui::Ui, text: &str, count: &str, on: bool) -> egui::Response {
+pub fn list_row(ui: &mut egui::Ui, text: &str, count: &str, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
     if on {
         ui.painter().rect_filled(rect, 4.0, theme::SELECTED);
@@ -59,32 +61,32 @@ impl App {
         self.remember && self.room == Room::Choose
     }
 
-    /// Whether the open photo can be seen: always in Edit; in Choose, not behind a person's page
-    /// or everyone found, nor when the folder, search or filter showing doesn't have it.
+    /// Whether the Edit room shows.
+    pub fn editing(&self) -> bool {
+        !self.choosing() && !self.tagging()
+    }
+
+    /// Whether the open photo can be seen: always in Edit, never in Tag; in Choose, not when the
+    /// folder, search or filter showing doesn't have it.
     pub fn open_photo_in_sight(&self) -> bool {
-        if !self.choosing() {
+        if self.editing() {
             return true;
         }
-        if self.person_view.is_some() || self.people_page {
+        if self.tagging() {
             return false;
         }
         self.one_photo || self.loaded.as_ref().is_some_and(|l| self.filmstrip.in_sight(&l.path, &self.store))
     }
 
-    /// Go to `room`. Tools are left as Done leaves them; a person's page is kept to come back to.
+    /// Go to `room`. Tools are left as Done leaves them; a person's page stays open in Tag.
     pub fn go_to(&mut self, room: Room) {
         match room {
-            Room::Choose => {
+            Room::Choose | Room::Tag => {
                 self.set_page_quietly(Page::Adjust);
                 self.wb_pick = false;
                 self.guide_tool = false;
             }
             Room::Edit => {
-                if let Some(id) = self.person_view.take() {
-                    let name = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.name_of(id)).unwrap_or_default();
-                    self.person_return = Some((id, name, self.filmstrip.results_serial()));
-                }
-                self.people_page = false;
                 self.one_photo = false;
             }
         }
@@ -117,14 +119,18 @@ impl App {
             self.go_to(if self.choosing() { Room::Edit } else { Room::Choose });
             return;
         }
-        if self.choosing() {
+        if plain(egui::Key::T) {
+            self.go_to(Room::Tag);
+            return;
+        }
+        if !self.editing() {
             let (left, right) = ctx.input(|i| (i.key_pressed(egui::Key::OpenBracket), i.key_pressed(egui::Key::CloseBracket)));
             self.show_left ^= left;
-            if right {
+            if right && (self.choosing() || self.on_person() || (self.tagging() && self.place_of_words())) {
                 self.switch_details(ctx.screen_rect().width());
             }
             // (Space presses the button that has the keyboard, when one has.)
-            if self.person_view.is_none() && !self.people_page && ctx.memory(|m| m.focused().is_none()) && plain(egui::Key::Space) {
+            if self.choosing() && ctx.memory(|m| m.focused().is_none()) && plain(egui::Key::Space) {
                 self.one_photo = !self.one_photo;
             }
         }
@@ -153,7 +159,7 @@ impl App {
             }
             if self.remember {
                 ui.add_space(4.0);
-                for (room, name, hint) in [(Room::Choose, "Choose", "Find and pick photos  (G)"), (Room::Edit, "Edit", "Work on one photo  (G)")] {
+                for (room, name, hint) in [(Room::Choose, "Choose", "Find and pick photos  (G)"), (Room::Edit, "Edit", "Work on one photo  (G)"), (Room::Tag, "Tag", "Say who is in the photos  (T)")] {
                     let look = if self.room == room { ui::Look::teal() } else { ui::Look::bordered() };
                     if ui::button(ui, name, egui::vec2(66.0, 28.0), look, theme::font(13.0), None).on_hover_text(hint).clicked() {
                         self.go_to(room);
@@ -168,7 +174,7 @@ impl App {
                 if ui::icon_button(ui, ui::Icon::Gear, 26.0, ui::Look::ghost()).on_hover_text(format!("Settings ({shortcut})")).clicked() {
                     self.toggle_settings();
                 }
-                if !choosing {
+                if self.editing() {
                     let count = self.export_targets().len();
                     let label = if count > 1 { format!("Export {count} photos…") } else { "Export…".to_owned() };
                     let clicked = ui
@@ -185,7 +191,7 @@ impl App {
                     if choosing {
                         let room = (ui.available_width() - 130.0).clamp(120.0, 340.0);
                         self.filmstrip.search_box(ui, room);
-                    } else {
+                    } else if self.editing() {
                         self.photo_title(ui);
                     }
                 });
@@ -205,7 +211,7 @@ impl App {
                 None => ("This person".to_owned(), "this person's page".to_owned()),
             };
             if ui::button(ui, &format!("\u{2039} {first}"), egui::vec2(0.0, 24.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text(format!("Back to {whose}, where you were")).clicked() {
-                self.go_to(Room::Choose);
+                self.go_to(Room::Tag);
                 self.person_view = Some(id);
                 self.person_return = None;
             }
@@ -348,7 +354,7 @@ impl App {
     /// Messages about the open photo, over the top of the window's middle.
     pub fn notes(&mut self, ctx: &egui::Context) {
         let outside = match (&self.outside_note, &self.loaded) {
-            (Some((photo, at)), Some(loaded)) => !self.choosing() && *photo == loaded.path && at.elapsed() < OUTSIDE_NOTE_TIME,
+            (Some((photo, at)), Some(loaded)) => self.editing() && *photo == loaded.path && at.elapsed() < OUTSIDE_NOTE_TIME,
             _ => false,
         };
         if self.error.is_none() && !outside {
@@ -375,28 +381,16 @@ impl App {
         }
     }
 
-    /// Choose, left: the library, the people in it, and the other folders, in one list.
+    /// Choose, left: the library and the other folders, in one list.
     /// Returns a folder clicked to show.
     pub fn list_panel(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
         freeze::step("list panel");
         let mut folder = None;
         egui::ScrollArea::vertical().id_source("choose_list").auto_shrink([false, false]).show(ui, |ui| {
-            // A photo being dragged to a face further down (or up) scrolls the list there.
-            if egui::DragAndDrop::has_payload_of_type::<DragFace>(ui.ctx()) {
-                let area = ui.clip_rect();
-                if let Some(p) = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p)) {
-                    let step = if p.y < area.top() + 36.0 { 9.0 } else if p.y > area.bottom() - 36.0 { -9.0 } else { 0.0 };
-                    if step != 0.0 {
-                        ui.scroll_with_delta(egui::vec2(0.0, step));
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
             ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognizes", |ui| {
                 folder = self.library_panel(ui);
                 self.phone_copies(ui);
             });
-            ui::section(ui, "People", true, "Faces found across the library, grouped into people: click one to see and name them", |ui| self.people_section(ui));
             ui.add_space(4.0);
             self.explorer.library = self.library.folders().to_vec();
             if let Some(clicked) = self.explorer.show(ui, self.filmstrip.dir()) {
@@ -449,48 +443,6 @@ impl App {
         }
     }
 
-    fn people_section(&mut self, ui: &mut egui::Ui) {
-        if self.sharing.is_some() {
-            ui.label(egui::RichText::new("People come back here when sharing the library is done.").font(theme::font(12.0)).color(theme::TEXT));
-            return;
-        }
-        let count = freeze::lock(&self.library.people, "the people data").map(|p| p.list_shared().len()).unwrap_or(0);
-        if count == 0 {
-            ui.label(ui::dim("Faces found in the library's photos are grouped here, for you to name.", 11.5));
-            return;
-        }
-        let on = self.people_page && self.person_view.is_none();
-        if list_row(ui, "Everyone found", &count.to_string(), on).on_hover_text("All the faces, in the middle of the window").clicked() {
-            self.people_page = true;
-            self.person_view = None;
-        }
-        // (With everyone in the middle of the window, the short list here would say it twice.)
-        if !on {
-            ui.add_space(4.0);
-            self.people_list(ui);
-        }
-    }
-
-    /// Everyone found, in the middle of the window.
-    pub fn everyone_page(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui::button(ui, "\u{2039} Photos", egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Back to the photos  (Esc)").clicked() {
-                self.people_page = false;
-            }
-            ui.label(egui::RichText::new("Everyone found").font(theme::bold(15.0)).color(theme::TEXT_BRIGHT));
-        });
-        ui.add_space(8.0);
-        if !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.people_page = false;
-        }
-        egui::ScrollArea::vertical().id_source("everyone").auto_shrink([false, false]).show(ui, |ui| {
-            let all = std::mem::replace(&mut self.people_show_all, true);
-            self.people_list(ui);
-            self.people_show_all = all;
-        });
-    }
-
     /// Copies for phones being made with this computer's help.
     fn phone_copies(&mut self, ui: &mut egui::Ui) {
         let Some((made, edits, problem)) = self.phone_helper.as_ref().and_then(|h| h.status.lock().ok().filter(|st| st.server).map(|st| (st.made, st.phone_edits, st.problem.clone()))) else { return };
@@ -540,7 +492,10 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(which).font(theme::bold(13.5)).color(theme::TEXT_BRIGHT)).truncate(true));
                 ui.add_space(4.0);
             }
-            ui::section(ui, "Camera", true, "How the photo was taken, as the camera recorded it", |ui| self.exif_panel(ui));
+            // (Among the photos with a keyword none is open.)
+            if !(self.tagging() && self.place_of_words()) {
+                ui::section(ui, "Camera", true, "How the photo was taken, as the camera recorded it", |ui| self.exif_panel(ui));
+            }
             ui::section(ui, "Keywords", true, "Words to find photos by: type and press Enter to add (commas for several), click × to remove one. With several photos picked, changes apply to all of them.", |ui| self.keywords_panel(ui));
         });
     }
@@ -711,7 +666,7 @@ impl App {
         let can_paste = self.clipboard.is_some();
         self.filmstrip.set_grid(self.choosing() && !self.one_photo);
         let mut action = None;
-        if !self.choosing() {
+        if self.editing() {
             egui::SidePanel::right("tools").exact_width(tools_column::WIDTH - 8.0).resizable(false).frame(panel.inner_margin(egui::Margin::symmetric(4.0, 6.0))).show(ctx, |ui| self.tools_column(ui));
             let right = egui::SidePanel::right("controls")
                 .resizable(true)
@@ -725,25 +680,35 @@ impl App {
         }
         self.sync_profile();
         self.feed_scopes();
-        if self.choosing() {
+        if !self.editing() {
+            let tagging = self.tagging();
+            if tagging && self.sharing.is_none() {
+                self.tag_update(ctx);
+            }
+            // (While faces are dragged, the list is there to drop them on.)
+            let list_shown = self.show_left || (tagging && egui::DragAndDrop::has_payload_of_type::<DragFace>(ctx));
             let left = egui::SidePanel::left("explorer")
                 .resizable(true)
                 .default_width(self.layout.left_width.clamp(180.0, 560.0))
                 .width_range(180.0..=560.0)
                 .frame(panel.inner_margin(egui::Margin::symmetric(8.0, 6.0)))
-                .show_animated(ctx, self.show_left, |ui| self.list_panel(ui));
+                .show_animated(ctx, list_shown, |ui| {
+                    if tagging {
+                        self.tag_list(ui);
+                        return None;
+                    }
+                    self.list_panel(ui)
+                });
             if let Some(r) = left {
                 if self.show_left && settled("explorer") {
                     self.layout.left_width = r.response.rect.width().round();
                 }
                 if let Some(folder) = r.inner {
                     self.filmstrip.set_folder(Some(&folder));
-                    self.person_view = None;
-                    self.people_page = false;
                 }
             }
             let width = ctx.screen_rect().width();
-            let details = self.details_shown(width);
+            let details = self.details_shown(width) && (!tagging || self.on_person() || self.place_of_words());
             let right = egui::SidePanel::right("details")
                 .resizable(true)
                 .default_width(self.layout.details_width.clamp(200.0, 500.0))
@@ -754,10 +719,11 @@ impl App {
                 self.layout.details_width = r.response.rect.width().round();
             }
             let canvas = egui::Frame::none().fill(theme::CANVAS);
-            if self.person_view.is_some() {
+            if self.on_person() {
                 egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show(ctx, |ui| self.person_view_ui(ui));
-            } else if self.people_page {
-                egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show(ctx, |ui| self.everyone_page(ui));
+            } else if tagging {
+                egui::TopBottomPanel::bottom("tag_bar").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| self.tag_bar(ui));
+                egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show(ctx, |ui| self.tag_page(ui));
             } else {
                 egui::TopBottomPanel::bottom("picked").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| {
                     action = self.picked_bar(ui);

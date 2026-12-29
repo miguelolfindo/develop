@@ -281,10 +281,50 @@ fn edit_file_text(photo: &Path) -> Result<String, String> {
     })
 }
 
+/// A turn at a photo's edit file, for reading and writing it with no other thread of Develop in
+/// between.
+fn turn(photo: &Path) -> std::sync::MutexGuard<'static, ()> {
+    use std::hash::{Hash, Hasher};
+    static TURNS: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    photo.hash(&mut h);
+    TURNS[h.finish() as usize % TURNS.len()].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What became of the keywords in a photo's edit file.
+#[derive(Debug, PartialEq)]
+pub enum WordsWritten {
+    /// They were these, and are what was asked for now.
+    Was(Vec<String>),
+    /// There was nothing to change: they are these.
+    Stay(Vec<String>),
+    /// The file could not be read or written: it is as it was.
+    NotReached,
+}
+
+/// Change the keywords in the photo's `.dvlp`, and nothing else in it (for photos whose folder
+/// isn't open). `change` gets those it has, and says what they are to be, or None to leave them.
+pub fn write_keywords(photo: &Path, change: impl FnOnce(&[String]) -> Option<Vec<String>>) -> WordsWritten {
+    let _turn = turn(photo);
+    let Ok(old) = edit_file_text(photo) else { return WordsWritten::NotReached };
+    // (No edit file: or its folder can't be reached just now.)
+    if old.is_empty() && !photo.parent().is_some_and(Path::is_dir) {
+        return WordsWritten::NotReached;
+    }
+    let had = parse_sidecar(&old).keywords;
+    let Some(words) = change(&had) else { return WordsWritten::Stay(had) };
+    if !write_whole(&sidecar_path(photo), &develop_engine::keywords::with_keywords(&old, &clean_words(words))) {
+        return WordsWritten::NotReached;
+    }
+    let _ = std::fs::remove_file(sidecar_with(photo, LEGACY_SIDECAR_EXTENSION));
+    WordsWritten::Was(had)
+}
+
 /// Put these names in the photo's `.dvlp`, changing only its `people` line (for photos whose
 /// folder isn't open: no need to read the whole folder). An old-style sidecar is carried over.
 /// Returns whether the file now says so.
 pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
+    let _turn = turn(photo);
     let sidecar = sidecar_path(photo);
     let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
     let Ok(old) = edit_file_text(photo) else { return false };
@@ -333,6 +373,7 @@ pub enum TakenIn {
 /// photo's earlier edit is kept as a version). Runs off the window's thread; the window sees the
 /// changed file as it sees any outside change.
 pub fn apply_phone_edit(photo: &Path, phone_text: &str, phone: &str, saved_at: u64) -> TakenIn {
+    let _turn = turn(photo);
     let sidecar = sidecar_path(photo);
     let legacy = sidecar_with(photo, LEGACY_SIDECAR_EXTENSION);
     let Ok(ours) = edit_file_text(photo) else { return TakenIn::NotYet };
@@ -415,6 +456,17 @@ pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, Strin
 }
 
 impl Store {
+    /// A store with no central file (for tests).
+    #[cfg(test)]
+    pub fn kept_nowhere() -> Self {
+        Self { file: None, photos: HashMap::new(), ratings: HashMap::new(), rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central: Default::default(), central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
+    }
+
+    /// The folders whose sidecars have been read.
+    pub fn open_folders(&self) -> &HashSet<PathBuf> {
+        &self.folders
+    }
+
     /// Whether this folder's sidecars have been read (its photos' settings are held here).
     pub fn has_folder(&self, dir: &Path) -> bool {
         self.folders.contains(dir)
@@ -1054,6 +1106,11 @@ impl Session {
         let _ = std::fs::write(file, format!("folder\t{}\nphoto\t{}\n", show(&self.folder), show(&self.photo)));
     }
 }
+/// What the Tag room remembers: its place, view and size of faces, sorting and least number of
+/// photos (see `Tag::kept`), and what they are the first time.
+pub const TAG_KEPT: usize = 11;
+pub const TAG_FIRST: [f32; TAG_KEPT] = [0.0, 0.0, 0.0, 120.0, 132.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
 /// How the window was laid out: the room, the panels and their widths, the filmstrip's height
 /// and the thumbnail size. Kept in `layout.tsv`.
 pub struct Layout {
@@ -1068,6 +1125,8 @@ pub struct Layout {
     pub strip: bool,
     pub details: bool,
     pub details_width: f32,
+    /// How the Tag room was left (see `Tag::kept`).
+    pub tag: [f32; TAG_KEPT],
     written: String,
 }
 
@@ -1086,6 +1145,7 @@ impl Layout {
             strip: value("strip", 1.0) > 0.5,
             details: value("details", 1.0) > 0.5,
             details_width: value("details_width", 262.0),
+            tag: std::array::from_fn(|i| value(&format!("tag_{i}"), TAG_FIRST[i])),
             written: String::new(),
             file,
         };
@@ -1094,10 +1154,14 @@ impl Layout {
     }
 
     fn text(&self) -> String {
-        format!(
+        let mut text = format!(
             "left_width\t{:.0}\nright_width\t{:.0}\nstrip_height\t{:.0}\ngrid\t{}\ngrid_card\t{:.0}\nstrip\t{}\ndetails\t{}\ndetails_width\t{:.0}\n",
             self.left_width, self.right_width, self.strip_height, self.grid as u8, self.grid_card, self.strip as u8, self.details as u8, self.details_width
-        )
+        );
+        for (i, v) in self.tag.iter().enumerate() {
+            text += &format!("tag_{i}\t{v}\n");
+        }
+        text
     }
 
     /// Write the file if anything changed since it was last written.

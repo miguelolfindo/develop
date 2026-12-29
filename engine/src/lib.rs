@@ -2,6 +2,7 @@
 //! renders an edit, Auto, and the `.dvlp` edit format. It needs no window, so the desktop app,
 //! the phone app and the file-server tool all use the same one.
 
+pub mod alike;
 pub mod auto;
 #[cfg(feature = "helper")]
 pub mod auto_words;
@@ -46,5 +47,5 @@ mod wide;
 pub mod workcopy;
 
 // The edit file and the colour maths the phone apps use too.
-pub use develop_core::{look_run, clock, color, credits, dvlp, find_server, keywords, library, apart, list_file, phone_search, removals, search, thumbs};
+pub use develop_core::{look_run, clock, groups, color, credits, dvlp, find_server, keywords, library, apart, list_file, phone_search, removals, search, strangers, thumbs};
 pub use wgpu;

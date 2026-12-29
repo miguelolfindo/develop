@@ -106,22 +106,23 @@ are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be 
 
 ## 2. The window
 
-Develop has two rooms. **Choose** is for finding and picking photos; **Edit** is for working on one.
-Switch with the two buttons at the top left, or press **G**. Double-click a photo in Choose to open it
-in Edit. Develop starts in the room you left.
+Develop has three rooms. **Choose** is for finding and picking photos, **Edit** is for working on one, and
+**Tag** is for saying who and what is in them. Switch with the buttons at the top left, or press **G** for Choose and Edit
+and **T** for Tag. Double-click a photo in Choose to open it in Edit. Develop starts in Choose or Edit, whichever
+you left (in Choose, when you left it in Tag).
 
 **Choose**
 
 ```
-┌ Choose | Edit ── search ──────────────────────────── work going on ─ settings ┐
+┌ Choose | Edit | Tag ── search ────────────────────── work going on ─ settings ┐
 ├───────────────┬───────────────────────────────────────────────┬───────────────┤
 │ Library       │  sort · filter · size · One photo · Details   │ Camera        │
-│ People        │                 the photos                    │ Keywords      │
-│ Other folders │  picked: stars · Quick rating… · Looks… · More · Export…      │
+│ Other folders │                 the photos                    │ Keywords      │
+│               │  picked: stars · Quick rating… · Looks… · More · Export…      │
 └───────────────┴───────────────────────────────────────────────┴───────────────┘
 ```
 
-- **Left:** your [library](#the-library), the [people](#people) in it, and the
+- **Left:** your [library](#the-library) and the
   [other folders](#other-folders) of this computer and your network. `[`, or the folder button above
   the photos, hides and shows it.
 - **Middle:** the photos of the folder, or of a search (see [The photos in Choose](#the-photos-in-choose)).
@@ -132,7 +133,7 @@ in Edit. Develop starts in the room you left.
 **Edit**
 
 ```
-┌ Choose | Edit ── name · stars · camera ───────── work going on ─ Export… ─ settings ┐
+┌ Choose | Edit | Tag ── name · stars · camera ─── work going on ─ Export… ─ settings ┐
 ├──────────────────────────────────────────────────────┬──────────────────┬───────────┤
 │                                                      │ histogram        │ Adjust    │
 │                      the photo                       │                  │ Crop      │
@@ -152,6 +153,22 @@ in Edit. Develop starts in the room you left.
 - **Under the photo:** **Fit**, **100%** and **200%**, **Before / after**, **Clipping**, **Faces**, **Undo**, **Redo**,
   **Reset**, and **Filmstrip**, which shows or hides the strip with the other photos.
 - `]` hides the panel with the open tool, to give the photo more room; click any tool to bring it back.
+
+**Tag**
+
+```
+┌ Choose | Edit | Tag ──────────────────────────────── work going on ─ settings ┐
+├───────────────┬───────────────────────────────────────────────────────────────┤
+│ People        │  sort · arrange · size        Tiles · List · One at a time    │
+│ Unnamed faces │                          the faces                            │
+│ Keywords      │  picked: one name for all · Set aside · Show in Choose · Undo │
+└───────────────┴───────────────────────────────────────────────────────────────┘
+```
+
+- **Left:** the people you have named, the faces without a name, and the keywords, apart from each other.
+- **Middle:** the faces, one person's page, or the photos with a keyword. See [People](#people) and
+  [Keywords everywhere](#keywords-everywhere).
+- **Bottom:** what can be done with those you picked, and **Undo** (Ctrl+Z) for what you did in this room.
 
 **Work going on in the background**, such as finding faces, sharing the library, Quick rating or sending
 photos, shows in one place at the top right. Click it to see how far each has got, and to pause finding faces.
@@ -471,7 +488,7 @@ aperture and ISO, exposure compensation, the size in pixels (for the open photo)
 and the artist, copyright and location when the camera recorded them. **Copy location** copies
 the coordinates, to paste into a map. Hover a long value to see it whole.
 
-It shows the open photo, or the photo picked in the People view; with
+It shows the open photo, or the photo picked on a person's page; with
 several picked, pick one to see its details. JPEGs show what their EXIF holds, which may not
 include shutter speed and ISO.
 
@@ -489,12 +506,31 @@ the open photo (or the picked photos; the name at the top of the panel says whic
   The suggestions come from a built-in list of about 80 common photo subjects; to use your own
   words, put them in `keyword-vocabulary.txt` in the [settings folder](#9-where-your-edits-are-kept),
   one per line.
-- **People:** the named people in the photo. **×** takes someone off it (a wrong match).
+- **People:** the named people in the photo. Click a name to open [their page](#a-persons-page). **×** takes someone
+  off the photo (a wrong match).
 
 Keywords are kept in the photo's `.dvlp` file, so they travel with it. The file also remembers when each
 was added or taken off, so one you take off isn't brought back by a phone that still had it. If the same
 keyword is added in one place and taken off in another, the newest change counts. For this, Develop,
 Develop server and the phone app must all be up to date.
+
+#### Keywords everywhere
+
+In the **Tag** room, under **Keywords** at the left, are all the words in your library with how many photos have them:
+
+- **Your words:** click one to see its photos. **Rename…** changes the word on every photo that has it; if you
+  already use the new word, the two become one. **Ctrl-click** several and **Join into one word…** to make them one. **Remove
+  everywhere…** takes a word off all photos.
+- **Found automatically:** the [automatic keywords](#automatic-keywords). **Make it mine** puts the word on those
+  photos as your own keyword. **Take off everywhere…** takes a wrong one off all of them for good; this can't be undone.
+- **Photos without any:** photos you gave no keyword to.
+
+Click a photo to pick it (Ctrl or Shift for several) and change its keywords under Details at the right. Double-click
+one to open it in Edit.
+
+A change to many photos goes on in the background, and the bar at the bottom says how it went. When a folder can't be
+reached, such as a drive that is off, the photos in it keep the old word, and **Try again** does the rest once the
+folder is back. **Undo** puts the words back, except on photos whose keywords were changed since.
 
 #### Automatic keywords
 
@@ -546,7 +582,7 @@ in the photo, from the photo's embedded preview (about two photos a second). The
 details of the next photos are read ahead on the processor's spare threads, only as fast as finding
 faces uses them, so a first reading of a big library goes quicker (see **Background work uses** in
 [Settings](#settings)). While it does,
-**Finding faces and reading content** shows a progress bar and the time left above People, and the
+**Finding faces and reading content** shows a progress bar and the time left under Library, and the
 top bar shows "Finding faces 37 of 410" whatever tab is open. It checks the library again when it
 starts and every ten minutes, and only new or changed photos are read again. A photo moved to
 another folder keeps its faces and names. A folder Develop cannot reach (a network drive that is
@@ -635,16 +671,66 @@ same names already at the destination. Click **Move** to go ahead.
 
 ### People
 
-Faces found in library photos are grouped into people. Under **PEOPLE**, at the left of Choose:
+Faces found in library photos are grouped into people, for you to name in the **Tag** room (press **T**). The
+people you have named and the faces without a name are kept apart, at the left:
 
-- **Everyone found** shows all the faces in the middle of the window.
-- A grid of faces: named people first, then unnamed groups, the largest first, each with how many
-  photos it is in. Groups of a single photo are left out.
-- **Find a person** filters by name. A long list shows its first three rows until **Show all**.
-- Click a face to open it in the People view. Right-click it to **Show their photos in the
-  filmstrip**.
-- **Undo** (above the faces, after using [Find more](#the-people-view)) puts the faces last added
-  back where they were.
+- **People, Everyone named:** only the people you have named. **Find a person** filters by name. Click
+  someone to open [their page](#a-persons-page).
+- **People, To check:** faces that may be someone else's, in the sets of all the people you have named. Click it and
+  Develop goes through everyone, those in the most photos first; **Stop** keeps what was found so far. Click
+  someone to go through the doubtful ones on their page.
+- **Unnamed faces, To go through:** the faces without a name yet, the same person's together. Faces in a
+  single photo only are left out. When you name a group, it goes to People.
+- **Unnamed faces, Set aside:** strangers and others you don't want to name (see below).
+
+**Seeing them your way**
+
+- **Tiles** shows faces side by side; the slider makes them larger or smaller. **List** shows them one under
+  the other, with several faces of each, how many photos and days, when they were first and last seen, and whom they
+  are often seen with; click a heading to sort by it. In a narrow window some of these are left out. For unnamed faces
+  there is also **One at a time**: one group, large, with several of its faces.
+- Point at a face to see it larger, with more of the same person.
+- **Sort** by most days, most photos, seen most recently or longest ago, most years between first and last, most like
+  someone you named, or largest in the picture. **Most days** brings up family and friends rather than strangers from
+  one event. People can also be sorted by fewest photos and by name.
+- **Arrange by** puts unnamed faces under headings: by the **folder** their photos are in, the **year** they were last
+  seen, or the named people they are **often seen with**. **Look-alikes** puts groups together that may be the same
+  person: click a face that doesn't belong to take it out, then type one name for the rest. **Not the same** puts a
+  set away. These are suggestions and can be wrong.
+- **Show only** leaves out the rest: seen on so many days, in so many photos, in some years, in a folder, with
+  someone, or filling so much of the picture. The numbers are yours to choose; **×** takes one off. It says how many
+  are left out.
+- Develop remembers the view, the size, the sorting and the numbers.
+
+Days and years go by the date a photo was taken. A photo without a date counts as a photo, not as a day.
+
+**Giving names**
+
+- Type a name under a face and press **Enter**; the next one is ready to type. Names you already use that fit
+  come up underneath: **Tab** or click to use one. A name somebody has already puts the photos with that person.
+  (With small tiles there is no room for the box: make them larger, or pick the face and use the bar below.)
+- **Several at once:** click the check mark on each (or **Ctrl-click**, **Shift-click** for a run, **Ctrl+A** for
+  all), then type one name in the bar at the bottom.
+- **Looks like**, in List and One at a time, asks about someone you have named who looks alike. **Yes** puts the
+  photos with them; **No** means it isn't suggested for this group again.
+- In **One at a time**, **Skip** (or the down arrow) goes on without a name, and **Back** (or the up arrow) goes back.
+- Those you name stay where they are, marked in teal, so nothing moves while you work. **Put away the N named** clears them.
+- Double-click a face to see all the photos before you decide.
+- **Undo** at the bottom right (or **Ctrl+Z**) takes back the last thing you did in Tag, and then the one before.
+
+**Setting strangers aside**
+
+- Pick groups and click **Set aside**, and they wait under **Set aside**, out of the way. Nothing is deleted. **Bring
+  back** puts them back.
+- Arranged by folder, **Set aside everyone seen only here…** does it for everyone who is in no other folder: the
+  guests of one event, for example. Develop asks first.
+- Someone who keeps turning up in new photos comes back by themselves, once most of their faces are new.
+
+**Also**
+
+- **Show in Choose**, or a right-click and **Show their photos in Choose**, shows the photos in Choose, to rate,
+  edit or export them.
+- **Undo**, at the left after using [Find more](#a-persons-page), puts the faces last added back where they were.
 - A name whose last photo you take out goes away by itself. If a name with 0 photos is left from
   an earlier version, right-click it and choose **Remove (name)**.
 
@@ -652,9 +738,9 @@ Develop puts a new photo with someone you named only when the face is clearly th
 go in unnamed groups of faces that closely resemble each other. Faces are looked for in the photos
 of your library's folders. Outside them, only a photo you show **Faces** on is looked at.
 
-#### The People view
+#### A person's page
 
-Clicking a face fills the middle of Choose with that person:
+Opening someone fills the middle of Tag with that person:
 
 - A large close-up of their face, and **Name**: type their name and press **Enter**. Names you
   already use that fit what you typed come up underneath: **Tab** or click to use one. Naming two
@@ -694,17 +780,18 @@ Clicking a face fills the middle of Choose with that person:
     all. Open it to check them and add the right ones.
   - If some of the person's photos are in a folder that isn't in your library, it says so: add
     that folder under **LIBRARY** to search the rest of it.
-  **Undo** under People takes back the last faces added.
-- **Moving photos to someone else:** drag a photo (or the picked photos) onto the right face under
-  People. A small copy follows the pointer and says where it will go ("Move to Talia"); the face
-  under the pointer is ringed in teal.
+  **Undo**, at the left, takes back the last faces added.
+- **Moving photos to someone else:** drag a photo (or the picked photos) to the left: the
+  list there turns into the people you have named, those who look alike first, and goes back when you let go. A small
+  copy follows the pointer and says where it will go ("Move to Talia"); the person under the pointer is outlined in teal.
 - **Possible matches:** below a thin line, faces that look somewhat like this person but were not
   sure enough to join them, most alike first, outlined in teal. Click the **check mark** on the right
   ones, or pick several and drag them up above the line (or use **Add N possible matches**).
   Some may be people who only look alike: you decide.
 - Double-click a photo to open it in Edit; the filmstrip then shows this person's photos, and
   **‹ Talia's photos** at the top takes you back to their page, where you were.
-- **‹ Photos** or **‹ Everyone found** (or Esc) goes back to where you came from.
+- **Show in Choose** shows this person's photos in Choose.
+- **‹ People** or **‹ Unnamed faces** (or Esc) goes back to where you came from.
 - Close-ups come from the picture stored inside each photo. Very old raw files (Canon CRW and
   CR2 from the 2000s) only hold a tiny one, so their faces look blurry.
 
@@ -772,7 +859,7 @@ Right-click a photo in Choose or in the filmstrip, or the photo in Edit:
   **Convert to DNG…**, **Convert to DNG, embedding the original…** and, when Quick rating added stars,
   **Remove Quick rating stars**
 - **Show in File Explorer** (Windows) or **Show in Finder** (Mac): opens the photo's folder with
-  the photo selected. Also in the People view.
+  the photo selected. Also on a person's page.
 - **Delete…** (or **Delete N photos…**, or the **Delete** key): after asking, moves the photos to
   the Recycle Bin (Windows) or the Trash (Mac), never away for good. Each photo's edits go with it,
   and so does an .xmp file beside it that belongs to it alone (one shared with a JPEG of the same
@@ -1247,11 +1334,10 @@ of the dialog and choose where to save. With several photos selected, each is ex
 own settings into a folder you choose, with a progress bar. When it is finished, Develop says so;
 **Show in folder** opens that folder, with the exported photo selected.
 
-**On a person's page** (the People view), pick photos (click, Ctrl-click, Shift-click or **Select
-all**) and Export works on those: the button reads **Export N photos…**. Or right-click one of them
+**On a person's page**, in Tag, pick photos (click, Ctrl-click, Shift-click or **Select
+all**) and press **Ctrl+E** to export those. Or right-click one of them
 and choose **Export N photos…**, which goes straight to choosing the folder and uses your last
-export settings. With nothing picked there, the button exports the filmstrip's selection or the
-open photo, as usual.
+export settings.
 
 **Preset:** keep the export settings below under a name (**Save**), pick one, or **Delete** it.
 
@@ -1410,12 +1496,13 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Key | Action |
 |---|---|
 | G | Choose / Edit |
+| T | Tag: who and what is in the photos |
 | Ctrl+O | Open a file |
 | ← / → | Previous / next photo in the filmstrip |
 | 1-5, 0 | Rate the selected photos (0 removes the rating) |
-| Ctrl+A | Select every photo shown |
+| Ctrl+A | Select every photo shown (in Tag, every unnamed face) |
 | Ctrl+C / Ctrl+V | Copy / paste settings |
-| Ctrl+Z | Undo |
+| Ctrl+Z | Undo (in Tag: the last thing done there) |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |
 | Ctrl+E | Export |
 | Space | In Choose: one photo, large / all of them |
@@ -1432,14 +1519,14 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Ctrl+, | Settings |
 | O | With the mask brush: show / hide the red overlay |
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
-| [ / ] | In Choose: show / hide the list / the details. In Edit, ]: show / hide the panel. In Heal, Remove or with the mask brush, brush smaller / bigger |
+| [ / ] | In Choose and Tag: show / hide the list / the details. In Edit, ]: show / hide the panel. In Heal, Remove or with the mask brush, brush smaller / bigger |
 | Enter | In Remove: fill what is painted |
 | Shift+[ / Shift+] | In Heal or with the mask brush: feather harder / softer |
 | Delete, Backspace | In Heal: remove the selected spot. In Remove: take back the last stroke. In Masks: remove the selected gradient or round area |
 | H | In Heal: hide / show the outlines |
 | Space+drag | In Heal or with the mask brush: pan |
-| Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in Looks and Versions: back to Adjust; in the People view: back |
-| Delete | Move the selected photos (or the open one) to the Recycle Bin / Trash, after asking; in the People view: take the picked photos out of the set |
+| Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in Looks and Versions: back to Adjust; in Tag: pick none, or back from a person's page |
+| Delete | Move the selected photos (or the open one) to the Recycle Bin / Trash, after asking; on a person's page: take the picked photos out of the set |
 
 | Mouse | Action |
 |---|---|
@@ -1450,9 +1537,9 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Double-click a slider's name | Back to its default |
 | Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Delete, Show in File Explorer / Finder |
 | Right-click a folder | Add to / Remove from Library, Move to… |
-| Ctrl-click / Shift-click in Choose, the filmstrip or the People view | Add to the selection / select a range |
-| Double-click a photo in Choose or the People view | Open it in Edit |
-| Drag photos from the People view onto a face under People | Move them to that person |
+| Ctrl-click / Shift-click in Choose, the filmstrip or Tag | Add to the selection / select a range |
+| Double-click a photo in Choose or on a person's page | Open it in Edit |
+| Drag photos from a person's page onto someone at the left | Move them to that person |
 | Drag panel edges, the filmstrip's top edge | Resize them |
 
 ---
@@ -1527,12 +1614,12 @@ Other `--name value` options set sliders for testing.
 - **Changes made by an AI assistant do not show.** They normally appear within a second. On some
   network shares Develop is not told about changes and checks every few seconds instead; wait a
   moment, or open the folder again.
-- **The People list is empty, or library search finds nothing.** Add folders to the library
+- **Tag shows nobody, or library search finds nothing.** Add folders to the library
   (in Choose, **+ Add**) and wait for **Finding faces** to finish.
 - **No suggested keywords, or search finds nothing by description.** The image understanding
   model files were not found; reinstall Develop.
 - **The same person is split into two groups.** Give both the same name, or drag the photos onto
-  the right face; check **Possible matches** too. Once someone is named, **Find more** on their
+  the right person at the left; check **Possible matches** too. Once someone is named, **Find more** on their
   page finds the clear matches for you to check and add.
 - **Wrong faces in someone's set.** On their page, choose **Show: To check** (or **Least alike
   first**) and take out the ones that aren't them.

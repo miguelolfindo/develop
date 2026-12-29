@@ -140,6 +140,66 @@ pub fn take_off_keyword(mut file: EditFile, word: String) -> EditFile {
     file
 }
 
+/// A change to keywords made on many photos at once: every word in `take` goes, and `put` comes
+/// where the first of them was. Renaming a word, joining some into one, or (without `put`)
+/// removing one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordChange {
+    pub take: Vec<String>,
+    pub put: Option<String>,
+}
+
+impl WordChange {
+    /// One word less, or another in its place. None when what was typed is no word, or the same.
+    pub fn new(take: Vec<String>, typed: Option<&str>) -> Option<WordChange> {
+        let put = match typed {
+            Some(typed) => Some(one_word(typed)?),
+            None => None,
+        };
+        let same_word = put.is_some() && take.iter().all(|t| Some(t) == put.as_ref());
+        (!take.is_empty() && !same_word).then_some(WordChange { take, put })
+    }
+
+    /// The keywords of a photo that has `have` after this change. None when it has none of the
+    /// words, or they are as wanted already.
+    pub fn applied(&self, have: &[String]) -> Option<Vec<String>> {
+        if !have.iter().any(|w| has(&self.take, w)) {
+            return None;
+        }
+        let mut put = self.put.as_ref();
+        // (The new word is written as it was typed, also where the photo had it already.)
+        let taken = |w: &String| has(&self.take, w) || self.put.as_ref().is_some_and(|p| same(p, w));
+        let words: Vec<String> = have.iter().filter_map(|w| if taken(w) { put.take().cloned() } else { Some(w.clone()) }).collect();
+        (words != have).then_some(words)
+    }
+
+    /// The words this takes away for good, not only to write them another way.
+    pub fn gone(&self) -> impl Iterator<Item = &String> {
+        self.take.iter().filter(|t| !self.put.as_ref().is_some_and(|p| same(p, t)))
+    }
+}
+
+/// The one keyword in what someone typed (a comma would part it in two). None without any.
+pub fn one_word(typed: &str) -> Option<String> {
+    clean_words([typed.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" ")]).pop()
+}
+
+/// The text of a photo's edit file (`text`; "" for a photo without one) with these keywords. All
+/// else it says stays as it is.
+pub fn with_keywords(text: &str, words: &[String]) -> String {
+    use crate::dvlp::{parse_sidecar, SIDECAR_HEADER};
+    let before = parse_sidecar(text).keywords;
+    let mut lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("keywords\t")).map(str::to_owned).collect();
+    if lines.is_empty() {
+        lines.push(SIDECAR_HEADER.to_owned());
+    }
+    if !words.is_empty() {
+        lines.push(format!("keywords\t{}", words.join("\t")));
+    }
+    note_change(&mut lines, &before, words);
+    lines.join("\n") + "\n"
+}
+
 /// What Develop server lists in the `features` of `GET /v1/hello` when a keyword taken off on a
 /// phone stays off.
 pub const FEATURE: &str = "keywords_off";
@@ -172,6 +232,36 @@ mod tests {
 
     fn on(text: &str, typed: &str) -> String {
         write_edits(add_keywords(read_edits(text.into()).unwrap(), typed.into())).unwrap()
+    }
+
+    #[test]
+    fn a_word_changed_everywhere() {
+        let w = |all: &[&str]| all.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let change = |take: &[&str], put: Option<&str>| WordChange::new(w(take), put).unwrap();
+        let rename = change(&["xmas"], Some(" Christmas "));
+        assert_eq!(rename.applied(&w(&["snow", "XMAS", "sea"])), Some(w(&["snow", "Christmas", "sea"])), "in its place");
+        assert_eq!(rename.applied(&w(&["christmas", "snow", "xmas"])), Some(w(&["Christmas", "snow"])), "once, as typed");
+        assert_eq!(rename.applied(&w(&["snow", "Christmas"])), None, "photos without the old word are left alone");
+        assert_eq!(change(&["xmas", "noel"], Some("Christmas")).applied(&w(&["noel", "xmas"])), Some(w(&["Christmas"])));
+        assert_eq!(change(&["xmas"], None).applied(&w(&["xmas"])), Some(vec![]));
+        let capitals = change(&["xmas"], Some("Xmas"));
+        assert_eq!(capitals.applied(&w(&["xmas"])), Some(w(&["Xmas"])));
+        assert_eq!((capitals.gone().count(), rename.gone().count()), (0, 1));
+        assert!(WordChange::new(w(&["xmas"]), Some("xmas")).is_none() && WordChange::new(w(&["xmas"]), Some(" , ")).is_none());
+        assert_eq!(one_word("Christmas, 2026").as_deref(), Some("Christmas 2026"));
+
+        // In the file, only the keywords change, and the old word doesn't come back from a phone.
+        let old = file("rating\t3\nkeywords\txmas\tsnow\npeople\tAnna\nsomething new\t1\n");
+        let new = with_keywords(&old, &rename.applied(&words(&old)).unwrap());
+        assert_eq!(words(&new), ["Christmas", "snow"]);
+        for line in ["rating\t3\n", "people\tAnna\n", "something new\t1\n"] {
+            assert!(new.contains(line), "{new}");
+        }
+        let phone = parse_sidecar(&old);
+        let (all, _) = merged((&words(&new), &parse_sidecar(&new).other), (&phone.keywords, &phone.other), None);
+        assert_eq!(all, ["Christmas", "snow"]);
+        let first = with_keywords("", &w(&["sea"]));
+        assert!(is_edit_file(&first) && words(&first) == ["sea"]);
     }
 
     #[test]

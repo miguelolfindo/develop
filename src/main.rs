@@ -34,6 +34,7 @@ use develop_engine::measure;
 mod network;
 mod people;
 mod store;
+mod strangers;
 mod pictures;
 mod prefs;
 mod quick;
@@ -68,9 +69,13 @@ mod tools_column;
 mod trash;
 mod remove_tool;
 mod rooms;
+mod tag;
+mod tag_page;
+mod tag_words;
 mod ui;
 mod update;
 mod watch;
+mod words;
 mod workers;
 
 use std::path::{Path, PathBuf};
@@ -87,7 +92,7 @@ use develop_engine::edit::{self, find_camera_profiles, maker_baseline, Adjust, P
 
 /// The person page: their faces, the face that stands for them, their name, named people who
 /// look like them, possible matches, and every other name.
-type PersonViewData = (Vec<people::Face>, Option<people::Face>, Option<String>, Vec<String>, Vec<(people::Face, f32)>, Vec<String>, Vec<f32>);
+type PersonViewData = (Vec<people::Face>, Option<people::Face>, Option<String>, Vec<String>, Vec<(people::Face, f32)>, Vec<String>, Vec<f32>, Option<String>);
 
 /// The faces of a person that may not be them (see `people::recheck`).
 struct PersonCheck {
@@ -1362,10 +1367,10 @@ struct App {
     /// (0..1 across the canvas), the clipping warning, and the small app icon in the top bar.
     show_left: bool,
     show_right: bool,
-    /// The room that shows (see rooms.rs); in Choose, everyone found or one photo large in place
-    /// of the thumbnails, and the details in a narrow window.
+    /// The room that shows (see rooms.rs); what the Tag room shows (see tag.rs); in Choose, one
+    /// photo large in place of the thumbnails, and the details in a narrow window.
     room: rooms::Room,
-    people_page: bool,
+    tag: tag::Tag,
     one_photo: bool,
     details_narrow: bool,
     /// The edit panel's page when no tool on the photo is open (see tools_column.rs).
@@ -1441,8 +1446,6 @@ struct App {
     /// came with (once other photos are shown, the way back goes).
     person_return: Option<(u32, String, u64)>,
     people_pictures: pictures::Pictures,
-    people_filter: String,
-    people_show_all: bool,
     /// The person a dragged photo would go to (the face under the pointer), for the drag label.
     drop_hint: Option<String>,
     /// Move to…: the summary waiting for a yes, the move under way (with its last progress), and
@@ -1782,7 +1785,7 @@ impl App {
             show_left: true,
             show_right: true,
             room: rooms::Room::Edit,
-            people_page: false,
+            tag: tag::Tag::new(&settings::TAG_FIRST),
             one_photo: false,
             details_narrow: false,
             side_page: tools_column::Page::Adjust,
@@ -1825,8 +1828,6 @@ impl App {
             person_view: None,
             person_return: None,
             people_pictures: pictures::Pictures::new(egui_ctx),
-            people_filter: String::new(),
-            people_show_all: false,
             drop_hint: None,
             regroup_note: None,
             regroup_undo: people::People::regroup_undo_kept(),
@@ -2026,6 +2027,7 @@ impl App {
         }
         if app.remember {
             // The layout of the last run.
+            app.tag = tag::Tag::new(&app.layout.tag);
             app.room = if app.layout.grid { rooms::Room::Choose } else { rooms::Room::Edit };
             app.filmstrip.grid_card = app.layout.grid_card.clamp(filmstrip::GRID_MIN, filmstrip::GRID_MAX);
         }
@@ -2064,8 +2066,6 @@ impl App {
                 _ => PersonShow::All,
             };
             app.person_cards_face = std::env::var("DEVELOP_PERSON_CARDS").is_ok_and(|v| v == "face");
-            // DEVELOP_PEOPLE_ALL: the People list with everyone shown (measuring).
-            app.people_show_all |= std::env::var_os("DEVELOP_PEOPLE_ALL").is_some();
         }
         // DEVELOP_SHARE=<folder>: start with Share this library…'s question showing, and with
         // DEVELOP_SHARE_NOW go straight into it (tests and screenshots).
@@ -4121,10 +4121,12 @@ impl App {
     /// filmstrip selection, or else the open photo.
     fn export_targets(&self) -> Vec<PathBuf> {
         // (While "Find more" shows its finds, the page's own picks are out of sight.)
-        if self.person_view.is_some() && self.person_find.is_none() && !self.person_selected.is_empty() {
-            return self.person_selected.iter().cloned().collect();
+        if let Some(picks) = self.tag_picks().filter(|_| self.person_find.is_none() || !self.on_person()) {
+            return picks.iter().cloned().collect();
         }
         match &self.loaded {
+            // (In Tag the open photo is out of sight.)
+            _ if self.tagging() => Vec::new(),
             Some(loaded) => self.filmstrip.targets(Some(&loaded.path)),
             None => Vec::new(),
         }
@@ -7370,215 +7372,7 @@ impl App {
         t
     }
 
-    /// The People list: a grid of faces, named people first, then unnamed groups, largest first.
-    /// Click one to see and name them in the main pane; drop a photo from the People view on one
-    /// to move it to them. Long lists show their first rows until "Show all".
-    fn people_list(&mut self, ui: &mut egui::Ui) {
-        freeze::step("people list");
-        self.people_pictures.poll(ui.ctx());
-        let list = freeze::lock(&self.library.people, "the people data").map(|p| p.list_shared()).unwrap_or_default();
-        if list.is_empty() {
-            return;
-        }
-        let named = list.iter().filter(|(_, n, ..)| n.is_some()).count();
-        let mut undo = false;
-        ui.horizontal(|ui| {
-            ui.label(ui::dim(&format!("{named} named, {} to name", list.len() - named), 11.0));
-            if self.regroup_undo {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::button(ui, "Undo", egui::vec2(0.0, 20.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text("Put the faces last added with Find more back where they were").clicked() {
-                        undo = true;
-                    }
-                });
-            }
-        });
-        if let Some((note, at)) = &self.regroup_note {
-            if at.elapsed() < std::time::Duration::from_secs(30) {
-                ui.label(egui::RichText::new(note).font(theme::font(11.5)).color(theme::TEAL));
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            }
-        }
-        ui.add_space(4.0);
-        ui.add(egui::TextEdit::singleline(&mut self.people_filter).id_source("people_filter").hint_text("Find a person").desired_width(f32::INFINITY));
-        ui.add_space(6.0);
-        let filter = self.people_filter.trim().to_lowercase();
-        let shown: Vec<_> = list
-            .iter()
-            .filter(|(_, name, ..)| filter.is_empty() || name.as_ref().is_some_and(|n| n.to_lowercase().contains(&filter)))
-            .cloned()
-            .collect();
-        if shown.is_empty() {
-            ui.label(ui::dim("No one by that name.", 11.5));
-            return;
-        }
-        const CELL: f32 = 62.0;
-        const FACE: f32 = 50.0;
-        let columns = ((ui.available_width() + 4.0) / (CELL + 4.0)).floor().max(1.0) as usize;
-        let limit = if self.people_show_all || !filter.is_empty() { shown.len() } else { (columns * 3).min(shown.len()) };
-        let dragging = egui::DragAndDrop::has_payload_of_type::<DragFace>(ui.ctx());
-        // Where the pointer is, tested directly: while dragging, egui's hover is off for everything.
-        let pointer = ui.ctx().pointer_latest_pos().filter(|p| ui.clip_rect().contains(*p));
-        let released = ui.input(|i| i.pointer.any_released());
-        self.drop_hint = None;
-        let mut open = None;
-        let mut show_photos = None;
-        let mut remove_name: Option<(u32, String)> = None;
-        let mut dropped = None;
-        self.face_loads_left = 24;
-        // The grid's space is taken in one go; only the people on screen are made and drawn
-        // (with "Show all", thousands are not on screen).
-        {
-            let cell = egui::vec2(CELL, FACE + 30.0);
-            let (gap_x, gap_y) = (4.0, 6.0);
-            let rows = shown.len().min(limit).div_ceil(columns);
-            let height = (rows as f32 * (cell.y + gap_y) - gap_y).max(0.0);
-            let (grid, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-            let clip = ui.clip_rect();
-            for (i, (id, name, count, face)) in shown.iter().take(limit).enumerate() {
-                let rect = egui::Rect::from_min_size(grid.min + egui::vec2((i % columns) as f32 * (cell.x + gap_x), (i / columns) as f32 * (cell.y + gap_y)), cell);
-                if !rect.intersects(clip) {
-                    continue;
-                }
-                let response = ui.interact(rect, ui.id().with(("people-cell", *id)), egui::Sense::click());
-                let circle = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + FACE / 2.0 + 2.0), egui::Vec2::splat(FACE));
-                let visible = ui.is_rect_visible(rect);
-                // The small face picture this computer made when it read the photo; in a shared
-                // library read by another computer there is none here: cut it from the photo.
-                // Only for faces on screen (with "Show all", thousands are not).
-                let texture = if visible {
-                    self.face_texture(ui.ctx(), face.as_ref()).or_else(|| {
-                        let best = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.best_face(*id));
-                        best.and_then(|f| self.people_pictures.face(&f.photo, f.area))
-                    })
-                } else {
-                    None
-                };
-                let drop_here = dragging && pointer.is_some_and(|p| rect.contains(p));
-                if drop_here {
-                    self.drop_hint = Some(name.clone().unwrap_or_else(|| "this person".to_owned()));
-                    if released {
-                        if let Some(drag) = egui::DragAndDrop::take_payload::<DragFace>(ui.ctx()) {
-                            dropped = Some((drag.items.clone(), *id));
-                        }
-                    }
-                }
-                let selected = self.person_view == Some(*id);
-                if visible {
-                    let painter = ui.painter();
-                    match texture {
-                        Some(t) => {
-                            egui::Image::new(&t).rounding(FACE / 2.0).paint_at(ui, circle);
-                        }
-                        None => {
-                            painter.circle_filled(circle.center(), FACE / 2.0, theme::WELL);
-                        }
-                    }
-                    let ring = if drop_here {
-                        Some(egui::Stroke::new(3.0_f32, theme::TEAL))
-                    } else if selected {
-                        Some(egui::Stroke::new(2.5_f32, theme::ACCENT))
-                    } else if response.hovered() {
-                        Some(egui::Stroke::new(1.5_f32, egui::Color32::from_white_alpha(90)))
-                    } else {
-                        None
-                    };
-                    if let Some(ring) = ring {
-                        painter.circle_stroke(circle.center(), FACE / 2.0 + 1.5, ring);
-                    }
-                    let (label, color) = match name {
-                        Some(n) => (n.clone(), if selected { theme::ACCENT } else { theme::TEXT }),
-                        None => ("Unnamed".to_owned(), theme::FADED),
-                    };
-                    let mut job = egui::text::LayoutJob::single_section(label, egui::TextFormat { font_id: theme::font(11.0), color, ..Default::default() });
-                    job.wrap = egui::text::TextWrapping { max_width: CELL, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    painter.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, circle.bottom() + 3.0), galley, color);
-                    let n = painter.layout_no_wrap(format!("{count}"), theme::font(10.0), theme::FADED);
-                    painter.galley(egui::pos2(rect.center().x - n.size().x / 2.0, circle.bottom() + 16.0), n, theme::FADED);
-                }
-                if response.clicked() {
-                    open = Some(*id);
-                }
-                // The tip only for the one under the pointer (making thousands each frame adds up).
-                let response = if response.hovered() {
-                    let tip = match name {
-                        Some(n) => format!("{n}: {count} photos. Click to see them; drop a photo here to move it to {n}"),
-                        None => format!("Someone in {count} photos. Click to see them and name them"),
-                    };
-                    response.on_hover_text(tip)
-                } else {
-                    response
-                };
-                response.context_menu(|ui| {
-                    if ui.button("Open").clicked() {
-                        open = Some(*id);
-                        ui.close_menu();
-                    }
-                    if ui.button("Show their photos in the filmstrip").clicked() {
-                        show_photos = Some((*id, name.clone().unwrap_or_else(|| "Unnamed".to_owned())));
-                        ui.close_menu();
-                    }
-                    if let (Some(n), 0) = (name, *count) {
-                        if ui.button(format!("Remove {n}")).on_hover_text("No photos are left under this name").clicked() {
-                            remove_name = Some((*id, n.clone()));
-                            ui.close_menu();
-                        }
-                    }
-                });
-            }
-        }
-        if shown.len() > columns * 3 && filter.is_empty() {
-            let text = if self.people_show_all { "Show fewer".to_owned() } else { format!("Show all {}", shown.len()) };
-            if ui::button(ui, &text, egui::vec2(0.0, 22.0), ui::Look::ghost(), theme::font(11.5), None).clicked() {
-                self.people_show_all = !self.people_show_all;
-            }
-        }
-        if let Some((id, name)) = remove_name {
-            let gone = freeze::lock(&self.library.people, "the people data").is_ok_and(|mut p| {
-                let gone = p.remove_empty(id);
-                p.save();
-                gone
-            });
-            if gone {
-                if self.person_view == Some(id) {
-                    self.person_view = None;
-                }
-                self.regroup_note = Some((format!("Removed {name} from People."), std::time::Instant::now()));
-            }
-        }
-        if let Some(id) = open {
-            self.open_person(id);
-        }
-        if undo {
-            let result = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                freeze::step("undoing Regroup");
-                let r = p.undo_last_regroup();
-                p.save();
-                r
-            });
-            let (back, touched) = result.unwrap_or_default();
-            self.regroup_undo = false;
-            self.refresh_names(touched);
-            self.regroup_note = Some((format!("Put {back} face{} back where they were.", if back == 1 { "" } else { "s" }), std::time::Instant::now()));
-        }
-        if let Some((items, to)) = dropped {
-            let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                freeze::step(format!("moving {} photos to a person", items.len()));
-                let t = p.move_photos(&items, to);
-                p.save();
-                t
-            });
-            self.refresh_names(touched.unwrap_or_default());
-            self.person_selected.clear();
-            self.maybe_selected.clear();
-        }
-        if let Some((id, label)) = show_photos {
-            let photos = self.library.photos_of(id);
-            self.filmstrip.show_results(photos, format!("People: {label}"));
-        }
-    }
-
-    /// Show a person in the main pane.
+    /// Show a person's page, in the Tag room.
     fn open_person(&mut self, id: u32) {
         freeze::step("open person");
         if self.person_view != Some(id) {
@@ -7588,7 +7382,15 @@ impl App {
             self.maybe_anchor = None;
         }
         self.person_view = Some(id);
-        self.room = rooms::Room::Choose;
+        if !self.tagging() {
+            // From elsewhere: the way back leads to the people it is one of.
+            let named = match self.tag.group(id) {
+                Some(g) => g.name.is_some(),
+                None => freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.name_of(id)).is_some(),
+            };
+            self.tag.place = if named { tag::Place::People } else { tag::Place::Unnamed };
+            self.go_to(rooms::Room::Tag);
+        }
         self.person_rename = None;
     }
 
@@ -7599,7 +7401,9 @@ impl App {
         freeze::step("person view ui");
         self.people_pictures.poll(ui.ctx());
         let Some(id) = self.person_view else { return };
-        let Some(data) = freeze::lock(&self.library.people, "the people data").ok().map(|p| {
+        // (While the people are being changed in the background, the page stays as it was.)
+        let kept = self.person_view_data.as_ref().filter(|(_, i, _)| *i == id).map(|d| d.2.clone());
+        let data = self.library.people.try_lock().ok().map(|p| {
             let generation = p.shown_generation();
             match &self.person_view_data {
                 Some((g, i, data)) if *g == generation && *i == id => data.clone(),
@@ -7610,16 +7414,24 @@ impl App {
                     let all: Vec<String> = p.list().into_iter().filter(|(i, ..)| *i != id).filter_map(|(_, n, ..)| n).collect();
                     let faces = p.faces_of(id);
                     let likeness = p.likeness(id, &faces);
-                    let data = std::rc::Rc::new((faces, p.best_face(id), p.name_of(id), others, p.maybe(id), all, likeness));
+                    let data = std::rc::Rc::new((faces, p.best_face(id), p.name_of(id), others, p.maybe(id), all, likeness, p.named_on(id).map(|(computer, _)| computer).filter(|c| *c != crate::store::computer())));
                     self.person_view_data = Some((generation, id, data.clone()));
                     data
                 }
             }
-        }) else {
+        });
+        let Some(data) = data.or(kept) else {
+            ui.add_space(20.0);
+            ui.label(ui::dim("Reading\u{2026}", 13.0));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             return;
         };
         // Borrowed, not copied: a set can hold thousands of photos.
-        let (faces, best, name, others, maybe, all_names, likeness) = &*data;
+        let (faces, best, name, others, maybe, all_names, likeness, named_on) = &*data;
+        // (Just joined with someone else: the page goes on to them in a moment.)
+        if faces.is_empty() && self.tag.changing() {
+            return;
+        }
         if faces.is_empty() {
             self.person_view = None;
             return;
@@ -7628,8 +7440,9 @@ impl App {
         // time the people change; the last answer stays shown meanwhile.
         let generation = self.person_view_data.as_ref().map_or(0, |(g, ..)| *g);
         if name.is_some() && self.person_check.as_ref().map_or(true, |c| c.id != id || c.generation != generation) {
-            let input = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.recheck_input(id));
-            let job = input.map(|input| {
+            let input = self.library.people.try_lock().ok().map(|p| p.recheck_input(id));
+            let busy = input.is_none();
+            let job = input.flatten().map(|input| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
@@ -7642,7 +7455,8 @@ impl App {
                 rx
             });
             let doubts = self.person_check.take().filter(|c| c.id == id).map(|c| c.doubts).unwrap_or_default();
-            self.person_check = Some(PersonCheck { id, generation, doubts, job });
+            // (Busy: asked for again on the next frame.)
+            self.person_check = Some(PersonCheck { id, generation: if busy { u64::MAX } else { generation }, doubts, job });
         }
         if let Some(check) = self.person_check.as_mut() {
             match check.job.as_ref().map(|j| j.try_recv()) {
@@ -7694,6 +7508,7 @@ impl App {
             self.rename_focus = name.is_none();
         }
         let ctx = ui.ctx().clone();
+        let mut in_choose = false;
         let (mut back, mut rename, mut remove, mut open): (bool, Option<String>, Vec<PathBuf>, Option<PathBuf>) = (false, None, Vec::new(), None);
         // Only photos still in the set stay picked.
         self.person_selected.retain(|p| in_set.contains(p.as_path()));
@@ -7710,9 +7525,18 @@ impl App {
         let who = name.clone().unwrap_or_else(|| "this person".to_owned());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let back_to = if self.people_page { "\u{2039} Everyone found" } else { "\u{2039} Photos" };
+            let back_to = match self.tag.place {
+                tag::Place::People => "\u{2039} People",
+                tag::Place::ToCheck => "\u{2039} To check",
+                tag::Place::Aside => "\u{2039} Set aside",
+                place if place.words() => "\u{2039} Keywords",
+                _ => "\u{2039} Unnamed faces",
+            };
             if ui::button(ui, back_to, egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Esc").clicked() {
                 back = true;
+            }
+            if ui::button(ui, "Show in Choose", egui::vec2(0.0, 24.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("These photos in the Choose room, to rate, edit or export them").clicked() {
+                in_choose = true;
             }
             ui.add_space(6.0);
             let title = name.clone().unwrap_or_else(|| "Who is this?".to_owned());
@@ -7732,7 +7556,7 @@ impl App {
                 }
             }
             // Named on another computer (a shared library): say where.
-            if let Some((computer, _)) = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.named_on(id)).filter(|(c, _)| *c != crate::store::computer()) {
+            if let Some(computer) = named_on {
                 ui.label(egui::RichText::new(format!("named on {computer}")).font(theme::font(11.5)).color(theme::TEAL));
             }
             let picked = self.person_selected.len();
@@ -7757,8 +7581,8 @@ impl App {
         ui.add_space(12.0);
         ui.horizontal_top(|ui| {
             // The close-up.
-            const SIDE: f32 = 220.0;
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(SIDE), egui::Sense::hover());
+            let side = (ui.available_width() * 0.35).clamp(120.0, 220.0);
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
             ui.painter().rect_filled(rect, 10.0, theme::WELL);
             match best.as_ref().and_then(|f| self.people_pictures.face(&f.photo, f.area)) {
                 Some(t) => {
@@ -7770,7 +7594,7 @@ impl App {
             }
             ui.add_space(18.0);
             ui.vertical(|ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(ui.available_width().min(420.0));
                 ui.label(egui::RichText::new("Name").font(theme::bold(11.5)).color(theme::TEXT_HEADER));
                 ui.add_space(4.0);
                 if let Some((_, text)) = self.person_rename.as_mut() {
@@ -7807,7 +7631,7 @@ impl App {
                         }
                         fits.clear();
                     }
-                    let field = ui.add(egui::TextEdit::singleline(text).id(field_id).hint_text("Type their name, then Enter").font(theme::font(16.0)).desired_width(300.0));
+                    let field = ui.add(egui::TextEdit::singleline(text).id(field_id).hint_text("Type their name, then Enter").font(theme::font(16.0)).desired_width(ui.available_width().min(300.0)));
                     if std::mem::take(&mut self.rename_focus) {
                         field.request_focus();
                     }
@@ -7842,13 +7666,17 @@ impl App {
                     });
                 }
                 ui.add_space(10.0);
-                ui.label(ui::dim("Click a photo to pick it; Ctrl-click or Shift-click to pick several. Drag them onto a face under People to move them to that person. × takes a photo out of this set. Double-click to open a photo.", 11.5));
+                ui.label(ui::dim("Click a photo to pick it; Ctrl-click or Shift-click to pick several. Drag them onto a person in the list at the left to move them to that person. × takes a photo out of this set. Double-click to open a photo.", 11.5));
             });
         });
         ui.add_space(14.0);
         ui::hairline(ui);
         ui.add_space(10.0);
-        // Photos being dragged (onto a person in the People list, or up into this set).
+        // DEVELOP_PERSON_DRAG: the person's first photo is being dragged (tests and screenshots).
+        if std::env::var_os("DEVELOP_PERSON_DRAG").is_some() {
+            egui::DragAndDrop::set_payload(ui.ctx(), DragFace { items: vec![(id, faces[0].photo.clone())] });
+        }
+        // Photos being dragged (onto a person in the list at the left, or up into this set).
         let dragged = egui::DragAndDrop::payload::<DragFace>(ui.ctx());
         let pointer = ui.ctx().pointer_latest_pos();
         let released = ui.input(|i| i.pointer.any_released());
@@ -8003,7 +7831,7 @@ impl App {
                             click = Some((index, ui.input(|i| i.modifiers)));
                         }
                         response
-                            .on_hover_text(format!("{}\nClick to pick, Ctrl or Shift for several; drag onto a person under People to move; double-click to open", face.photo.display()))
+                            .on_hover_text(format!("{}\nClick to pick, Ctrl or Shift for several; drag onto a person at the left to move; double-click to open", face.photo.display()))
                             .context_menu(|ui| {
                                 if ui.button(filmstrip::REVEAL).clicked() {
                                     reveal_in_folder(&face.photo);
@@ -8138,8 +7966,8 @@ impl App {
             let what = if drag.items.len() == 1 { String::new() } else { format!("{} photos  ·  ", drag.items.len()) };
             let text = match &self.drop_hint {
                 Some(name) => format!("{what}Move to {name}"),
-                None if incoming => format!("{what}Drop above the line, or on a face under People"),
-                None => format!("{what}Drop on a face under People"),
+                None if incoming => format!("{what}Drop above the line, or on a person at the left"),
+                None => format!("{what}Drop on a person at the left"),
             };
             let galley = painter.layout_no_wrap(text, theme::font(12.0), theme::TEXT_BRIGHT);
             let label = egui::Rect::from_min_size(corner + egui::vec2(0.0, size.y + 6.0), galley.size() + egui::vec2(12.0, 6.0));
@@ -8147,60 +7975,44 @@ impl App {
             painter.galley(label.min + egui::vec2(6.0, 3.0), galley, theme::TEXT_BRIGHT);
         }
         if !confirm.is_empty() {
-            let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let t = p.move_photos(&confirm, id);
-                p.save();
-                t
-            });
-            self.refresh_names(touched.unwrap_or_default());
+            self.change_people(&ctx, move |p| ((), p.move_photos(&confirm, id)), |_, ()| {});
             self.maybe_selected.clear();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().wants_keyboard_input() && !self.export_open {
             back = true;
         }
         if let Some(new_name) = rename.filter(|n| !n.is_empty()) {
-            let (touched, now) = self
-                .library
-                .people
-                .lock()
-                .map(|mut p| {
-                    let t = p.rename(id, &new_name);
-                    p.save();
-                    // Naming them as someone else merged them into that person: follow along.
-                    let now = p.list().into_iter().find(|(_, n, ..)| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&crate::settings::clean_name(&new_name)))).map(|(i, ..)| i);
-                    (t, now)
-                })
-                .unwrap_or_default();
-            self.refresh_names(touched);
-            if let Some(now) = now {
-                self.person_view = Some(now);
-            }
+            self.change_people(
+                &ctx,
+                move |p| {
+                    let done = p.name_groups(&[id], &new_name);
+                    (done.id, done.touched)
+                },
+                // Naming them as someone else merged them into that person: follow along.
+                move |app, now| {
+                    if app.person_view == Some(id) && now != 0 {
+                        app.person_view = Some(now);
+                    }
+                },
+            );
             self.person_rename = None;
         }
         if let Some(sure) = confirm_sure {
-            let count = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let n = p.confirm(id, &sure);
-                p.save();
-                n
+            let (confirmed, name) = (sure.clone(), who.to_string());
+            self.change_people(&ctx, move |p| (p.confirm(id, &confirmed), Vec::new()), move |app, n| {
+                app.regroup_note = Some((format!("{n} face{} confirmed as {name}.", if n == 1 { "" } else { "s" }), std::time::Instant::now()));
             });
             // Out of the check now (the recheck leaves them out from now on).
             if let Some(check) = self.person_check.as_mut().filter(|c| c.id == id) {
                 check.doubts.retain(|d| !sure.contains(&d.photo));
             }
             self.person_selected.clear();
-            let n = count.unwrap_or(0);
-            self.regroup_note = Some((format!("{n} face{} confirmed as {who}.", if n == 1 { "" } else { "s" }), std::time::Instant::now()));
         }
         if !remove.is_empty() {
-            let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
-                let t = p.not_this_person_many(id, &remove.iter().cloned().collect());
-                p.save();
-                t
-            });
-            self.refresh_names(touched.unwrap_or_default());
+            self.change_people(&ctx, move |p| ((), p.not_this_person_many(id, &remove.iter().cloned().collect())), |_, ()| {});
             self.person_selected.clear();
         }
-        // The hint is set by the People list each frame while something is dragged over it.
+        // The hint is set by the list of people each frame while something is dragged over it.
         self.drop_hint = None;
         if back {
             self.person_view = None;
@@ -8208,13 +8020,17 @@ impl App {
         if let Some(targets) = export {
             self.apply_action(filmstrip::Action::Export(targets), &ctx);
         }
+        if in_choose {
+            let label = name.clone().unwrap_or_else(|| "Unnamed".to_owned());
+            self.filmstrip.show_results(self.library.photos_of(id), format!("People: {label}"));
+            self.go_to(rooms::Room::Choose);
+        }
         if let Some(photo) = open {
             // The filmstrip shows this person's photos, with the one opened.
             let photos = self.library.photos_of(id);
             let label = name.clone().unwrap_or_else(|| "Unnamed".to_owned());
             self.filmstrip.show_results(photos, format!("People: {label}"));
             self.person_return = Some((id, label, self.filmstrip.results_serial()));
-            self.person_view = None;
             self.go_to(rooms::Room::Edit);
             self.start_loading(photo, &ctx);
         }
@@ -8222,7 +8038,7 @@ impl App {
 
     /// "Find more": the faces found for person `id`, least sure first, for the user to drop the
     /// wrong ones (× on a card, or pick several) before adding the rest. Dropped faces are noted
-    /// as not them, so they are not found again; Undo (under People) takes back what was added.
+    /// as not them, so they are not found again; Undo (at the left) takes back what was added.
     fn find_review_ui(&mut self, ui: &mut egui::Ui, id: u32, who: &str) {
         let first = who.split_whitespace().next().unwrap_or("them").to_owned();
         let Some(find) = self.person_find.as_mut() else { return };
@@ -8364,15 +8180,35 @@ impl App {
         }
         ui.add_space(4.0);
         ui.label(ui::dim("People", 11.5));
-        let mut remove = None;
+        let (mut remove, mut show) = (None, None);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
             for n in &names {
-                if ui::button(ui, &format!("{n}  ×"), egui::vec2(0.0, 20.0), ui::Look::bordered(), theme::font(11.5), None).on_hover_text("Not this person: take them off this photo").clicked() {
+                // (The × stays beside its name.)
+                let wide = ui.painter().layout_no_wrap(n.clone(), theme::font(11.5), egui::Color32::WHITE).size().x + 40.0;
+                if wide > ui.available_size_before_wrap().x {
+                    ui.end_row();
+                }
+                if ui::button(ui, n, egui::vec2(0.0, 20.0), ui::Look::bordered(), theme::font(11.5), None).on_hover_text(format!("All photos of {n}, in Tag")).clicked() {
+                    show = Some(n.clone());
+                }
+                if ui::button(ui, "×", egui::vec2(20.0, 20.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text("Not this person: take them off this photo").clicked() {
                     remove = Some(n.clone());
                 }
+                ui.add_space(4.0);
             }
         });
+        if let Some(name) = show {
+            let id = freeze::lock(&self.library.people, "the people data").ok().and_then(|p| p.people.iter().find(|p| p.name.as_deref() == Some(name.as_str())).map(|p| p.id));
+            match id {
+                Some(id) => self.open_person(id),
+                // (A name typed by hand, without a face.)
+                None => {
+                    self.filmstrip.set_search(&format!("library:{name}"));
+                    self.go_to(rooms::Room::Choose);
+                }
+            }
+        }
         if let Some(name) = remove {
             let touched = freeze::lock(&self.library.people, "the people data").map(|mut p| {
                 let ids: Vec<u32> = p.list().into_iter().filter(|(_, n, _, _)| n.as_deref() == Some(name.as_str())).map(|(id, ..)| id).collect();
@@ -8400,7 +8236,7 @@ impl App {
         freeze::step("keywords panel");
         let targets = self.keyword_targets();
         if targets.is_empty() {
-            ui.label(ui::dim("Open or select a photo to add keywords.", 12.0));
+            ui.label(ui::dim(if self.tagging() { "Pick photos to change their keywords." } else { "Open or select a photo to add keywords." }, 12.0));
             return;
         }
         // Their keywords show (and can be changed) once their folders' edits are read.
@@ -8535,8 +8371,8 @@ impl App {
     /// The photos the Keywords section works on: those picked in the People view while it is
     /// open, otherwise the filmstrip's selection or the open photo.
     fn keyword_targets(&mut self) -> Vec<PathBuf> {
-        if self.person_view.is_some() && !self.person_selected.is_empty() {
-            let picked: Vec<PathBuf> = self.person_selected.iter().cloned().collect();
+        if let Some(picks) = self.tag_picks() {
+            let picked: Vec<PathBuf> = picks.iter().cloned().collect();
             // Their folders' settings (keywords, people) may not be read yet: read in the
             // background (after Select all, hundreds of folders on a network drive held the
             // window for minutes when read here).
@@ -8546,6 +8382,9 @@ impl App {
                 }
             }
             return picked;
+        }
+        if self.tagging() && self.place_of_words() {
+            return Vec::new();
         }
         let open = self.loaded.as_ref().map(|l| l.path.clone());
         self.filmstrip.targets(open.as_deref())
@@ -9341,6 +9180,7 @@ impl eframe::App for App {
         let start = std::time::Instant::now();
         freeze::start();
         freeze::frame_begin();
+        self.tag_background(ctx);
         // Set again by the photo canvas while something is dragged (it may not be showing).
         library::DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.remember {
@@ -9440,6 +9280,7 @@ impl App {
             }
             // People are numbered afresh when read again.
             self.person_view = None;
+            self.tag.forget();
             self.person_view_data = None;
             self.person_check = None;
             self.person_find = None;
@@ -9492,6 +9333,7 @@ impl App {
         self.sharing_open = false;
         // People are numbered afresh when read again.
         self.person_view = None;
+        self.tag.forget();
         self.person_view_data = None;
         self.person_check = None;
         self.person_find = None;
@@ -9901,7 +9743,7 @@ impl App {
                 if left || right {
                     self.mask_keys(right, shift);
                 }
-            } else if !self.choosing() {
+            } else if self.editing() {
                 self.show_right ^= right;
             }
         }
@@ -9915,7 +9757,7 @@ impl App {
         let typing = self.filmstrip.search_typing().map(str::to_owned);
         self.filmstrip.suggestions = typing.map(|q| self.library.suggest(&q, ctx)).unwrap_or_default();
         freeze::step("filmstrip");
-        if pick.is_none() && self.loading.is_none() && !self.export_open && ctx.memory(|m| m.focused().is_none()) {
+        if !self.tagging() && pick.is_none() && self.loading.is_none() && !self.export_open && ctx.memory(|m| m.focused().is_none()) {
             let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) as isize - i.key_pressed(egui::Key::ArrowLeft) as isize);
             if step != 0 {
                 pick = self.filmstrip.neighbour(current.as_deref(), step, &self.store).map(filmstrip::Action::Open);
@@ -9926,8 +9768,8 @@ impl App {
         if pick.is_none() && !ctx.wants_keyboard_input() {
             let open = self.loaded.as_ref().map(|l| l.path.clone());
             let mut targets = self.filmstrip.targets(open.as_deref());
-            // In Choose, only what can be seen: not the open photo behind a search or a person's page.
-            if self.choosing() && (self.person_view.is_some() || self.people_page || !targets.iter().all(|t| self.filmstrip.in_sight(t, &self.store))) {
+            // In Choose, only what can be seen: not the open photo behind a search. None show in Tag.
+            if self.tagging() || (self.choosing() && !targets.iter().all(|t| self.filmstrip.in_sight(t, &self.store))) {
                 targets.clear();
             }
             // Delete is for the heal spot or the mask area selected, when there is one.
@@ -9963,7 +9805,8 @@ impl App {
             self.session.remember(self.filmstrip.dir(), self.loaded.as_ref().map(|l| l.path.as_path()));
         }
         if browsing {
-            self.layout.grid = self.room == rooms::Room::Choose;
+            self.layout.grid = self.room != rooms::Room::Edit;
+            self.layout.tag = self.tag.kept();
             self.layout.grid_card = self.filmstrip.grid_card.round();
             if !ctx.input(|i| i.pointer.any_down()) {
                 self.layout.save_if_changed();
@@ -9990,7 +9833,7 @@ impl App {
             }
         }
         // The tools' keys, in the Edit room.
-        if self.loaded.is_some() && !self.choosing() && !ctx.wants_keyboard_input() {
+        if self.loaded.is_some() && self.editing() && !ctx.wants_keyboard_input() {
             use tools_column::Page;
             let was = self.page();
             for (key, page) in [(egui::Key::R, Page::Crop), (egui::Key::E, Page::Remove), (egui::Key::K, Page::Masks), (egui::Key::L, Page::Looks), (egui::Key::V, Page::Versions)] {
@@ -10070,7 +9913,7 @@ impl App {
             }
         }
         let export_key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
-        if ctx.input_mut(|i| i.consume_shortcut(&export_key)) && self.loaded.is_some() {
+        if ctx.input_mut(|i| i.consume_shortcut(&export_key)) && self.loaded.is_some() && (!self.tagging() || !self.export_targets().is_empty()) {
             self.export_open = true;
         }
         self.export_window(ctx);

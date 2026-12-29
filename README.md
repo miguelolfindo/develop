@@ -130,9 +130,9 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   general correction for the others. **Shadow Fade** sets how much color dark tones lose, which
   keeps lifted shadows clean. Develop also uses the camera profiles (`.dcp`) installed on the
   computer when there are any.
-- **Two rooms:** **Choose** has your library, people and folders, the photos, and what can be done
-  to the picked ones; **Edit** has one photo, large, with one tool open at a time. **G** goes from one
-  to the other, and a double-click opens a photo in Edit. Drag the panels and the filmstrip to the
+- **Three rooms:** **Choose** has your library and folders, the photos, and what can be done
+  to the picked ones; **Edit** has one photo, large, with one tool open at a time; **Tag** has the people
+  and keywords in your photos. **G** goes between Choose and Edit and **T** to Tag, and a double-click opens a photo in Edit. Drag the panels and the filmstrip to the
   size you like.
 - **Camera details:** when, camera, lens, shutter speed, aperture, ISO, location and more, for the open or
   picked photo, at the right of Choose.
@@ -142,7 +142,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Automatic keywords**, if you turn them on: Develop server and your computers note what is in your photos, so
   searches find those nobody gave keywords to. They stay apart from your own keywords until you accept one.
 - **Library and people:** add folders to the library; Develop recognizes faces across it and
-  groups them into people you name. A People view shows each person's photos with their face
+  groups them into people you name. The people you named and the faces without a name are kept apart, as tiles, as a
+  list or one at a time, with several named in one go. Each person's page shows their photos with their face
   outlined (as whole photos or face close-ups), lets you fix mistakes by dragging, offers possible
   matches to confirm, and shows the least alike faces first to find wrong ones. **To check** lists
   the faces that may be someone else (a sister, a cousin) for you to take out or confirm, and

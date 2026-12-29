@@ -45,6 +45,29 @@ impl Person {
     }
 }
 
+/// The faces of the photo with this key, among all in the order of their keys.
+fn of_key<'a, 'b>(faces: &'b [&'a Face], key: &str) -> &'b [&'a Face] {
+    let start = faces.partition_point(|f| f.key.as_str() < key);
+    let end = faces[start..].iter().take_while(|f| f.key == key).count();
+    &faces[start..start + end]
+}
+
+/// Changes to the people that are being made or wait their turn (see `Library::change_people`).
+pub static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Groups that were given a name together (see `People::name_groups`), and how to take it back.
+#[derive(Default)]
+pub struct NamedGroups {
+    /// The person they are now.
+    pub id: u32,
+    /// Every photo that person is in.
+    pub touched: Vec<PathBuf>,
+    /// The groups as they were.
+    people: Vec<Person>,
+    /// The faces this changed: key, number, whose they were, and whom they were not.
+    faces: Vec<(String, u8, u32, Vec<u32>)>,
+}
+
 pub struct People {
     pub faces: Vec<Face>,
     pub people: Vec<Person>,
@@ -75,6 +98,8 @@ pub struct People {
     /// Saving in the background (in the app): the files are written on their own thread, so the
     /// window never waits on the disk or network. None: saved at once (tools, tests).
     saver: Option<Saver>,
+    /// The faces set aside as nobody to name (not to be mixed up with `set_aside`).
+    pub strangers: crate::strangers::Strangers,
 }
 
 struct Saver {
@@ -129,7 +154,7 @@ struct Summary {
 
 impl Default for People {
     fn default() -> Self {
-        Self { faces: Vec::new(), people: Vec::new(), next_id: 0, seen: Default::default(), changed: false, face_files: vec![crate::store::Files::new("faces")], people_files: vec![crate::store::Files::new("people")], cache: Default::default(), set_aside: Default::default(), aside_changed: false, sure: Default::default(), saver: None }
+        Self { faces: Vec::new(), people: Vec::new(), next_id: 0, seen: Default::default(), changed: false, face_files: vec![crate::store::Files::new("faces")], people_files: vec![crate::store::Files::new("people")], cache: Default::default(), set_aside: Default::default(), aside_changed: false, sure: Default::default(), saver: None, strangers: Default::default() }
     }
 }
 
@@ -493,12 +518,23 @@ fn key_time(key: &str) -> Option<u64> {
 /// What the recheck of one person works from (see `People::recheck_input`).
 pub struct RecheckInput {
     dim: usize,
+    /// Whom to check, in this order.
+    ids: Vec<u32>,
+    /// Every named person.
+    people: Vec<Named>,
+    /// What each of them looks like overall, once asked for (see `strays`).
+    centres: std::sync::OnceLock<Vec<Vec<f32>>>,
+}
+
+/// A named person's faces, copied out: their times and prints (laid out one after another), and
+/// for those to be checked also the photos, and whether the user confirmed them.
+#[derive(Default)]
+struct Named {
     id: u32,
-    /// Every named person: id, name, their faces' times and prints (laid out one after another).
-    people: Vec<(u32, String, Vec<Option<u64>>, Vec<f32>)>,
-    /// The checked person's faces: photo, and where its print is in their entry above.
-    faces: Vec<PathBuf>,
-    /// For each of those faces: the user confirmed it (it isn't checked again).
+    name: String,
+    times: Vec<Option<u64>>,
+    prints: Vec<f32>,
+    photos: Vec<PathBuf>,
     sure: Vec<bool>,
 }
 
@@ -538,30 +574,70 @@ impl People {
     /// What `recheck` needs for person `id`, copied out (it runs without the lock).
     pub fn recheck_input(&self, id: u32) -> Option<RecheckInput> {
         self.people.iter().find(|p| p.id == id && p.name.is_some())?;
+        Some(self.recheck_copy(Some(id)))
+    }
+
+    /// The same for everyone with a name, those with most photos first.
+    pub fn recheck_everyone(&self) -> RecheckInput {
+        self.recheck_copy(None)
+    }
+
+    fn recheck_copy(&self, only: Option<u32>) -> RecheckInput {
         let dim = self.faces.first().map_or(0, |f| f.print.len());
-        let mut named: std::collections::HashMap<u32, (Vec<Option<u64>>, Vec<f32>)> = self.people.iter().filter(|p| p.name.is_some()).map(|p| (p.id, Default::default())).collect();
-        let (mut faces, mut sure) = (Vec::new(), Vec::new());
+        let mut people: Vec<Named> = self.people.iter().filter_map(|p| Some(Named { id: p.id, name: p.name.clone()?, ..Default::default() })).collect();
+        people.sort_by_key(|p| p.id);
+        let at: std::collections::HashMap<u32, usize> = people.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         for f in self.faces.iter().filter(|f| f.print.len() == dim) {
-            if let Some((times, prints)) = named.get_mut(&f.person) {
-                times.push(key_time(&f.key));
-                prints.extend_from_slice(&f.print);
-                if f.person == id {
-                    faces.push(f.photo.clone());
-                    sure.push(self.is_sure(f));
-                }
+            let Some(&i) = at.get(&f.person) else { continue };
+            people[i].times.push(key_time(&f.key));
+            people[i].prints.extend_from_slice(&f.print);
+            if only.map_or(true, |id| id == f.person) {
+                people[i].photos.push(f.photo.clone());
+                people[i].sure.push(self.is_sure(f));
             }
         }
-        let mut people: Vec<(u32, String, Vec<Option<u64>>, Vec<f32>)> = named.into_iter().map(|(pid, (t, p))| (pid, self.name_of(pid).unwrap_or_default(), t, p)).collect();
-        people.sort_by_key(|p| p.0);
-        Some(RecheckInput { dim, id, people, faces, sure })
+        let mut ids: Vec<(usize, u32)> = people.iter().filter(|p| !p.photos.is_empty()).map(|p| (p.photos.len(), p.id)).collect();
+        ids.sort_by_key(|&(n, id)| (std::cmp::Reverse(n), id));
+        RecheckInput { dim, ids: ids.into_iter().map(|p| p.1).collect(), people, centres: Default::default() }
     }
 }
 
+impl RecheckInput {
+    /// Whom this is about: those `check` can be asked for.
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
+    }
+
+    /// For each named person, which of their faces look more like person `id` than like
+    /// themselves: probably `id`'s, filed there by mistake. Those must not make `id`'s own faces
+    /// look like the other person's. (By what each looks like overall, which a few wrong faces
+    /// hardly change.)
+    fn strays(&self, id: u32) -> Vec<Vec<bool>> {
+        use rayon::prelude::*;
+        let dim = self.dim;
+        let centres = self.centres.get_or_init(|| {
+            self.people.par_iter().map(|p| {
+                let mut sum = vec![0.0f32; dim];
+                p.prints.chunks_exact(dim).for_each(|print| sum.iter_mut().zip(print).for_each(|(s, x)| *s += x));
+                normalised(sum)
+            }).collect()
+        });
+        let Some(theirs) = self.people.iter().position(|p| p.id == id).map(|i| &centres[i]) else { return Vec::new() };
+        self.people.par_iter().zip(centres).map(|(p, own)| p.prints.chunks_exact(dim).map(|print| p.id != id && dot(print, theirs) > dot(print, own)).collect()).collect()
+    }
+}
+
+/// Check one person's set (see `RecheckInput::check`).
+pub fn recheck(input: RecheckInput) -> Vec<Doubt> {
+    input.ids.first().map(|&id| input.check(id, &Default::default())).unwrap_or_default()
+}
+
+impl RecheckInput {
 /// Check each face in a person's set: how like their other faces it is (the three closest,
 /// leaving out photos taken within half an hour of it, as bursts of one moment would vouch for
 /// each other), and how like anyone else named. Returns the doubtful ones, most doubtful first:
 /// those about as like someone else, or not much like the person at all. On all cores, no lock.
-pub fn recheck(input: RecheckInput) -> Vec<Doubt> {
+pub fn check(&self, id: u32, stop: &std::sync::atomic::AtomicBool) -> Vec<Doubt> {
     use rayon::prelude::*;
     // Measured on a library of 61,000 named faces: a face's own person scores 0.78 (median)
     // against their photos from other times; flagging below 0.5, or within 0.05 of someone
@@ -569,18 +645,95 @@ pub fn recheck(input: RecheckInput) -> Vec<Doubt> {
     const LOW: f32 = 0.5;
     const CLOSE: f32 = 0.05;
     const SESSION: u64 = 30 * 60;
-    let RecheckInput { dim, id, people, faces, sure } = input;
-    let Some((_, _, times, mine)) = people.iter().find(|p| p.0 == id) else { return Vec::new() };
+    let (dim, people) = (self.dim, &self.people);
+    let Some(Named { times, prints: mine, photos: faces, sure, .. }) = people.iter().find(|p| p.id == id) else { return Vec::new() };
     if dim == 0 {
         return Vec::new();
     }
+    let strays = self.strays(id);
+    // In blocks of faces: everyone's prints are gone through once for a block, not once for each
+    // face, so the work stays in the processor's caches.
+    const BLOCK: usize = 64;
+    let to_check: Vec<usize> = (0..faces.len()).filter(|&i| !sure.get(i).copied().unwrap_or(false)).collect();
+    let block = |which: &[usize]| -> Vec<Doubt> {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let print = |i: usize| &mine[i * dim..(i + 1) * dim];
+        let mut own = vec![(Top3::new(), 0); which.len()];
+        for (j, (other, t)) in mine.chunks_exact(dim).zip(times).enumerate() {
+            for (&i, (top, count)) in which.iter().zip(&mut own) {
+                let same_moment = match (times[i], t) {
+                    (Some(a), Some(b)) => a.abs_diff(*b) < SESSION,
+                    _ => false,
+                };
+                if j != i && !same_moment {
+                    top.add(dot(print(i), other));
+                    *count += 1;
+                }
+            }
+        }
+        // (With too few photos from other times there is nothing to judge by.)
+        let judged: Vec<(usize, f32)> = which.iter().zip(&own).filter(|(_, (_, count))| *count >= 3).map(|(&i, (top, count))| (i, top.mean(*count))).collect();
+        let mut like: Vec<Option<(&str, f32)>> = vec![None; judged.len()];
+        for (Named { id: other, name, prints, .. }, strays) in people.iter().zip(&strays) {
+            if *other == id {
+                continue;
+            }
+            let mut tops = vec![Top3::new(); judged.len()];
+            for (other, _) in prints.chunks_exact(dim).zip(strays).filter(|(_, stray)| !**stray) {
+                for ((i, _), top) in judged.iter().zip(&mut tops) {
+                    top.add(dot(print(*i), other));
+                }
+            }
+            let count = strays.iter().filter(|stray| !**stray).count();
+            for (top, like) in tops.iter().zip(&mut like) {
+                let s = top.mean(count);
+                if like.map_or(true, |(_, b)| s > b) {
+                    *like = Some((name.as_str(), s));
+                }
+            }
+        }
+        let doubt = |((i, own), like): ((usize, f32), Option<(&str, f32)>)| {
+            let close = like.filter(|(_, s)| *s >= own - CLOSE);
+            (own < LOW || close.is_some()).then(|| Doubt { photo: faces[i].clone(), own, like: close.map(|(n, s)| (n.to_owned(), s)) })
+        };
+        judged.into_iter().zip(like).filter_map(doubt).collect()
+    };
+    let mut out: Vec<Doubt> = to_check.par_chunks(BLOCK).flat_map_iter(block).collect();
+    // Most doubtful first: furthest below whoever else it looks like (or below LOW).
+    let rank = |d: &Doubt| d.own - d.like.as_ref().map_or(LOW, |(_, s)| s.max(LOW));
+    out.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
+    // One per photo (the most doubtful of its faces in the set).
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|d| seen.insert(d.photo.clone()));
+    out
+}
+
+/// `check` face by face, to compare its answers with; without `strays`, as it was before those
+/// were left out.
+#[cfg(test)]
+pub fn check_one_by_one(&self, id: u32, strays: bool, stop: &std::sync::atomic::AtomicBool) -> Vec<Doubt> {
+    use rayon::prelude::*;
+    // Measured on a library of 61,000 named faces: a face's own person scores 0.78 (median)
+    // against their photos from other times; flagging below 0.5, or within 0.05 of someone
+    // else, picks out about one face in forty to look at.
+    const LOW: f32 = 0.5;
+    const CLOSE: f32 = 0.05;
+    const SESSION: u64 = 30 * 60;
+    let (dim, people) = (self.dim, &self.people);
+    let Some(Named { times, prints: mine, photos: faces, sure, .. }) = people.iter().find(|p| p.id == id) else { return Vec::new() };
+    if dim == 0 {
+        return Vec::new();
+    }
+    let strays = if strays { self.strays(id) } else { people.iter().map(|p| vec![false; p.prints.len() / dim]).collect() };
     let mut out: Vec<Doubt> = mine
         .par_chunks_exact(dim)
         .zip(times.par_iter())
         .zip(faces.par_iter())
         .enumerate()
         .filter_map(|(i, ((print, time), photo))| {
-            if sure.get(i).copied().unwrap_or(false) {
+            if sure.get(i).copied().unwrap_or(false) || stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return None;
             }
             let mut own = Top3::new();
@@ -601,15 +754,15 @@ pub fn recheck(input: RecheckInput) -> Vec<Doubt> {
             }
             let own = own.mean(count);
             let mut like: Option<(&str, f32)> = None;
-            for (pid, name, _, prints) in &people {
-                if *pid == id {
+            for (Named { id: other, name, prints, .. }, strays) in people.iter().zip(&strays) {
+                if *other == id {
                     continue;
                 }
                 let mut top = Top3::new();
-                for other in prints.chunks_exact(dim) {
+                for (other, _) in prints.chunks_exact(dim).zip(strays).filter(|(_, stray)| !**stray) {
                     top.add(dot(print, other));
                 }
-                let s = top.mean(prints.len() / dim);
+                let s = top.mean(strays.iter().filter(|stray| !**stray).count());
                 if like.map_or(true, |(_, b)| s > b) {
                     like = Some((name.as_str(), s));
                 }
@@ -625,6 +778,7 @@ pub fn recheck(input: RecheckInput) -> Vec<Doubt> {
     let mut seen = std::collections::HashSet::new();
     out.retain(|d| seen.insert(d.photo.clone()));
     out
+}
 }
 
 /// Moves as kept by `save_regroup_undo` (or `--regroup-moves`): key, face, from, to.
@@ -916,6 +1070,7 @@ impl People {
             p.save();
         }
         p.read_set_aside();
+        p.strangers = crate::strangers::Strangers::load(places, |key| p.seen.get(key).map(|s| s.0.clone()));
         p
     }
 
@@ -1151,6 +1306,7 @@ impl People {
     /// Keep the data in these places from now on (a library stopped being shared here), and
     /// write everything there: what was in the shared folder is copied to this computer.
     pub fn use_places(&mut self, places: &[crate::store::Place]) {
+        self.strangers.use_places(places);
         self.face_files = crate::store::Files::for_places(std::mem::take(&mut self.face_files), places, "faces");
         self.people_files = crate::store::Files::for_places(std::mem::take(&mut self.people_files), places, "people");
         self.save_all();
@@ -1182,35 +1338,45 @@ impl People {
     /// boxes; fingerprints never change once found), and its photos' keys. `only` these folders,
     /// or all.
     fn summaries(&self, only: Option<&std::collections::HashSet<PathBuf>>) -> std::collections::HashMap<PathBuf, (u64, Vec<&str>)> {
-        let mut keys: Vec<&String> = match only {
-            Some(folders) => self.seen.iter().filter(|(_, (p, _))| p.parent().is_some_and(|f| folders.contains(f))).map(|(k, _)| k).collect(),
-            None => self.seen.keys().collect(),
-        };
-        keys.sort();
-        let wanted: Option<std::collections::HashSet<&str>> = only.map(|_| keys.iter().map(|k| k.as_str()).collect());
-        let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
-        for f in &self.faces {
-            if wanted.as_ref().map_or(true, |w| w.contains(f.key.as_str())) {
-                by_key.entry(f.key.as_str()).or_default().push(f);
-            }
-        }
+        self.summaries_with(&self.by_key(), only)
+    }
+
+    /// The faces by their photos' keys (`of_key` finds those of one).
+    fn by_key(&self) -> Vec<&Face> {
+        use rayon::prelude::*;
+        let mut faces: Vec<&Face> = self.faces.iter().collect();
+        faces.par_sort_by(|a, b| a.key.cmp(&b.key));
+        faces
+    }
+
+    fn summaries_with(&self, by_key: &[&Face], only: Option<&std::collections::HashSet<PathBuf>>) -> std::collections::HashMap<PathBuf, (u64, Vec<&str>)> {
+        use rayon::prelude::*;
         let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
-        let mut out: std::collections::HashMap<PathBuf, (u64, Vec<&str>)> = std::collections::HashMap::new();
-        for k in keys {
-            let (photo, day) = &self.seen[k];
+        let sure = &self.sure;
+        let mut folders: std::collections::HashMap<&Path, Vec<(&str, &Path, u32)>> = std::collections::HashMap::new();
+        for (k, (photo, day)) in &self.seen {
             let Some(folder) = photo.parent() else { continue };
-            let entry = out.entry(folder.to_path_buf()).or_insert((crate::store::HASH_START, Vec::new()));
-            crate::store::mix(&mut entry.0, &format!("{k}|{}|{day}", photo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-            for f in by_key.get(k.as_str()).map(Vec::as_slice).unwrap_or(&[]) {
-                let mut not: Vec<&str> = f.not.iter().filter_map(|n| uid.get(n).copied()).collect();
-                if self.is_sure(f) {
-                    not.push(SURE);
-                }
-                crate::store::mix(&mut entry.0, &format!("{}|{}|{:?}|{}", f.n, uid.get(&f.person).unwrap_or(&""), f.area, not.join(",")));
+            if only.map_or(true, |o| o.contains(folder)) {
+                folders.entry(folder).or_default().push((k, photo, *day));
             }
-            entry.1.push(k.as_str());
         }
-        out
+        // (All of it for a big library on every save, so on all cores.)
+        let done: Vec<(PathBuf, u64, Vec<(&str, &Path, u32)>)> = folders.into_par_iter().map(|(folder, mut photos)| {
+            photos.sort_unstable();
+            let mut hash = crate::store::HASH_START;
+            for (k, photo, day) in &photos {
+                crate::store::mix(&mut hash, &format!("{k}|{}|{day}", photo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+                for f in of_key(by_key, k) {
+                    let mut not: Vec<&str> = f.not.iter().filter_map(|n| uid.get(n).copied()).collect();
+                    if !sure.is_empty() && sure.get(&(f.key.clone(), f.n)) == Some(&f.person) {
+                        not.push(SURE);
+                    }
+                    crate::store::mix(&mut hash, &format!("{}|{}|{:?}|{}", f.n, uid.get(&f.person).unwrap_or(&""), f.area, not.join(",")));
+                }
+            }
+            (folder.to_path_buf(), hash, photos)
+        }).collect();
+        done.into_iter().map(|(folder, hash, photos)| (folder, (hash, photos.into_iter().map(|p| p.0).collect()))).collect()
     }
 
     /// The single-file store of 0.4.x (`people.tsv`, `faces.tsv`).
@@ -1386,6 +1552,10 @@ impl People {
 
     /// Quitting: wait for the background save, then save what is left here, at once.
     pub fn save_before_quitting(people: &std::sync::Arc<std::sync::Mutex<People>>) {
+        let start = std::time::Instant::now();
+        while CHANGES.load(std::sync::atomic::Ordering::Acquire) > 0 && start.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         Self::wait_saved(people, std::time::Duration::from_secs(20));
         if let Ok(mut p) = people.lock() {
             p.saver = None;
@@ -1409,11 +1579,8 @@ impl People {
         // changed meanwhile is merged with it. This computer's own files last: what moves to a
         // shared folder is written there before it is removed here.
         let places: Vec<crate::store::Place> = self.face_files.iter().map(|f| f.place.clone()).collect();
-        let summaries = self.summaries(None);
-        let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
-        for f in &self.faces {
-            by_key.entry(f.key.as_str()).or_default().push(f);
-        }
+        let by_key = self.by_key();
+        let summaries = self.summaries_with(&by_key, None);
         let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
         let mut faces = Vec::new();
         for (i, files) in self.face_files.iter().enumerate().rev() {
@@ -1424,7 +1591,7 @@ impl People {
                 for k in summaries.get(folder).map(|(_, keys)| keys.as_slice()).unwrap_or(&[]) {
                     let (photo, day) = &self.seen[*k];
                     text.push_str(&format!("P\t{k}\t{}\t{day}\n", photo.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-                    for f in by_key.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+                    for f in of_key(&by_key, k) {
                         let Some(person) = uid.get(&f.person) else { continue };
                         let mut not: Vec<&str> = f.not.iter().filter_map(|n| uid.get(n).copied()).collect();
                         if self.is_sure(f) {
@@ -1853,6 +2020,90 @@ impl People {
         self.summary().list.clone()
     }
 
+    /// Do something with these groups (all named people too, with `named`) as `alike` wants them.
+    pub fn with_groups<T>(&self, ids: &std::collections::HashSet<u32>, named: bool, act: impl FnOnce(Vec<develop_engine::alike::One>) -> T, photo_number: impl Fn(&Path) -> u64) -> T {
+        let wanted = self.people.iter().filter(|p| ids.contains(&p.id) || named && p.name.is_some()).filter(|p| !p.centre.is_empty());
+        let mut all: Vec<develop_engine::alike::One> = wanted.map(|p| develop_engine::alike::One { id: p.id, named: p.name.is_some(), centre: &p.centre, photos: Default::default(), not: Default::default() }).collect();
+        let at: std::collections::HashMap<u32, usize> = all.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        for f in &self.faces {
+            if let Some(&i) = at.get(&f.person) {
+                all[i].photos.insert(photo_number(&f.photo));
+                all[i].not.extend(&f.not);
+            }
+        }
+        act(all)
+    }
+
+    /// The user says group `id` is not `person`: it isn't suggested as them again. Returns the
+    /// faces this was new for, for taking it back.
+    pub fn not_them(&mut self, id: u32, person: u32) -> Vec<(String, u8)> {
+        let faces = self.faces.iter_mut().filter(|f| f.person == id && id != person && !f.not.contains(&person));
+        let said: Vec<(String, u8)> = faces.map(|f| { f.not.push(person); (f.key.clone(), f.n) }).collect();
+        self.changed |= !said.is_empty();
+        said
+    }
+
+    pub fn undo_not_them(&mut self, faces: &[(String, u8)], person: u32) {
+        let faces: std::collections::HashSet<(&str, u8)> = faces.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        for f in self.faces.iter_mut().filter(|f| faces.contains(&(f.key.as_str(), f.n))) {
+            f.not.retain(|n| *n != person);
+            self.changed = true;
+        }
+    }
+
+    /// Set these groups aside (`aside`), or bring them back. People with a name are left out.
+    /// Returns the faces that changed, for taking it back.
+    pub fn set_strangers(&mut self, groups: &std::collections::HashSet<u32>, aside: bool) -> Vec<(crate::strangers::FaceId, PathBuf)> {
+        let named: std::collections::HashSet<u32> = self.people.iter().filter(|p| p.name.is_some()).map(|p| p.id).collect();
+        let faces = self.faces.iter().filter(|f| groups.contains(&f.person) && !named.contains(&f.person));
+        let faces = faces.map(|f| ((f.key.clone(), f.n), f.photo.clone())).collect();
+        self.strangers.set(faces, aside)
+    }
+
+    /// What was read of `place`, as at start.
+    #[cfg(test)]
+    pub fn read_from(place: &crate::store::Place) -> People {
+        // (No place of this computer's own: a test must not read or write the real one.)
+        let nowhere = crate::store::Place { photos: None, data: PathBuf::new() };
+        let files = |kind: &str| vec![crate::store::Files::at(&nowhere, kind), crate::store::Files::at(place, kind)];
+        let mut p = People { face_files: files("faces"), people_files: files("people"), ..People::default() };
+        p.read_files();
+        p
+    }
+
+    /// File `count` faces of one person, spread over their photos, under another (to try the
+    /// recheck). Returns their photos.
+    #[cfg(test)]
+    pub fn misfile(&mut self, from: u32, to: u32, count: usize) -> std::collections::HashSet<PathBuf> {
+        let theirs: Vec<usize> = (0..self.faces.len()).filter(|&i| self.faces[i].person == from).collect();
+        let step = (theirs.len() / count).max(1);
+        theirs.into_iter().step_by(step).take(count).map(|i| { self.faces[i].person = to; self.faces[i].photo.clone() }).collect()
+    }
+
+    #[cfg(test)]
+    pub fn changed_for_test(&mut self) {
+        self.changed = true;
+        self.plan_save();
+    }
+
+    /// Every face in short, in the order they are kept, for working out the facts about each group
+    /// (see develop-core's groups.rs) with the people unlocked again; and the people's names.
+    /// `photo_number`: the number to give a photo.
+    pub fn in_short(&self, photo_number: impl Fn(&Path) -> u64 + Sync) -> (Vec<develop_engine::groups::Seen>, std::collections::HashMap<u32, String>) {
+        use rayon::prelude::*;
+        let centre: std::collections::HashMap<u32, &[f32]> = self.people.iter().map(|p| (p.id, p.centre.as_slice())).collect();
+        let strangers = &self.strangers;
+        let seen = |f: &Face| develop_engine::groups::Seen {
+            group: f.person,
+            photo: photo_number(&f.photo),
+            share: (f.area[2] * f.area[3]).clamp(0.0, 1.0),
+            aside: strangers.is_aside(&f.key, f.n),
+            like: centre.get(&f.person).map_or(0.0, |c| crate::faces::similarity_of(&f.print, c)),
+        };
+        let faces = self.faces.par_iter().map(seen).collect();
+        (faces, self.people.iter().filter_map(|p| Some((p.id, p.name.clone()?))).collect())
+    }
+
     /// The generation the People list shown now was worked out for (it may lag new faces by
     /// up to ten seconds while faces are being found): for keeping other views in step.
     pub fn shown_generation(&self) -> u64 {
@@ -1897,6 +2148,69 @@ impl People {
         touched.sort();
         touched.dedup();
         touched
+    }
+
+    /// Give groups one name, all at once: they become one person, the one who has that name
+    /// already if there is one. The answer takes it back.
+    pub fn name_groups(&mut self, ids: &[u32], name: &str) -> NamedGroups {
+        let name = crate::settings::clean_name(name);
+        let theirs = self.people.iter().find(|p| p.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&name))).map(|p| p.id);
+        let first = ids.iter().copied().find(|id| self.people.iter().any(|p| p.id == *id));
+        let Some(to) = theirs.or(first).filter(|_| !name.is_empty()) else { return NamedGroups::default() };
+        let going: std::collections::HashSet<u32> = ids.iter().copied().filter(|&id| id != to).collect();
+        let one = |id: &u32| *id == to || going.contains(id);
+        let mut done = NamedGroups { id: to, ..Default::default() };
+        done.people = self.people.iter().filter(|p| going.contains(&p.id) || p.id == to && theirs.is_none()).cloned().collect();
+        for f in self.faces.iter_mut() {
+            // (Said not to be one of those who are one person now: not this one, unless it is with
+            // them.)
+            let not: Vec<u32> = f.not.iter().map(|n| if going.contains(n) { to } else { *n }).filter(|n| !(one(&f.person) && *n == to)).collect();
+            if going.contains(&f.person) || not != f.not {
+                done.faces.push((f.key.clone(), f.n, f.person, std::mem::replace(&mut f.not, not)));
+            }
+            if one(&f.person) {
+                f.person = to;
+                done.touched.push(f.photo.clone());
+            }
+        }
+        self.people.retain(|p| !going.contains(&p.id));
+        if let Some(p) = self.people.iter_mut().find(|p| p.id == to && theirs.is_none()) {
+            p.name = Some(name);
+            p.named = (crate::store::now(), crate::store::computer());
+        }
+        self.recentre_all(&[to]);
+        self.changed = true;
+        done.touched.sort();
+        done.touched.dedup();
+        done
+    }
+
+    /// Take a naming back. Faces that were moved to someone else since stay there. Returns the
+    /// photos whose names change.
+    pub fn undo_name_groups(&mut self, done: NamedGroups) -> Vec<PathBuf> {
+        let mut again = vec![done.id];
+        for was in done.people {
+            again.push(was.id);
+            match self.people.iter_mut().find(|p| p.id == was.id) {
+                // (Newer than the naming, for the other computers.)
+                Some(p) => (p.name, p.named) = (was.name, (crate::store::now().max(p.named.0 + 1), crate::store::computer())),
+                None => self.people.push(was),
+            }
+        }
+        let faces: std::collections::HashMap<(&str, u8), (u32, &Vec<u32>)> = done.faces.iter().map(|(k, n, person, not)| ((k.as_str(), *n), (*person, not))).collect();
+        for f in self.faces.iter_mut() {
+            let Some(&(person, not)) = faces.get(&(f.key.as_str(), f.n)) else { continue };
+            if f.person == done.id || f.person == person {
+                f.person = person;
+                f.not = not.clone();
+            }
+        }
+        self.recentre_all(&again);
+        // (All its faces were moved on since.)
+        let used: std::collections::HashSet<u32> = self.faces.iter().map(|f| f.person).collect();
+        self.people.retain(|p| p.name.is_some() || used.contains(&p.id));
+        self.changed = true;
+        done.touched
     }
 
     /// The faces found in the photo with content key `k`: which face, its box (fractions of the
@@ -2624,21 +2938,6 @@ mod tests {
         place
     }
 
-    /// What was read of `place`, as at start.
-    fn read_from(place: &crate::store::Place) -> People {
-        let mut p = People { face_files: vec![crate::store::Files::new("faces"), crate::store::Files::at(place, "faces")], ..People::default() };
-        p.people_files = vec![crate::store::Files::new("people"), crate::store::Files::at(place, "people")];
-        let texts: Vec<String> = p.face_files[1].read_all().into_iter().map(|f| f.1).collect();
-        let mut ids = Default::default();
-        for t in &texts {
-            p.take_folder_text(place, t, &mut ids);
-        }
-        let all: Vec<u32> = p.people.iter().map(|x| x.id).collect();
-        p.recentre_all(&all);
-        p.reset_summaries();
-        p
-    }
-
     /// Looks for what others changed and takes it in, as `Library::tick` has it done.
     fn take_all(p: &mut People, place: &crate::store::Place) -> usize {
         let known = p.known_files(&place.data, "faces").unwrap();
@@ -2660,7 +2959,7 @@ mod tests {
         };
         let (a, b, c) = (file("A", &[("a1", "x"), ("a2", "y")]), file("B", &[("b1", "x")]), file("C", &[("c1", "z")]));
         let place = shared_place("others", &[("A", &a), ("B", &b), ("C", &c)]);
-        let mut p = read_from(&place);
+        let mut p = People::read_from(&place);
         assert_eq!((p.faces.len(), p.people.len()), (4, 3));
         // The log started again, and nothing is new.
         assert_eq!(take_all(&mut p, &place), 0);
@@ -2697,7 +2996,7 @@ mod tests {
         let time = |what: &str, t: std::time::Instant| println!("{:>8.0} ms  {what}", t.elapsed().as_secs_f64() * 1000.0);
         let now = std::time::Instant::now;
         let t = now();
-        let mut p = read_from(&place);
+        let mut p = People::read_from(&place);
         time(&format!("read: {} faces, {} photos, {} people", p.faces.len(), p.seen.len(), p.people.len()), t);
         let t = now();
         let known = p.known_files(&place.data, "faces").unwrap();
@@ -2743,6 +3042,59 @@ mod tests {
         let t = now();
         p.plan_save();
         time("planning a save (locked)", t);
+    }
+
+    #[test]
+    fn naming_groups_together_is_taken_back() {
+        let mut p = People::default();
+        let ids: Vec<u32> = [1.0, 7.3, 3.1, 5.9].map(|v| p.assign(&print(v))).to_vec();
+        for (i, &person) in ids.iter().enumerate() {
+            for n in 0..2 {
+                p.faces.push(Face { key: format!("{i}{n}|1|t1"), n: 0, photo: format!("{i}{n}").into(), area: [0.0; 4], print: print([1.0, 7.3, 3.1, 5.9][i]), person, not: Vec::new() });
+            }
+        }
+        p.rename(ids[0], "Anna");
+        // Said not to be Anna, and then named Anna after all; and a face of 3 that is not 2.
+        p.faces[2].not = vec![ids[0]];
+        p.faces[6].not = vec![ids[2]];
+        let state = |p: &People| {
+            let mut people: Vec<_> = p.people.iter().map(|x| (x.id, x.name.clone(), x.uid.clone(), x.centre.iter().map(|c| (c * 1e2).round() as i32).collect::<Vec<_>>())).collect();
+            people.sort();
+            (people, p.faces.iter().map(|f| (f.person, f.not.clone())).collect::<Vec<_>>())
+        };
+        let before = state(&p);
+        let done = p.name_groups(&[ids[1], ids[2]], " anna ");
+        assert_eq!((done.id, done.touched.len(), p.people.len()), (ids[0], 6, 2));
+        assert!(p.faces[..6].iter().all(|f| f.person == ids[0] && f.not.is_empty()));
+        assert_eq!(p.faces[6].not, [ids[0]], "not one of them: not Anna");
+        assert_eq!(p.undo_name_groups(done).len(), 6);
+        assert_eq!(state(&p), before);
+        // A new name; and one face moved on before it is taken back.
+        let done = p.name_groups(&[ids[1], ids[2]], "Ben");
+        assert_eq!(p.name_of(done.id).as_deref(), Some("Ben"));
+        p.move_photo(done.id, Path::new("20"), ids[3]);
+        p.undo_name_groups(done);
+        assert_eq!((p.name_of(ids[1]), p.faces[4].person, p.faces[5].person), (None, ids[3], ids[2]));
+        assert!(p.name_groups(&[ids[1]], "  ").touched.is_empty());
+    }
+
+    #[test]
+    fn faces_filed_wrong_do_not_make_the_right_ones_doubtful() {
+        let mut p = People::default();
+        let (a, b) = (print(1.0), print(7.3));
+        let (ia, ib) = (p.assign(&a), p.assign(&b));
+        // Anna and Tessa with twenty photos each, a day apart, and four of Anna's under Tessa.
+        for (person, pr, name, count) in [(ia, &a, "a", 20), (ib, &b, "t", 20), (ib, &a, "wrong", 4)] {
+            for day in 0..count as u64 {
+                p.faces.push(Face { key: format!("{name}{day}|1|t{}", day * 86_400), n: 0, photo: format!("{name}{day}").into(), area: [0.0; 4], print: pr.clone(), person, not: Vec::new() });
+            }
+        }
+        p.rename(ia, "Anna");
+        p.rename(ib, "Tessa");
+        assert!(recheck(p.recheck_input(ia).unwrap()).is_empty(), "Anna's own are fine");
+        let doubts = recheck(p.recheck_input(ib).unwrap());
+        assert_eq!(doubts.len(), 4);
+        assert!(doubts.iter().all(|d| d.photo.to_string_lossy().starts_with("wrong") && d.like.as_ref().is_some_and(|l| l.0 == "Anna")));
     }
 
     #[test]
