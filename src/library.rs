@@ -183,6 +183,9 @@ pub struct Library {
     /// the shared places being watched, and when a change last came in.
     changes: (std::sync::mpsc::Sender<crate::store::Change>, std::sync::mpsc::Receiver<crate::store::Change>),
     watched: Vec<PathBuf>,
+    /// Changes to take in, and the thread that is taking some in now.
+    waiting: Waiting,
+    taking: Option<std::sync::mpsc::Receiver<Waiting>>,
     pub changed_elsewhere: Option<Instant>,
     tags: Mutex<Tags>,
     /// The shared places this library's data was read from.
@@ -197,6 +200,41 @@ pub struct Library {
     looked: Option<Instant>,
     /// How many unnamed groups were split when it was opened (see `sort_groups_once`).
     pub sorted: usize,
+}
+
+/// At least this long between taking in other computers' changes.
+const TAKE_AGAIN: Duration = Duration::from_secs(3);
+
+/// Files that other computers changed, by shared place and kind; None: any of them may have.
+type Waiting = HashMap<(PathBuf, String), Option<std::collections::BTreeSet<String>>>;
+
+/// Take in what other computers changed, on a thread of its own: each file is read and compared
+/// with nothing locked, and only what is new goes in, in one go. Returns what has to wait, as this
+/// computer's own changes are still being written.
+fn take_in(waiting: Waiting, people: &Mutex<crate::people::People>, pictures: &Mutex<crate::clip::Pictures>) -> Waiting {
+    let mut later = Waiting::new();
+    // (Names before faces, so that faces find the people they belong to.)
+    let mut all: Vec<_> = waiting.into_iter().collect();
+    all.sort_by_key(|((_, kind), _)| kind != "people");
+    for ((data, kind), names) in all {
+        if kind == "content" {
+            let Some(known) = pictures.lock().ok().and_then(|p| p.known_files(&data)) else { continue };
+            let found = crate::store::changed_since(&known, names.as_ref());
+            if !found.is_empty() {
+                let _ = pictures.lock().map(|mut p| p.take_changes(&data, found));
+            }
+            continue;
+        }
+        let Some(known) = people.lock().ok().and_then(|mut p| p.known_files(&data, &kind)) else {
+            later.insert((data, kind), names);
+            continue;
+        };
+        let found = crate::store::changed_since(&known, names.as_ref());
+        if !found.is_empty() {
+            let _ = people.lock().map(|mut p| p.take_changes(&data, &kind, found));
+        }
+    }
+    later
 }
 
 /// How often to look for libraries shared on another computer.
@@ -705,7 +743,7 @@ impl Library {
 
     /// Nothing yet: what the window has while the library is read at start.
     pub fn empty() -> Self {
-        Self { folders: Vec::new(), shared: Default::default(), file: Arc::new(Mutex::new(ListFile::in_memory())), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
+        Self { folders: Vec::new(), shared: Default::default(), file: Arc::new(Mutex::new(ListFile::in_memory())), people: Default::default(), pictures: Default::default(), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), loaded: Vec::new(), work: None, stop: Default::default(), looking: None, looked: None, sorted: 0 }
     }
 
     /// Read the library, saying how far along it is (0..1) and what it is reading.
@@ -745,7 +783,7 @@ impl Library {
             }
             (!w.make.is_empty()).then_some(w)
         });
-        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), file: Arc::new(Mutex::new(file)), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
+        Self { folders, shared: Arc::new(Mutex::new(Shared { list, ..Default::default() })), file: Arc::new(Mutex::new(file)), people: Arc::new(Mutex::new(people)), pictures: Arc::new(Mutex::new(pictures)), last_pass: None, changes: std::sync::mpsc::channel(), watched: Vec::new(), waiting: Default::default(), taking: None, changed_elsewhere: None, tags: Default::default(), loaded, work, stop: Default::default(), looking: None, looked: None, sorted }
     }
 
     pub fn folders(&self) -> &[PathBuf] {
@@ -993,7 +1031,21 @@ impl Library {
             self.folders.sort();
             self.save_folders();
         }
-        self.reindex(ctx);
+        // Shared libraries that moved: those this computer stopped sharing stay so, and the others
+        // are used from their new place at once, so nothing changed from now on is only kept here.
+        for old in crate::store::not_shared_here() {
+            if let Some(new) = crate::mover::relocated(&old, from, to) {
+                crate::store::set_not_shared_here(&old, false);
+                crate::store::set_not_shared_here(&new, true);
+            }
+        }
+        let join: Vec<PathBuf> = self.folders.iter().filter(|f| crate::mover::relocated(f, to, to).is_some() && crate::store::shared_here(f) && !self.is_shared(f)).cloned().collect();
+        if join.is_empty() {
+            self.reindex(ctx);
+        } else {
+            self.work.get_or_insert_with(Work::default).join.extend(join);
+            ctx.request_repaint();
+        }
         added
     }
 
@@ -1366,35 +1418,50 @@ impl Library {
                 self.watched.push(place.data.clone());
             }
         }
-        let mut any = false;
         while let Ok(change) = self.changes.1.try_recv() {
-            any = true;
             match change {
-                crate::store::Change::File(data, kind, name) => match kind.as_str() {
-                    "content" => {
-                        if let Ok(mut p) = crate::freeze::lock(&self.pictures, "the photo descriptions") {
-                            p.reload(&data, &name);
-                        }
+                crate::store::Change::File(data, kind, name) => {
+                    if let Some(names) = self.waiting.entry((data, kind)).or_insert_with(|| Some(Default::default())) {
+                        names.insert(name);
                     }
-                    _ => {
-                        if let Ok(mut p) = crate::freeze::lock(&self.people, "the people data") {
-                            p.reload(&data, &kind, &name);
-                        }
-                    }
-                },
+                }
                 crate::store::Change::All(data) => {
-                    if let Ok(mut p) = crate::freeze::lock(&self.people, "the people data") {
-                        p.reload_all(&data);
-                    }
-                    if let Ok(mut p) = crate::freeze::lock(&self.pictures, "the photo descriptions") {
-                        p.reload_all(&data);
+                    for kind in ["people", "faces", "content"] {
+                        self.waiting.insert((data.clone(), kind.to_owned()), None);
                     }
                 }
             }
         }
-        if any {
-            self.changed_elsewhere = Some(Instant::now());
-            ctx.request_repaint();
+        if let Some(rx) = &self.taking {
+            match rx.try_recv() {
+                Ok(later) => {
+                    self.taking = None;
+                    for (what, names) in later {
+                        match (self.waiting.entry(what).or_insert_with(|| Some(Default::default())), names) {
+                            (Some(have), Some(names)) => have.extend(names),
+                            (all, _) => *all = None,
+                        }
+                    }
+                    self.changed_elsewhere = Some(Instant::now());
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.taking = None,
+                Err(_) => {}
+            }
+        }
+        // (A few seconds apart, so that many small changes come in together.)
+        if self.taking.is_none() && !self.waiting.is_empty() && !saving_held() {
+            if self.changed_elsewhere.is_some_and(|t| t.elapsed() < TAKE_AGAIN) {
+                ctx.request_repaint_after(TAKE_AGAIN);
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (waiting, people, pictures, ctx) = (std::mem::take(&mut self.waiting), self.people.clone(), self.pictures.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(take_in(waiting, &people, &pictures));
+                    ctx.request_repaint();
+                });
+                self.taking = Some(rx);
+            }
         }
         if !self.status().0 && self.shared.lock().is_ok_and(|mut s| std::mem::take(&mut s.pass_due)) {
             self.last_pass = None;

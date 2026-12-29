@@ -380,13 +380,39 @@ impl Pictures {
         }
     }
 
-    /// Another computer changed a content file in a shared place: read it again.
-    pub fn reload(&mut self, data: &std::path::Path, name: &str) {
-        let Some(i) = self.files.iter().position(|f| f.place.data == data) else { return };
-        let place = self.files[i].place.clone();
-        match self.files[i].reload(name) {
-            Some(text) => self.take_folder_text(&place, &text, true),
-            None => self.map.retain(|_, (p, _, _)| !p.parent().is_some_and(|f| place.holds(f) && place.file_name(f) == name)),
+    /// What this copy knows of the content files in a shared place (see `People::known_files`).
+    pub fn known_files(&self, data: &std::path::Path) -> Option<crate::store::Known> {
+        self.files.iter().find(|f| f.place.data == data).map(|f| f.known())
+    }
+
+    /// Take in content files that other computers changed in a shared place, all in one go.
+    pub fn take_changes(&mut self, data: &std::path::Path, found: Vec<crate::store::Found>) {
+        let Some(files) = self.files.iter_mut().find(|f| f.place.data == data) else { return };
+        let place = files.place.clone();
+        let (mut texts, mut names) = (Vec::new(), std::collections::HashSet::new());
+        for f in found {
+            let name = f.name().to_owned();
+            if let Some(text) = files.take(f) {
+                names.insert(name);
+                texts.extend(text);
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        // What was known for those folders goes first.
+        let mut going: HashMap<std::path::PathBuf, bool> = HashMap::new();
+        self.map.retain(|_, (p, _, _)| {
+            let Some(folder) = p.parent() else { return true };
+            if let Some(&goes) = going.get(folder) {
+                return !goes;
+            }
+            let goes = place.holds(folder) && names.contains(&place.file_name(folder));
+            going.insert(folder.to_path_buf(), goes);
+            !goes
+        });
+        for text in &texts {
+            self.take_folder_text(&place, text, false);
         }
         self.reset_summaries();
     }
@@ -401,16 +427,6 @@ impl Pictures {
     pub fn save_all(&mut self) {
         self.changed = true;
         self.save();
-    }
-
-    /// Read everything in a shared place again.
-    pub fn reload_all(&mut self, data: &std::path::Path) {
-        let Some(i) = self.files.iter().position(|f| f.place.data == data) else { return };
-        let place = self.files[i].place.clone();
-        for (_, text) in self.files[i].read_all() {
-            self.take_folder_text(&place, &text, true);
-        }
-        self.reset_summaries();
     }
 
     /// Per photo folder: a cheap summary of what its file holds, and its photos' keys.

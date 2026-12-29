@@ -945,7 +945,7 @@ impl People {
         for i in 0..self.face_files.len() {
             let place = self.face_files[i].place.clone();
             for (_, text) in self.face_files[i].read_all() {
-                self.take_folder_text(&place, &text, &mut ids, false);
+                self.take_folder_text(&place, &text, &mut ids);
             }
         }
         // Unnamed groups' average faces, from their faces (all in one pass: group by group
@@ -956,9 +956,8 @@ impl People {
         self.reset_summaries();
     }
 
-    /// Take in one folder's faces file. With `replace`, what was known for that folder goes
-    /// first (the file was changed by another computer).
-    fn take_folder_text(&mut self, place: &crate::store::Place, text: &str, ids: &mut std::collections::HashMap<String, u32>, replace: bool) {
+    /// Take in one folder's faces file.
+    fn take_folder_text(&mut self, place: &crate::store::Place, text: &str, ids: &mut std::collections::HashMap<String, u32>) {
         let today = crate::store::today();
         let mut folder = PathBuf::new();
         let mut where_: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
@@ -970,19 +969,11 @@ impl People {
             match f.as_slice() {
                 ["folder", path] => {
                     folder = place.folder(path);
-                    if replace {
-                        self.seen.retain(|_, (photo, _)| photo.parent() != Some(folder.as_path()));
-                        self.faces.retain(|x| x.photo.parent() != Some(folder.as_path()));
-                    }
                 }
                 ["P", key, name, day] => {
                     let photo = folder.join(name);
                     where_.insert((*key).to_owned(), photo.clone());
                     self.seen.insert((*key).to_owned(), (photo, day.parse().unwrap_or(today)));
-                    if replace {
-                        // The photo's faces come with this file.
-                        self.faces.retain(|x| x.key != *key);
-                    }
                 }
                 ["F", key, n, area, print, person, not] => {
                     let area: Vec<f32> = area.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -1023,7 +1014,7 @@ impl People {
 
     /// Tell each place's files what their folders hold now (after reading).
     fn reset_summaries(&mut self) {
-        let all: std::collections::HashMap<PathBuf, u64> = self.summaries().into_iter().map(|(f, (h, _))| (f, h)).collect();
+        let all: std::collections::HashMap<PathBuf, u64> = self.summaries(None).into_iter().map(|(f, (h, _))| (f, h)).collect();
         let places: Vec<crate::store::Place> = self.face_files.iter().map(|f| f.place.clone()).collect();
         for (i, files) in self.face_files.iter_mut().enumerate() {
             let mine: std::collections::HashMap<PathBuf, u64> = all.iter().filter(|(f, _)| crate::store::place_of(&places, f) == i).map(|(f, h)| (f.clone(), *h)).collect();
@@ -1031,55 +1022,130 @@ impl People {
         }
     }
 
-    /// Another computer changed a file in a shared place (its `.develop` folder is `data`):
-    /// read it again. Returns whether anything here changed.
-    pub fn reload(&mut self, data: &Path, kind: &str, name: &str) -> bool {
-        match kind {
-            "people" => {
-                let Some(i) = self.people_files.iter().position(|f| f.place.data == data) else { return false };
-                let Some(text) = self.people_files[i].reload(name) else { return false };
-                let Some(pf) = parse_person(&text) else { return false };
+    /// What this copy knows of the files of `kind` in a shared place (its `.develop` folder is
+    /// `data`), to look for the ones other computers changed (see `store::changed_since`). None
+    /// while something here is still to be written: that is merged with theirs first.
+    pub fn known_files(&mut self, data: &Path, kind: &str) -> Option<crate::store::Known> {
+        self.save();
+        if self.saver.as_ref().is_some_and(|s| s.busy.load(std::sync::atomic::Ordering::Acquire) > 0) {
+            return None;
+        }
+        let files = if kind == "people" { &self.people_files } else { &self.face_files };
+        files.iter().find(|f| f.place.data == data).map(|f| f.known())
+    }
+
+    /// Take in files of `kind` that other computers changed in a shared place, all in one go.
+    /// Returns whether anything here changed.
+    pub fn take_changes(&mut self, data: &Path, kind: &str, found: Vec<crate::store::Found>) -> bool {
+        if kind == "people" {
+            let Some(files) = self.people_files.iter_mut().find(|f| f.place.data == data) else { return false };
+            let theirs: Vec<PersonFile> = found.into_iter().filter_map(|f| files.take(f).flatten()).filter_map(|t| parse_person(&t)).collect();
+            let mut changed = false;
+            for pf in theirs {
                 match self.people.iter_mut().find(|p| p.uid == pf.uid) {
                     Some(p) if pf.named.0 > p.named.0 => {
                         p.name = pf.name;
                         p.named = pf.named;
-                        true
                     }
-                    Some(_) => false,
+                    Some(_) => continue,
                     None => {
                         let id = self.next_id;
                         self.next_id += 1;
                         self.people.push(Person { id, name: pf.name, centre: pf.centre, uid: pf.uid, named: pf.named });
-                        true
                     }
                 }
+                changed = true;
             }
-            "faces" => {
-                let Some(i) = self.face_files.iter().position(|f| f.place.data == data) else { return false };
-                let place = self.face_files[i].place.clone();
-                let mut ids = self.ids();
-                match self.face_files[i].reload(name) {
-                    Some(text) => self.take_folder_text(&place, &text, &mut ids, true),
-                    None => {
-                        // Removed there: forget the folder it was for.
-                        let gone: Vec<String> = self.seen.iter().filter(|(_, (p, _))| p.parent().is_some_and(|f| place.holds(f) && place.file_name(f) == name)).map(|(k, _)| k.clone()).collect();
-                        for k in &gone {
-                            self.seen.remove(k);
-                        }
-                        self.faces.retain(|f| !gone.contains(&f.key));
-                    }
-                }
-                let unnamed: Vec<u32> = self.people.iter().filter(|p| p.name.is_none()).map(|p| p.id).collect();
-                for id in unnamed {
-                    self.recentre(id);
-                }
-                let used: std::collections::HashSet<u32> = self.faces.iter().map(|f| f.person).collect();
-                self.people.retain(|p| used.contains(&p.id) || p.name.is_some());
-                self.reset_summaries();
-                true
-            }
-            _ => false,
+            return changed;
         }
+        let Some(files) = self.face_files.iter_mut().find(|f| f.place.data == data) else { return false };
+        let place = files.place.clone();
+        let (mut texts, mut gone) = (Vec::new(), std::collections::HashSet::new());
+        for f in found {
+            let name = f.name().to_owned();
+            match files.take(f) {
+                Some(Some(text)) => texts.push(text),
+                Some(None) => drop(gone.insert(name)),
+                None => {}
+            }
+        }
+        if texts.is_empty() && gone.is_empty() {
+            return false;
+        }
+        self.replace_folders(&place, &texts, &gone);
+        true
+    }
+
+    /// Put these folders' faces files in the place of what was known for the folders, and forget
+    /// the folders whose files are `gone`. However many there are, each photo and face is gone
+    /// through a few times at most.
+    fn replace_folders(&mut self, place: &crate::store::Place, texts: &[String], gone: &std::collections::HashSet<String>) {
+        use std::collections::{HashMap, HashSet};
+        let mut folders: HashSet<PathBuf> = HashSet::new();
+        let mut keys: HashSet<&str> = HashSet::new();
+        for line in texts.iter().flat_map(|t| t.lines()) {
+            if let Some(path) = line.strip_prefix("folder\t") {
+                folders.insert(place.folder(path));
+            } else if let Some(photo) = line.strip_prefix("P\t") {
+                keys.extend(photo.split('\t').next());
+            }
+        }
+        // Folders with something here that is not written yet stay to be written.
+        let places: Vec<crate::store::Place> = self.face_files.iter().map(|f| f.place.clone()).collect();
+        let unsaved: HashSet<PathBuf> = if self.changed {
+            self.summaries(None).into_iter().filter(|(f, (h, _))| self.face_files[crate::store::place_of(&places, f)].unsaved(f, *h)).map(|(f, _)| f).collect()
+        } else {
+            HashSet::new()
+        };
+        // Out go those folders' photos, and photos that are in one of them now.
+        let mut going: HashMap<PathBuf, bool> = HashMap::new();
+        let mut touched = folders.clone();
+        let mut out: HashSet<String> = HashSet::new();
+        for (key, (photo, _)) in &self.seen {
+            let Some(folder) = photo.parent() else { continue };
+            let goes = match going.get(folder) {
+                Some(&g) => g,
+                None => {
+                    let g = folders.contains(folder) || !gone.is_empty() && place.holds(folder) && gone.contains(&place.file_name(folder));
+                    going.insert(folder.to_path_buf(), g);
+                    g
+                }
+            };
+            if goes || keys.contains(key.as_str()) {
+                out.insert(key.clone());
+                if !touched.contains(folder) {
+                    touched.insert(folder.to_path_buf());
+                }
+            }
+        }
+        let mut people: HashSet<u32> = HashSet::new();
+        self.seen.retain(|k, _| !out.contains(k));
+        self.sure.retain(|(k, _), _| !out.contains(k));
+        self.faces.retain(|f| {
+            let goes = out.contains(&f.key) || keys.contains(f.key.as_str());
+            if goes {
+                people.insert(f.person);
+            }
+            !goes
+        });
+        let before = self.faces.len();
+        let mut ids = self.ids();
+        for text in texts {
+            self.take_folder_text(place, text, &mut ids);
+        }
+        // Unnamed groups that changed: their average faces again. Those left empty go.
+        people.extend(self.faces[before..].iter().map(|f| f.person));
+        let again: Vec<u32> = self.people.iter().filter(|p| p.name.is_none() && people.contains(&p.id)).map(|p| p.id).collect();
+        self.recentre_all(&again);
+        let used: HashSet<u32> = self.faces.iter().map(|f| f.person).collect();
+        self.people.retain(|p| used.contains(&p.id) || p.name.is_some());
+        let now: Vec<(PathBuf, u64)> = self.summaries(Some(&touched)).into_iter().map(|(f, (h, _))| (f, h)).collect();
+        for (folder, hash) in now {
+            if folders.contains(&folder) || !unsaved.contains(&folder) {
+                self.face_files[crate::store::place_of(&places, &folder)].set_summary(&folder, hash);
+            }
+        }
+        self.cache.replace(None);
     }
 
     /// Keep the data in these places from now on (a library stopped being shared here), and
@@ -1112,35 +1178,24 @@ impl People {
         self.people.iter().find(|p| p.id == id).filter(|p| !p.named.1.is_empty()).map(|p| (p.named.1.clone(), p.named.0))
     }
 
-    /// Read everything in a shared place again (its change log started over).
-    pub fn reload_all(&mut self, data: &Path) {
-        let names: Vec<String> = match self.face_files.iter_mut().find(|f| f.place.data == data) {
-            Some(files) => files.read_all().into_iter().map(|(n, _)| n).collect(),
-            None => return,
-        };
-        for n in names {
-            self.reload(data, "faces", &n);
-        }
-        let people: Vec<String> = match self.people_files.iter_mut().find(|f| f.place.data == data) {
-            Some(files) => files.read_all().into_iter().map(|(n, _)| n).collect(),
-            None => return,
-        };
-        for n in people {
-            self.reload(data, "people", &n);
-        }
-    }
-
     /// Per photo folder: a cheap summary of what its file holds (photos, days, faces' people and
-    /// boxes; fingerprints never change once found), and its photos' keys.
-    fn summaries(&self) -> std::collections::HashMap<PathBuf, (u64, Vec<&str>)> {
+    /// boxes; fingerprints never change once found), and its photos' keys. `only` these folders,
+    /// or all.
+    fn summaries(&self, only: Option<&std::collections::HashSet<PathBuf>>) -> std::collections::HashMap<PathBuf, (u64, Vec<&str>)> {
+        let mut keys: Vec<&String> = match only {
+            Some(folders) => self.seen.iter().filter(|(_, (p, _))| p.parent().is_some_and(|f| folders.contains(f))).map(|(k, _)| k).collect(),
+            None => self.seen.keys().collect(),
+        };
+        keys.sort();
+        let wanted: Option<std::collections::HashSet<&str>> = only.map(|_| keys.iter().map(|k| k.as_str()).collect());
         let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
         for f in &self.faces {
-            by_key.entry(f.key.as_str()).or_default().push(f);
+            if wanted.as_ref().map_or(true, |w| w.contains(f.key.as_str())) {
+                by_key.entry(f.key.as_str()).or_default().push(f);
+            }
         }
         let uid: std::collections::HashMap<u32, &str> = self.people.iter().map(|p| (p.id, p.uid.as_str())).collect();
         let mut out: std::collections::HashMap<PathBuf, (u64, Vec<&str>)> = std::collections::HashMap::new();
-        let mut keys: Vec<&String> = self.seen.keys().collect();
-        keys.sort();
         for k in keys {
             let (photo, day) = &self.seen[k];
             let Some(folder) = photo.parent() else { continue };
@@ -1354,7 +1409,7 @@ impl People {
         // changed meanwhile is merged with it. This computer's own files last: what moves to a
         // shared folder is written there before it is removed here.
         let places: Vec<crate::store::Place> = self.face_files.iter().map(|f| f.place.clone()).collect();
-        let summaries = self.summaries();
+        let summaries = self.summaries(None);
         let mut by_key: std::collections::HashMap<&str, Vec<&Face>> = std::collections::HashMap::new();
         for f in &self.faces {
             by_key.entry(f.key.as_str()).or_default().push(f);
@@ -1404,19 +1459,13 @@ impl People {
                 }
             }
         }
-        let mut merged = Vec::new();
         for (place, written) in done.faces {
             if let Some(files) = self.face_files.iter_mut().find(|f| f.place == place) {
                 files.take_written(&written);
             }
-            merged.extend(written.merged.into_iter().map(|m| (place.clone(), m)));
-        }
-        if !merged.is_empty() {
-            let mut ids = self.ids();
-            for (place, text) in merged {
-                self.take_folder_text(&place, &text, &mut ids, true);
+            if !written.merged.is_empty() {
+                self.replace_folders(&place, &written.merged, &Default::default());
             }
-            self.reset_summaries();
         }
     }
 
@@ -2556,10 +2605,144 @@ mod tests {
         lines.reverse();
         for text in [merged.clone(), format!("folder\t\n{}\n", lines.join("\n"))] {
             let mut p = People::default();
-            p.take_folder_text(&place, &text, &mut Default::default(), true);
+            p.replace_folders(&place, &[text], &Default::default());
             assert_eq!(p.faces.len(), 2);
             assert_eq!(p.seen.len(), 2);
         }
+    }
+
+    /// A shared place in a folder of its own, with these faces files in it.
+    fn shared_place(name: &str, files: &[(&str, &str)]) -> crate::store::Place {
+        let top = std::env::temp_dir().join(format!("develop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        crate::store::make_shared(&top).unwrap();
+        let place = crate::store::Place { data: top.join(crate::store::SHARED_DIR), photos: Some(top) };
+        for (folder, text) in files {
+            std::fs::write(place.data.join("faces").join(place.file_name(&place.folder(folder))), text).unwrap();
+        }
+        place
+    }
+
+    /// What was read of `place`, as at start.
+    fn read_from(place: &crate::store::Place) -> People {
+        let mut p = People { face_files: vec![crate::store::Files::new("faces"), crate::store::Files::at(place, "faces")], ..People::default() };
+        p.people_files = vec![crate::store::Files::new("people"), crate::store::Files::at(place, "people")];
+        let texts: Vec<String> = p.face_files[1].read_all().into_iter().map(|f| f.1).collect();
+        let mut ids = Default::default();
+        for t in &texts {
+            p.take_folder_text(place, t, &mut ids);
+        }
+        let all: Vec<u32> = p.people.iter().map(|x| x.id).collect();
+        p.recentre_all(&all);
+        p.reset_summaries();
+        p
+    }
+
+    /// Looks for what others changed and takes it in, as `Library::tick` has it done.
+    fn take_all(p: &mut People, place: &crate::store::Place) -> usize {
+        let known = p.known_files(&place.data, "faces").unwrap();
+        let found = crate::store::changed_since(&known, None);
+        let n = found.len();
+        p.take_changes(&place.data, "faces", found);
+        n
+    }
+
+    #[test]
+    fn only_files_others_changed_are_taken_in() {
+        let print = |v: f32| crate::store::pack(&vec![v; 128]);
+        let file = |folder: &str, photos: &[(&str, &str)]| {
+            let mut t = format!("folder\t{folder}\n");
+            for (name, who) in photos {
+                t += &format!("P\t{name}|1|t1\t{name}\t1\nF\t{name}|1|t1\t0\t0.1,0.1,0.1,0.1\t{}\t{who}\t\n", print(0.1));
+            }
+            t
+        };
+        let (a, b, c) = (file("A", &[("a1", "x"), ("a2", "y")]), file("B", &[("b1", "x")]), file("C", &[("c1", "z")]));
+        let place = shared_place("others", &[("A", &a), ("B", &b), ("C", &c)]);
+        let mut p = read_from(&place);
+        assert_eq!((p.faces.len(), p.people.len()), (4, 3));
+        // The log started again, and nothing is new.
+        assert_eq!(take_all(&mut p, &place), 0);
+        assert_eq!(p.faces.len(), 4);
+        // Another computer moved a photo from A to B, and C is gone.
+        let at = |f: &str| place.data.join("faces").join(place.file_name(&place.folder(f)));
+        std::fs::write(at("A"), file("A", &[("a1", "x")])).unwrap();
+        std::fs::write(at("B"), file("B", &[("b1", "x"), ("a2", "y")])).unwrap();
+        std::fs::remove_file(at("C")).unwrap();
+        assert_eq!(take_all(&mut p, &place), 3);
+        let mut where_: Vec<(String, String)> = p.faces.iter().map(|f| (f.key.clone(), f.photo.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned())).collect();
+        where_.sort();
+        assert_eq!(where_, [("a1|1|t1", "A"), ("a2|1|t1", "B"), ("b1|1|t1", "B")].map(|(k, f)| (k.to_owned(), f.to_owned())));
+        // The group that was only in C went with it, and nothing is left to be written.
+        assert_eq!(p.people.len(), 2);
+        p.changed = true;
+        assert!(p.plan_save().faces.iter().all(|f| f.write.is_empty() && f.gone.is_empty()));
+        assert_eq!(take_all(&mut p, &place), 0);
+        // The place out of reach: nothing is forgotten.
+        let away = place.photos.clone().unwrap().with_extension("away");
+        let known = p.known_files(&place.data, "faces").unwrap();
+        std::fs::rename(place.photos.as_ref().unwrap(), &away).unwrap();
+        assert!(crate::store::changed_since(&known, None).is_empty());
+        let _ = std::fs::remove_dir_all(&away);
+    }
+
+    /// How long the window waits for people in a big library: DEVELOP_BIG names a copy of a
+    /// shared library's folder. (It is changed.)
+    #[test]
+    #[ignore]
+    fn time_a_big_library() {
+        let top = PathBuf::from(std::env::var_os("DEVELOP_BIG").unwrap());
+        let place = crate::store::Place { data: top.join(crate::store::SHARED_DIR), photos: Some(top) };
+        let time = |what: &str, t: std::time::Instant| println!("{:>8.0} ms  {what}", t.elapsed().as_secs_f64() * 1000.0);
+        let now = std::time::Instant::now;
+        let t = now();
+        let mut p = read_from(&place);
+        time(&format!("read: {} faces, {} photos, {} people", p.faces.len(), p.seen.len(), p.people.len()), t);
+        let t = now();
+        let known = p.known_files(&place.data, "faces").unwrap();
+        time("what is known (locked)", t);
+        let t = now();
+        let found = crate::store::changed_since(&known, None);
+        time(&format!("all files compared (not locked), {} changed", found.len()), t);
+        for n in [1usize, 50, 400] {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(place.data.join("faces")).unwrap().flatten().map(|e| e.path()).collect();
+            files.sort();
+            for f in files.iter().rev().take(n) {
+                let text = std::fs::read_to_string(f).unwrap();
+                let mut lines: Vec<&str> = text.lines().collect();
+                if lines.last().is_some_and(|l| l.starts_with("F\t")) {
+                    lines.pop();
+                }
+                std::fs::write(f, lines.join("\n") + "\n").unwrap();
+            }
+            let known = p.known_files(&place.data, "faces").unwrap();
+            let found = crate::store::changed_since(&known, None);
+            let (changed, before) = (found.len(), p.faces.len());
+            let t = now();
+            p.take_changes(&place.data, "faces", found);
+            time(&format!("{changed} changed files taken in (locked), {} faces fewer", before - p.faces.len()), t);
+        }
+        for what in ["the People list, new", "the People list, again"] {
+            let t = now();
+            let n = p.list_shared().len();
+            time(&format!("{what}: {n}"), t);
+        }
+        let list = p.list_shared();
+        let id = list[0].0;
+        let t = now();
+        let faces = p.faces_of(id);
+        time(&format!("the biggest person's faces: {}", faces.len()), t);
+        let t = now();
+        p.likeness(id, &faces);
+        time("how alike", t);
+        let t = now();
+        let n = p.maybe(id).len();
+        time(&format!("who else may be them: {n}"), t);
+        p.changed = true;
+        let t = now();
+        p.plan_save();
+        time("planning a save (locked)", t);
     }
 
     #[test]
@@ -2591,7 +2774,7 @@ mod tests {
         let erin = p.people.iter().find(|x| x.id == ia).unwrap().uid.clone();
         let mut q = People::default();
         q.people = p.people.clone();
-        q.take_folder_text(&place, &format!("folder\t\nP\tw|1|t999999\tw\t1\nF\tw|1|t999999\t0\t0,0,0,0\t{}\t{erin}\t+\n", crate::store::pack(&b)), &mut ids, false);
+        q.take_folder_text(&place, &format!("folder\t\nP\tw|1|t999999\tw\t1\nF\tw|1|t999999\t0\t0,0,0,0\t{}\t{erin}\t+\n", crate::store::pack(&b)), &mut ids);
         assert_eq!(q.faces.len(), 1);
         assert!(q.is_sure(&q.faces[0]));
         assert!(q.faces[0].not.is_empty(), "the mark isn't a person");

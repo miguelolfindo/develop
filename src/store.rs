@@ -63,6 +63,12 @@ impl Place {
         self.photos.is_some()
     }
 
+    /// Whether a shared library is no longer here: moved elsewhere, or its data deleted. Nothing
+    /// is written then, as that would make its hidden folder again in the old place.
+    pub fn left(&self) -> bool {
+        self.shared() && !self.data.join("library.tsv").is_file()
+    }
+
     /// Whether this place keeps the data of photos in `folder`.
     pub fn holds(&self, folder: &Path) -> bool {
         match &self.photos {
@@ -387,28 +393,42 @@ pub fn watch_changes(place: &Place, tx: std::sync::mpsc::Sender<Change>, wake: i
     std::thread::spawn(move || {
         use std::io::{Read, Seek, SeekFrom};
         let log = data.join("changes.log");
-        let mut offset = std::fs::metadata(&log).map_or(0, |m| m.len());
+        // None while the place can't be reached (that is not a log that started again).
+        let length = || match std::fs::metadata(&log) {
+            Ok(m) => Some(m.len()),
+            Err(_) => data.join("library.tsv").is_file().then_some(0),
+        };
+        let mut offset = length();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
-            let len = std::fs::metadata(&log).map_or(0, |m| m.len());
-            if len < offset {
-                offset = 0;
+            let Some(len) = length() else { continue };
+            let Some(offset) = &mut offset else {
+                // Reached for the first time: what changed before now isn't known.
+                offset = Some(len);
+                if tx.send(Change::All(data.clone())).is_err() {
+                    return;
+                }
+                wake();
+                continue;
+            };
+            if len < *offset {
+                *offset = 0;
                 if tx.send(Change::All(data.clone())).is_err() {
                     return;
                 }
                 wake();
             }
-            if len <= offset {
+            if len <= *offset {
                 continue;
             }
             let Ok(mut f) = std::fs::File::open(&log) else { continue };
             let mut text = String::new();
-            if f.seek(SeekFrom::Start(offset)).is_err() || f.read_to_string(&mut text).is_err() {
+            if f.seek(SeekFrom::Start(*offset)).is_err() || f.read_to_string(&mut text).is_err() {
                 continue;
             }
             // Only whole lines; a line still being written is read next time.
             let Some(end) = text.rfind('\n') else { continue };
-            offset += end as u64 + 1;
+            *offset += end as u64 + 1;
             let mut any = false;
             for line in text[..end].lines() {
                 let Some((who, what)) = line.split_once('\t') else { continue };
@@ -465,6 +485,9 @@ const CLAIM_SECONDS: u64 = 15 * 60;
 pub fn claim(place: &Place, folder: &Path) -> bool {
     if !place.shared() {
         return true;
+    }
+    if place.left() {
+        return false;
     }
     let file = place.data.join("claims").join(place.file_name(folder));
     if let Ok(text) = std::fs::read_to_string(&file) {
@@ -648,7 +671,7 @@ pub struct Planned {
     pub place: Place,
     kind: String,
     pub write: Vec<PlannedFile>,
-    gone: Vec<(Option<u64>, String)>,
+    pub gone: Vec<(Option<u64>, String)>,
 }
 
 /// What `write_planned` did: files written (name, summary, the text written, which may hold
@@ -674,6 +697,10 @@ pub fn write_planned(plan: Planned) -> Written {
 /// `theirs_newer(ours, theirs)`.
 pub fn write_planned_with(plan: Planned, theirs_newer: &dyn Fn(&str, &str) -> bool) -> Written {
     let mut done = Written::default();
+    if plan.place.left() {
+        done.removed = plan.gone.into_iter().map(|(_, name)| name).collect();
+        return done;
+    }
     let _ = std::fs::create_dir_all(&plan.dir);
     let changed_on_disk = |name: &str, known: Option<u64>| -> Option<String> {
         let text = std::fs::read_to_string(plan.dir.join(name)).ok()?;
@@ -727,6 +754,59 @@ pub struct Files {
     summaries: HashMap<String, u64>,
 }
 
+/// What a copy knew of a place's files at one time.
+pub struct Known {
+    place: Place,
+    dir: Option<PathBuf>,
+    files: HashMap<String, u64>,
+}
+
+/// A file that is not as this copy knew it: its text now (None: it is gone).
+pub struct Found {
+    name: String,
+    known: Option<u64>,
+    text: Option<String>,
+}
+
+impl Found {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Which files (`only` these, or all) another computer changed since `known`. This reads the
+/// disk, a network share often, so it is for a thread of its own with nothing locked.
+pub fn changed_since(known: &Known, only: Option<&std::collections::BTreeSet<String>>) -> Vec<Found> {
+    use rayon::prelude::*;
+    let Some(dir) = &known.dir else { return Vec::new() };
+    let names: std::collections::BTreeSet<String> = match only {
+        Some(names) => names.clone(),
+        None => {
+            let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+            let there = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tsv"));
+            there.chain(known.files.keys().cloned()).collect()
+        }
+    };
+    let found: Vec<Found> = names
+        .into_par_iter()
+        .filter_map(|name| {
+            let before = known.files.get(&name).copied();
+            let text = match std::fs::read_to_string(dir.join(&name)) {
+                Ok(text) if before == Some(fnv(&text)) => return None,
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && before.is_some() => None,
+                Err(_) => return None,
+            };
+            Some(Found { name, known: before, text })
+        })
+        .collect();
+    // (Files gone because the whole place is out of reach are not gone.)
+    if known.place.left() {
+        return Vec::new();
+    }
+    found
+}
+
 impl Files {
     pub fn new(kind: &str) -> Self {
         let place = Place { photos: None, data: root().unwrap_or_default() };
@@ -769,20 +849,40 @@ impl Files {
         (self.known.get(name) != Some(&fnv(&text))).then_some(text)
     }
 
-    /// Read one file again (another computer changed it); None if it is gone.
-    pub fn reload(&mut self, name: &str) -> Option<String> {
-        let dir = self.dir.clone()?;
-        match std::fs::read_to_string(dir.join(name)) {
-            Ok(text) => {
-                self.remember(name, &text);
-                Some(text)
-            }
-            Err(_) => {
-                self.known.remove(name);
-                self.base.remove(name);
-                None
+    /// What this copy knows of these files now (see `changed_since`).
+    pub fn known(&self) -> Known {
+        Known { place: self.place.clone(), dir: self.dir.clone(), files: self.known.clone() }
+    }
+
+    /// Take in a file found by `changed_since`: its text, or None for one that is gone. Nothing
+    /// when this copy wrote it itself meanwhile.
+    pub fn take(&mut self, found: Found) -> Option<Option<String>> {
+        let Found { name, known, mut text } = found;
+        if self.known.get(&name).copied() != known {
+            text = Some(self.changed_on_disk(&name)?);
+        }
+        match &text {
+            Some(t) => self.remember(&name, t),
+            None => {
+                self.known.remove(&name);
+                self.base.remove(&name);
+                self.summaries.remove(&name);
             }
         }
+        Some(text)
+    }
+
+    /// Note what `folder`'s file holds now, if there is one here.
+    pub fn set_summary(&mut self, folder: &Path, hash: u64) {
+        let name = self.place.file_name(folder);
+        if self.known.contains_key(&name) {
+            self.summaries.insert(name, hash);
+        }
+    }
+
+    /// Whether `folder` holds something not written yet.
+    pub fn unsaved(&self, folder: &Path, hash: u64) -> bool {
+        self.summaries.get(&self.place.file_name(folder)) != Some(&hash)
     }
 
     /// The first half of `save_folders`, with no reading or writing of files: what to write
@@ -847,6 +947,9 @@ impl Files {
     pub fn save_folders(&mut self, summaries: &HashMap<PathBuf, u64>, text: impl Fn(&Path) -> String) -> Vec<String> {
         let mut merged = Vec::new();
         let Some(dir) = self.dir.clone() else { return merged };
+        if self.place.left() {
+            return merged;
+        }
         let _ = std::fs::create_dir_all(&dir);
         let mut wanted = std::collections::HashSet::new();
         for (folder, hash) in summaries {
@@ -975,6 +1078,33 @@ mod tests {
         assert_eq!(win.folder("2025/01"), a);
         assert!(win.holds(&a));
         assert!(!win.holds(Path::new(r"O:\Photo WIP")));
+    }
+
+    #[test]
+    fn a_shared_library_that_moved_leaves_nothing_in_its_old_place() {
+        let base = std::env::temp_dir().join(format!("develop-moved-{}", std::process::id()));
+        let (old, new) = (base.join("Old"), base.join("New"));
+        std::fs::create_dir_all(&old).unwrap();
+        make_shared(&old).unwrap();
+        let place = Place { data: old.join(SHARED_DIR), photos: Some(old.clone()) };
+        let plan = |name: &str| Planned {
+            dir: place.data.join("faces"),
+            place: place.clone(),
+            kind: "faces".into(),
+            write: vec![PlannedFile { name: name.into(), body: "x\n".into(), hash: Some(1), known: None, base: None }],
+            gone: vec![(None, "gone.tsv".into())],
+        };
+        // While it is there, it is written.
+        assert_eq!(write_planned(plan("a.tsv")).wrote.len(), 1);
+        std::fs::rename(&old, &new).unwrap();
+        // Once it has moved: nothing is, and the files no longer needed are forgotten.
+        let done = write_planned(plan("b.tsv"));
+        assert!(done.wrote.is_empty());
+        assert_eq!(done.removed, ["gone.tsv"]);
+        assert!(!claim(&place, &old.join("City")));
+        assert!(!old.exists());
+        assert!(new.join(SHARED_DIR).join("faces").join("a.tsv").is_file());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

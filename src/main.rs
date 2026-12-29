@@ -6321,7 +6321,7 @@ impl App {
                         .horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if shared {
-                                    ui::button(ui, "Shared \u{2713}", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), None)
+                                    ui::button(ui, "Shared", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), Some(ui::Icon::Check))
                                         .on_hover_text("Shared with the other computers that have this folder in their library. Right-click the name to stop sharing.");
                                 } else if !stopped_here {
                                     share_clicked = ui::button(ui, "Share", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), None)
@@ -7030,6 +7030,7 @@ impl App {
                 // Save any edit not written yet, and let go of the folder (its change watcher, the
                 // filmstrip) so it can be renamed.
                 self.store.flush(true);
+                self.library.save_progress();
                 if self.filmstrip.dir().is_some_and(|d| mover::relocated(d, &plan.from, &plan.from).is_some()) {
                     self.filmstrip.set_folder(plan.from.parent());
                 }
@@ -7923,11 +7924,11 @@ impl App {
                     let shown: std::collections::HashSet<PathBuf> = doubts.iter().map(|d| d.photo.clone()).collect();
                     let picked: std::collections::HashSet<PathBuf> = self.person_selected.iter().filter(|p| shown.contains(*p)).cloned().collect();
                     let (label, tip, which) = if picked.is_empty() {
-                        (format!("\u{2713} The rest are {first}"), format!("All {} faces left here are {first}: they won't come up to check again. (Take the wrong ones out with \u{d7} first.)", shown.len()), shown)
+                        (format!("The rest are {first}"), format!("All {} faces left here are {first}: they won't come up to check again. (Take the wrong ones out with \u{d7} first.)", shown.len()), shown)
                     } else {
-                        (format!("\u{2713} These {} are {first}", picked.len()), format!("The picked faces are {first}: they won't come up to check again"), picked)
+                        (format!("These {} are {first}", picked.len()), format!("The picked faces are {first}: they won't come up to check again"), picked)
                     };
-                    if ui::button(ui, &label, egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(11.5), None).on_hover_text(tip).clicked() {
+                    if ui::button(ui, &label, egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(11.5), Some(ui::Icon::Check)).on_hover_text(tip).clicked() {
                         confirm_sure = Some(which);
                     }
                 }
@@ -9771,8 +9772,8 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&open)) && self.loading.is_none() {
             self.open_dialog(ctx);
         }
-        // Undo / redo on the open photo (text fields keep their own while typing).
-        if !ctx.wants_keyboard_input() && self.loading.is_none() {
+        // Undo / redo on the open photo, when it can be seen (text fields keep their own while typing).
+        if !ctx.wants_keyboard_input() && self.loading.is_none() && self.open_photo_in_sight() {
             let redo_shift = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
             let redo_y = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
             let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -9805,6 +9806,7 @@ impl App {
         }
         // Library: keep the index fresh, and search it when the filmstrip asks.
         if self.remember {
+            freeze::step("library");
             self.library.tick(ctx);
             let indexing = self.library.status().0;
             if self.library_was_indexing && !indexing || self.library.take_late() {

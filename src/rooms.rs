@@ -59,6 +59,18 @@ impl App {
         self.remember && self.room == Room::Choose
     }
 
+    /// Whether the open photo can be seen: always in Edit; in Choose, not behind a person's page
+    /// or everyone found, nor when the folder, search or filter showing doesn't have it.
+    pub fn open_photo_in_sight(&self) -> bool {
+        if !self.choosing() {
+            return true;
+        }
+        if self.person_view.is_some() || self.people_page {
+            return false;
+        }
+        self.one_photo || self.loaded.as_ref().is_some_and(|l| self.filmstrip.in_sight(&l.path, &self.store))
+    }
+
     /// Go to `room`. Tools are left as Done leaves them; a person's page is kept to come back to.
     pub fn go_to(&mut self, room: Room) {
         match room {

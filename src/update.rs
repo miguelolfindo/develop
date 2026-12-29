@@ -351,7 +351,7 @@ mod shared {
              for ($i = 0; $i -lt 40 -and (& $own); $i++) {{ Start-Sleep -Milliseconds 250 }}; \
              Copy-Item -Path (Join-Path $new '*') -Destination $dir -Recurse -Force; \
              $key = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Develop'; \
-             if (Test-Path $key) {{ Set-ItemProperty $key -Name DisplayVersion -Value '{version}' }} \
+             if (([string](Get-ItemProperty $key -ErrorAction SilentlyContinue).UninstallString).Trim('\"').StartsWith($dir + '\\', 'OrdinalIgnoreCase')) {{ Set-ItemProperty $key -Name DisplayVersion -Value '{version}' }} \
              }} finally {{ Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }}",
             dir = quoted(dir),
             package = quoted(package),

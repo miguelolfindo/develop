@@ -1228,7 +1228,7 @@ other photos leaves removals out.
 
 - **Undo** and **Redo**: **Ctrl+Z**, and **Ctrl+Shift+Z** or **Ctrl+Y** (Cmd on a Mac), or the
   buttons under the photo. Each photo has its own history while Develop is open; one
-  slider drag is one step.
+  slider drag is one step. In Choose, the keys work only while the open photo can be seen.
 - **Reset** (under the photo): the whole edit back to Develop's defaults: every slider, the profile, white balance (as
   shot), crop and angle, perspective (Transform), tone curve, color mixer, black and white,
   sharpening, lens correction, masks and retouching. Undo brings it back. Versions and the rating are kept.

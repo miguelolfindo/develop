@@ -456,6 +456,7 @@ pub enum Icon {
     HalfCircle,
     Sparkle,
     Stack,
+    Check,
 }
 
 /// Points along an arc; angles in radians, clockwise from the positive x axis (screen y down).
@@ -582,6 +583,9 @@ pub fn draw_icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32
                 vec![egui::pos2(l, t), egui::pos2(l + tab * 0.8, t), egui::pos2(l + tab, t + lip), egui::pos2(rt, t + lip), egui::pos2(rt, b), egui::pos2(l, b)],
                 Stroke::new(1.2_f32, color),
             ));
+        }
+        Icon::Check => {
+            painter.add(Shape::line(vec![c + egui::vec2(-r * 0.7, 0.0), c + egui::vec2(-r * 0.2, r * 0.5), c + egui::vec2(r * 0.75, -r * 0.55)], stroke));
         }
         Icon::ChevronDown => {
             painter.add(Shape::line(vec![c + egui::vec2(-r * 0.7, -r * 0.35), c + egui::vec2(0.0, r * 0.35), c + egui::vec2(r * 0.7, -r * 0.35)], stroke));
