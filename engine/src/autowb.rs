@@ -232,7 +232,7 @@ fn solve_with(start_kelvin: f32, start_tint: f32, skin_only: bool, mut probe: im
             let after = skin_probe(&mut probe, k, start_tint, &mut shift, &mut renders);
             if let Some(s) = after.skin {
                 if s.saturation > target + 0.12 {
-                    check.push(format!("skin is still strongly coloured ({:.2}) where it starts turning pink: very saturated light", s.saturation));
+                    check.push(format!("skin is still strongly colored ({:.2}) where it starts turning pink: very saturated light", s.saturation));
                 }
             }
             if plain.neutral_share < 1.0 && before.skin.map_or(0, |s| s.faces) <= 1 {
@@ -250,11 +250,11 @@ fn solve_with(start_kelvin: f32, start_tint: f32, skin_only: bool, mut probe: im
         }
         if skin.off < PINK_LIMIT - 10.0 || skin.off > 20.0 {
             check.push(format!(
-                "the faces are lit by strongly coloured light (skin {:+.0} degrees off its line), which white balance cannot make natural; left as it was",
+                "the faces are lit by strongly colored light (skin {:+.0} degrees off its line), which white balance cannot make natural; left as it was",
                 skin.off
             ));
         } else {
-            check.push("skin could not be brought to a natural colour; left as it was".into());
+            check.push("skin could not be brought to a natural color; left as it was".into());
         }
         return Outcome { kelvin: start_kelvin, tint: start_tint, method: Method::Unchanged, before, after: before, check, renders };
     }
@@ -323,7 +323,7 @@ fn neutral(start_kelvin: f32, start_tint: f32, probe: &mut impl FnMut(f32, f32, 
         p = probe(k, t, 0.0);
         renders += 1;
         if p.neutral_share < 0.5 {
-            check.push("the neutral areas faded while correcting: a strongly coloured scene".into());
+            check.push("the neutral areas faded while correcting: a strongly colored scene".into());
             break;
         }
     }
@@ -443,7 +443,7 @@ mod tests {
         let out = solve(5380.0, 0.0, probe);
         assert_eq!(out.method, Method::Unchanged);
         assert_eq!(out.kelvin, 5380.0);
-        assert!(out.check.iter().any(|c| c.contains("strongly coloured light")), "{:?}", out.check);
+        assert!(out.check.iter().any(|c| c.contains("strongly colored light")), "{:?}", out.check);
     }
 
     #[test]

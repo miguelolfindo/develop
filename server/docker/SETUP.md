@@ -9,6 +9,9 @@ Your photos are only ever **read**. The server writes only into its own data fol
 the one place you choose for photos sent from your phone or computer: an upload folder or, if you
 prefer, your library itself. There it only adds photos, and never changes, replaces or removes any.
 
+Not sure whether you need it? The user guide has [examples of when it helps](../../docs/USER-GUIDE.md#when-develop-server-helps),
+such as a week away with your photos at home.
+
 No file server? Develop on your Windows computer or Mac can run the same server: in Develop, open
 Settings, **Phones**. Nothing below is needed then. See the
 [user guide](../../docs/USER-GUIDE.md#your-phone-without-a-file-server).
@@ -20,7 +23,7 @@ You need the **Container Manager** app, from Package Center.
 1. **Download it.** Open Container Manager, go to **Registry**, search for `develop-server`,
    select it and press **Download** (choose the `latest` tag).
 2. **Start it.** Go to **Image**, select `develop-server` and press **Run**.
-   - **Container name:** `develop-server`. Tick **Enable auto-restart**.
+   - **Container name:** `develop-server`. Check **Enable auto-restart**.
    - **Network:** choose **Use the same network as Docker Host** (or "host"). Computers at home
      need this to find the server.
    - **Volume settings:** add three kinds of folder now. Container Manager may not let you
@@ -48,14 +51,14 @@ You need the **Container Manager** app, from Package Center.
 
 The page shows how the copies are doing, the photos that arrived last and your folders with a
 picture from each. It loads nothing from the internet. Anyone on your home network can open it,
-as they can to pair a phone, and sees those pictures; folders you untick show none. Folders are
+as they can to pair a phone, and sees those pictures; folders you uncheck show none. Folders are
 counted in the background when you open the page, at most once a day.
 
 From that page you can:
 
 - **Choose the photo folders** your phone shows. Until you do, it shows everything you gave the
-  server. Once you have ticked folders, phones see only those: a folder you add later stays off
-  your phones until you tick it. Only you change the ticks; a computer that helps the server doesn't.
+  server. Once you have checked folders, phones see only those: a folder you add later stays off
+  your phones until you check it. Only you change the checks; a computer that helps the server doesn't.
 - **Pair your phone:** press "Make a code" and type the code into Develop on your phone.
 - **Pause** making copies, if you need the file server for something else, or pause one computer
   so only that one stops helping. The photo it was on goes to another machine at once. Quick
@@ -68,7 +71,7 @@ From that page you can:
   keywords").
 - **Turn on Tailscale**, to use your photos away from home if you have no VPN (see "Remote access").
 
-If something goes wrong with a photo, the server skips it and carries on with the others; the page
+If something goes wrong with a photo, the server skips it and continues with the others; the page
 lists the photos that couldn't be prepared, and why. A photo held by a computer that never finishes
 goes to another, and if the server's own work hangs, it starts it over by itself. Only when that
 didn't help does the page show **Restart preparing photos**. It skips the photo the server is stuck
@@ -104,9 +107,9 @@ folders under **Volume settings**. If yours doesn't, create the container again:
    any edits made on your phone are taken into your library. Without a data folder, a new
    container starts fresh: phones need a new code, and the copies are made again.
 3. Stop and delete the container, then run the image again as in "Set up" above, with the same
-   folders plus the new one. With the same data folder, everything carries on as before.
+   folders plus the new one. With the same data folder, everything continues as before.
 
-New photo folders show on the server's page to tick.
+New photo folders show on the server's page to check.
 
 ## Uploads
 
@@ -129,7 +132,7 @@ example `{year}/{month} Ana`. The page lists the devices that have one.
 Whichever you choose, the server only adds photos and never changes, replaces or removes any:
 
 - A photo that is already there is skipped. Filed into your library, that means anywhere in it, also
-  under another name or in another folder. Folders you unticked on the page aren't looked in. On
+  under another name or in another folder. Folders you unchecked on the page aren't looked in. On
   the first day, while the server is still reading a large library for the first time, it may miss some.
 - A different photo with the same name is saved as "name (2)". A raw and its JPEG get the same number.
 - Photos with no date are not sent, or go into a folder you choose under **Filing…**.
@@ -151,7 +154,7 @@ There you also choose how sure a word has to be, and can use your own list of wo
 
 Your computers do the looking while Develop is open on them. When none has for ten minutes, the server does
 it itself: one photo at a time, only while the machine isn't busy (or as you chose under **Work this machine
-does**), with about 1 GB of memory while it looks and none afterwards. If less than 1.2 GB is free, it leaves the
+does**), with about 1 GB of memory while it looks and none afterward. If less than 1.2 GB is free, it leaves the
 looking to your computers and the page says so.
 
 ## Remote access

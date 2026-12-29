@@ -212,6 +212,8 @@ impl Shared {
 pub struct ImageRenderer {
     shared: std::sync::Arc<Shared>,
     uniform_buf: wgpu::Buffer,
+    /// The photo with its smaller copies.
+    image: wgpu::Texture,
     image_view: wgpu::TextureView,
     hue_sat_view: wgpu::TextureView,
     look_view: wgpu::TextureView,
@@ -308,6 +310,65 @@ struct ExportTile {
 }
 
 /// Wait until the GPU is done with `buffer` and it can be read; false when it can't be.
+struct OnCard<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    image: &'a wgpu::Texture,
+}
+
+impl OnCard<'_> {
+    fn part(&self, level: usize, [x, y, w, h]: crate::remove::Area) -> (wgpu::ImageCopyTexture<'_>, wgpu::Extent3d) {
+        let place = wgpu::ImageCopyTexture { texture: self.image, mip_level: level as u32, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All };
+        (place, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 })
+    }
+}
+
+/// How many rows go to or from the graphics card at once, so that the memory it takes stays small.
+const ROWS: u32 = 512;
+
+impl crate::remove::Levels for OnCard<'_> {
+    fn sizes(&self) -> Vec<(u32, u32)> {
+        (0..self.image.mip_level_count()).map(|l| ((self.image.width() >> l).max(1), (self.image.height() >> l).max(1))).collect()
+    }
+
+    fn read(&self, level: usize, [x, y, w, h]: crate::remove::Area) -> Result<Vec<u16>, String> {
+        let row = (w * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for start in (0..h).step_by(ROWS as usize) {
+            let rows = ROWS.min(h - start);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("part of the photo"),
+                size: row as u64 * rows as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let (from, size) = self.part(level, [x, y + start, w, rows]);
+            encoder.copy_texture_to_buffer(from, wgpu::ImageCopyBuffer { buffer: &buffer, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) } }, size);
+            self.queue.submit(Some(encoder.finish()));
+            if !wait_mapped(self.device, &buffer) {
+                return Err("The graphics card could not hand the photo back.".into());
+            }
+            let data = buffer.slice(..).get_mapped_range();
+            for r in data.chunks_exact(row as usize) {
+                out.extend_from_slice(bytemuck::cast_slice(&r[..w as usize * 8]));
+            }
+        }
+        Ok(out)
+    }
+
+    fn write(&mut self, level: usize, [x, y, w, h]: crate::remove::Area, rgba: &[u16]) {
+        let row = w as usize * 4;
+        for start in (0..h).step_by(ROWS as usize) {
+            let rows = ROWS.min(h - start);
+            let (to, size) = self.part(level, [x, y + start, w, rows]);
+            let part = &rgba[start as usize * row..(start + rows) as usize * row];
+            self.queue.write_texture(to, bytemuck::cast_slice(part), wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) }, size);
+            self.queue.submit(std::iter::empty());
+        }
+    }
+}
+
 fn wait_mapped(device: &wgpu::Device, buffer: &wgpu::Buffer) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
@@ -448,7 +509,8 @@ impl ImageRenderer {
         });
 
         // 1-texel placeholders so the bind group is always valid.
-        let image_view = Self::create_image(device, 1, 1, 1).create_view(&Default::default());
+        let image = Self::create_image(device, 1, 1, 1);
+        let image_view = image.create_view(&Default::default());
         let one_texel = [0u16; 4];
         let hue_sat_view = Self::upload_lut(device, queue, wgpu::TextureDimension::D3, [1, 1, 1], &one_texel);
         let look_view = Self::upload_lut(device, queue, wgpu::TextureDimension::D3, [1, 1, 1], &one_texel);
@@ -488,6 +550,7 @@ impl ImageRenderer {
             shader_encodes_srgb: !shared.target_format.is_srgb(),
             shared,
             uniform_buf,
+            image,
             image_view,
             hue_sat_view,
             look_view,
@@ -542,7 +605,8 @@ impl ImageRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            // (Read back by Remove, see `levels`.)
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
     }
@@ -834,7 +898,13 @@ impl ImageRenderer {
         }
 
         self.image_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.image = texture;
         self.rebuild_bind_group(device);
+    }
+
+    /// The photo as it is on the graphics card, to read and change parts of it (see `remove`).
+    pub fn levels<'a>(&'a self, device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> impl crate::remove::Levels + 'a {
+        OnCard { device, queue, image: &self.image }
     }
 
     /// Upload a profile's lookup tables. Cheap (a few hundred kilobytes at most), so it is

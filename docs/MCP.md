@@ -12,7 +12,7 @@ which folders to point it at.
 
 **Every AI request becomes its own version.** Develop enforces this itself, whatever the AI is
 told (see [AI versions](#ai-versions)): your edit is kept, the AI's result is saved as one
-clearly labelled new version per photo per request, and versions you made are never changed
+clearly labeled new version per photo per request, and versions you made are never changed
 or removed.
 
 - [How it works](#how-it-works)
@@ -44,7 +44,7 @@ Where the program is:
 - **macOS:** `/Applications/Develop.app/Contents/MacOS/develop`
 
 You do not need to start anything by hand for the first kind: the AI app starts Develop when it
-needs it and stops it afterwards. Develop itself can be open or closed meanwhile. If it is open
+needs it and stops it afterward. Develop itself can be open or closed meanwhile. If it is open
 on the same folder, you see the assistant's work as it happens: its ratings and versions appear
 in the filmstrip, and the photo you have open updates when the assistant edits it (Undo goes
 back). Edits you make in Develop meanwhile are read by the server before it changes that photo,
@@ -262,7 +262,7 @@ layout most of them share:
 **Reaching it from outside your computer.** The server only accepts connections from this
 computer. To let a cloud service reach it you need a tunnel or reverse proxy you control
 (for example Cloudflare Tunnel, Tailscale Funnel, ngrok or a proxy on your own server) that
-forwards HTTPS to `127.0.0.1:8765`. Keep the token secret: whoever has it can change your
+forward HTTPS to `127.0.0.1:8765`. Keep the token secret: whoever has it can change your
 edits and export your photos. Stop the server (Ctrl+C) when you are done.
 
 **Services that cannot send a token.** Some web assistants only connect to MCP servers that
@@ -303,16 +303,16 @@ which returns an image.
 | `set_settings` | Change some settings on one or more photos; anything not named stays as it is | `path`/`paths`, `settings`, `new_version` |
 | `reset_settings` | Back to Develop's defaults (ratings and versions are kept) | `path`/`paths` |
 | `list_presets` | The user's develop presets, with their settings | |
-| `apply_preset` | Apply a preset (tone, presence, colour, curve, mixer, detail, profile; white balance if the preset has it) | `preset`, `path`/`paths`, `new_version` |
+| `apply_preset` | Apply a preset (tone, presence, color, curve, mixer, detail, profile; white balance if the preset has it) | `preset`, `path`/`paths`, `new_version` |
 | `save_preset` | Save a photo's look as a preset | `path`, `name`, `white_balance` |
 | `set_rating` | Star rating, 0 removes it | `path`/`paths`, `stars` |
 | `list_versions` | A photo's saved versions | `path` |
 | `save_version` | Save the photo's current edit as a version (named `AI · <name>`) | `path`, `name` (optional) |
 | `restore_version` | Make a saved version the current edit (itself saved as an AI version) | `path`, `name` |
-| `check_photo` | Render the photo with its edit and measure it: histogram, clipping, contrast, colour cast, colours, sharpness, plus plain-language notes | `path`, `long_edge` (256-2000, default 800) |
-| `check_photos` | Measure many photos at once and return one short row per photo: when it was taken, rating, edited, sharpness (`detail`), mean brightness, clipping and the colour cast in neutral areas; with `focus: true`, also the full-size focus measurement. Up to `count` photos per call; call again with `next_start` until it is null | `folder` or `paths`, `start` (default 0), `count` (1-60, default 30), `long_edge` (256-2000, default 512), `focus` (default false) |
+| `check_photo` | Render the photo with its edit and measure it: histogram, clipping, contrast, color cast, colors, sharpness, plus plain-language notes | `path`, `long_edge` (256-2000, default 800) |
+| `check_photos` | Measure many photos at once and return one short row per photo: when it was taken, rating, edited, sharpness (`detail`), mean brightness, clipping and the color cast in neutral areas; with `focus: true`, also the full-size focus measurement. Up to `count` photos per call; call again with `next_start` until it is null | `folder` or `paths`, `start` (default 0), `count` (1-60, default 30), `long_edge` (256-2000, default 512), `focus` (default false) |
 | `cull_photos` | Quick rating: one more star on top of the photo's stars for each given check it passes (focus, exposure, eyes, burst, edge), at most 5; each check counts once per photo. Reports first; `apply: true` adds the stars; `remove_quick_stars: true` takes off only Quick rating's stars. A large folder takes several calls while it measures (status `measuring`); measurements are kept | `folder` or `paths`, `checks` (default focus and burst), `strictness` (relaxed, normal, strict), `apply` (default false), `remove_quick_stars` |
-| `auto_white_balance` | Let Develop set the white balance itself, as the **Auto** button does: from the neutral areas when enough of the picture is grey or white, else from skin when there are faces (firelight, tungsten); temperature (and tint) only, never exposure. Saved in the photo's AI version. With `from: "skin"` it does what the **Skin** button does instead: goes by the faces only, temperature for skin colour strength and tint for skin hue. Returns per photo the temperature, tint, the method, readings before and after, and a `check` note when worth a look. About a second per photo, four at a time | `paths` (or `path`), `from` (`auto` or `skin`, default `auto`) |
+| `auto_white_balance` | Let Develop set the white balance itself, as the **Auto** button does: from the neutral areas when enough of the picture is gray or white, else from skin when there are faces (firelight, tungsten); temperature (and tint) only, never exposure. Saved in the photo's AI version. With `from: "skin"` it does what the **Skin** button does instead: goes by the faces only, temperature for skin color strength and tint for skin hue. Returns per photo the temperature, tint, the method, readings before and after, and a `check` note when worth a look. About a second per photo, four at a time | `paths` (or `path`), `from` (`auto` or `skin`, default `auto`) |
 | `check_focus` | Measure focus on the full-size photo and return a 100% crop (512 x 512 px) of its sharpest area | `path`, `include_crop` (default true) |
 | `render_preview` | Render the photo with its edit and return the picture | `path`, `long_edge` (256-3000, default 1024) |
 | `export` | Write JPEG, PNG or TIFF files with each photo's edit | `path`/`paths`, `folder`, `format`, `long_edge`, `quality` |
@@ -391,16 +391,16 @@ brought inside it.
 | `sharpening` | 0 to 150 | Default 40 |
 | `sharpen_radius` | 0.5 to 3 | Pixels, default 1 |
 | `sharpen_detail`, `sharpen_masking` | 0 to 100 | Defaults 25 and 0 |
-| `noise_luminance`, `noise_color` | 0 to 100 | Noise Reduction (any photo, JPEGs included): grain in brightness, and colour blotches. Scaled to each photo's own measured noise, so a value does a similar job on any photo; 25 is enough `noise_color` for most. Default 0 (off) |
+| `noise_luminance`, `noise_color` | 0 to 100 | Noise Reduction (any photo, JPEGs included): grain in brightness, and color blotches. Scaled to each photo's own measured noise, so a value does a similar job on any photo; 25 is enough `noise_color` for most. Default 0 (off) |
 | `noise_luminance_detail`, `noise_luminance_contrast` | 0 to 100 | Defaults 50 and 0; act only when `noise_luminance` is above 0 |
 | `noise_color_detail`, `noise_color_smoothness` | 0 to 100 | Defaults 50 and 50; act only when `noise_color` is above 0 |
-| `profile` | name | `Develop` (its own colour), `Standard` (earlier built-in colour), `Linear`, an installed camera profile by its name in Develop, or `Default`: what Develop opens new photos with, `Develop` for nearly all raws. An empty name means the default of versions before 0.5.5 |
-| `shadow_fade` | 0 to 100 | With the `Develop` profile only: how much colour very dark tones lose. Default 100 |
+| `profile` | name | `Develop` (its own color), `Standard` (earlier built-in color), `Linear`, an installed camera profile by its name in Develop, or `Default`: what Develop opens new photos with, `Develop` for nearly all raws. An empty name means the default of versions before 0.5.5 |
+| `shadow_fade` | 0 to 100 | With the `Develop` profile only: how much color very dark tones lose. Default 100 |
 | `curve` | list of `[x, y]` | Tone curve points, 0 to 1, e.g. `[[0,0],[0.5,0.56],[1,1]]` lifts the midtones |
 | `curve_highlights`, `curve_lights`, `curve_darks`, `curve_shadows` | -100 to 100 | The tone curve's regions |
-| `hsl_hue`, `hsl_saturation`, `hsl_luminance` | -100 to 100 per colour | Objects keyed by `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple`, `magenta` |
+| `hsl_hue`, `hsl_saturation`, `hsl_luminance` | -100 to 100 per color | Objects keyed by `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple`, `magenta` |
 | `black_and_white` | true / false | |
-| `mono_mix` | -100 to 100 per colour | How bright each colour becomes in black & white (same keys as above) |
+| `mono_mix` | -100 to 100 per color | How bright each color becomes in black & white (same keys as above) |
 | `crop` | `[left, top, right, bottom]` | 0 to 1 on the photo as stored |
 | `straighten` | -45 to 45 | Degrees |
 | `perspective_vertical`, `perspective_horizontal` | -100 to 100 | Transform: tilt the photo forward or back (negative when buildings lean in at the top), or turn it left or right |
@@ -413,7 +413,7 @@ brought inside it.
 `masks` (the names of the photo's masks: sliders for parts of the photo, painted or drawn as a
 gradient or round area, Dodge and Burn included) and `ai_denoise`. Those, healing and masks themselves, are changed in the app.
 So are the **Auto** looks (Neutral, Portrait, Punchy, De-log): they set the same tone, white balance,
-colour and detail sliders listed here (and AI denoise on a noisy raw), so their values show up in `get_settings`.
+color and detail sliders listed here (and AI denoise on a noisy raw), so their values show up in `get_settings`.
 De-log can also add a tone curve, which is changed in the app.
 
 ## Checking an edit with numbers
@@ -430,12 +430,12 @@ and returns, on the 0-255 levels of the finished picture:
 | `clipping_percent` | Pure white (all channels at maximum), any channel at maximum, per channel, pure black |
 | `zones_percent` | Share of deep shadows, shadows, midtones, highlights and the brightest tones |
 | `contrast` | Standard deviation of brightness, and the p5 to p95 range |
-| `skin` | Skin tone of the faces in the photo (found with a small face detector), measured as if the faces were at 20% brightness (Develop shifts exposure for the measurement only; the edit is not changed): `saturation` (about 0.36 looks natural; higher is too warm), `off_skin_line_deg` (hue against the skin line on Develop's vectorscope; below about -6 is too pink or cool), `faces`, and a plain `reading`. For white balance where nothing in the photo is grey or white, such as firelight and tungsten. No face, no reading |
+| `skin` | Skin tone of the faces in the photo (found with a small face detector), measured as if the faces were at 20% brightness (Develop shifts exposure for the measurement only; the edit is not changed): `saturation` (about 0.36 looks natural; higher is too warm), `off_skin_line_deg` (hue against the skin line on Develop's vectorscope; below about -6 is too pink or cool), `faces`, and a plain `reading`. For white balance where nothing in the photo is gray or white, such as firelight and tungsten. No face, no reading |
 | `white_balance` | The photo's own `as_shot_temperature`, the `temperature_now` in use, and `temperature_stated`: whether the file states its white balance (true for camera raws; false for JPEG, HEIC and other finished pictures, whose kelvin values are only a starting point) |
-| `neutral_areas` | Colour cast measured on low-colour areas: `blue_minus_red_half` (too cool if positive) and `green_minus_magenta` (too green if positive); within about ±2.5 is neutral |
-| `whole_picture_balance` | The same over all mid-tones, a rough backup when there are no grey areas |
-| `saturation` | Average saturation, and how much is very strongly coloured |
-| `colours` | For each Color Mixer colour: share of the picture, average saturation and brightness |
+| `neutral_areas` | Color cast measured on low-color areas: `blue_minus_red_half` (too cool if positive) and `green_minus_magenta` (too green if positive); within about ±2.5 is neutral |
+| `whole_picture_balance` | The same over all mid-tones, a rough backup when there are no gray areas |
+| `saturation` | Average saturation, and how much is very strongly colored |
+| `colours` | For each Color Mixer color: share of the picture, average saturation and brightness |
 | `brightness_grid_3x3` | Average brightness of nine areas (rows top to bottom): sky versus ground, dark corners |
 | `detail` | Average local contrast: compare photos at the same size for focus, or before and after sharpening |
 | `settings_summary` | The main settings of the edit, in one line |
@@ -447,8 +447,8 @@ white balance, the notes read:
 ```
 20.54% of the picture is pure white (blown out). Unless that is the sun, a lamp or a
 reflection, lower Highlights or Whites.
-14.06% more has one colour channel at maximum (bright colours clipping). Lower Highlights,
-or Saturation / Vibrance if colours are strong.
+14.06% more has one color channel at maximum (bright colors clipping). Lower Highlights,
+or Saturation / Vibrance if colors are strong.
 Too few neutral areas to measure the white balance directly, but the whole picture leans
 blue by 35 levels on average: probably too cool, raise Temperature.
 ```
@@ -470,7 +470,7 @@ A good loop: `check_photo` before an edit, change one or two settings with `set_
 ### Many photos: check_photos
 
 A full `check_photo` report is a few thousand characters. For a whole folder (culling for focus,
-finding colour casts across a shoot), use `check_photos` instead: it measures up to 60 photos per
+finding color casts across a shoot), use `check_photos` instead: it measures up to 60 photos per
 call (30 by default, four at a time) and returns one row each, in a fraction of the space, so a
 model with a small context does not run out of room. A call stops starting new measurements after
 about 35 seconds, so it returns before most assistants' tool timeout, and may return fewer photos
@@ -479,7 +479,7 @@ than `count`. Each response has `columns`, `rows`, `total` and `next_start`; cal
 taken by the camera's clock, so an assistant can tell a burst (frames seconds apart) from
 separate shots of a similar scene.
 `detail` is only comparable between photos of the same scene rendered at the same size, so compare
-neighbouring frames. Then use `check_photo` on the few photos you are going to edit.
+neighboring frames. Then use `check_photo` on the few photos you are going to edit.
 
 ### Focus: check_focus, and check_photos with focus
 
@@ -502,8 +502,8 @@ that it looks sharp. `check_photos` with `focus: true` adds `focus_sharpest_edge
 `focus_median_edge_px` and `focus_sharpest_at` to every row; it is slower (about 1-2 seconds per
 photo), so use it when culling for focus.
 
-The numbers are a guide, best for comparing frames of the same scene (a burst, neighbouring
-shots): a frame clearly softer than its neighbours missed focus or moved. They are measured on the
+The numbers are a guide, best for comparing frames of the same scene (a burst, neighboring
+shots): a frame clearly softer than its neighbors missed focus or moved. They are measured on the
 photo as edited, so sharpening, texture and clarity make edges steeper, and very noisy photos read
 less reliably.
 
@@ -544,7 +544,7 @@ For people and for assistants:
 2. **Look (or measure) before you batch.** Change one photo, check it with `render_preview` or
    `check_photo`, and only then apply the same settings (or a preset) to the rest.
 3. **Change a few things at a time,** in Develop's order: white balance, exposure, contrast and the
-   tone sliders, presence, then colour. Small steps are easier to judge.
+   tone sliders, presence, then color. Small steps are easier to judge.
 4. **Use presets for consistency.** Save the finished look of one photo with `save_preset`, then
    `apply_preset` to the series. Presets leave crop, rotation and retouching alone.
 5. **Match a series by white balance first.** Give every photo shot in the same light the same
@@ -574,7 +574,7 @@ For people and for assistants:
 - **No network access by default.** `--mcp` talks only to the app that started it. `--mcp-http`
   listens on this computer only and refuses requests without the token.
 - **Undo:** Develop's Undo does not cover changes made through MCP while the photo was closed.
-  Every such change is a labelled version instead, and your own edit is kept as `Before AI · ...`.
+  Every such change is a labeled version instead, and your own edit is kept as `Before AI · ...`.
 - **Your versions are protected:** no tool can change or delete them.
 
 ## Troubleshooting

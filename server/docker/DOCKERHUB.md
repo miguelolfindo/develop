@@ -16,7 +16,7 @@ On a Synology, in **Container Manager**: **Registry**, search for `develop-serve
 it, then **Image → Run**:
 
 - **Network:** choose **Use the same network as Docker Host**, so computers at home find it.
-- **Volume settings:** add each folder with photos (tick **Read-only**, unless uploads are to go
+- **Volume settings:** add each folder with photos (check **Read-only**, unless uploads are to go
   straight among them), mounted anywhere, for
   example `/photos`. Optionally add a folder for the server's own data at `/data`, and a
   folder for uploads (not read-only), for example `/uploads`.
@@ -26,4 +26,4 @@ Then open `http://<your file server's address>:8740/` to pair your phone.
 Full steps, and a setup file for Docker Compose:
 [SETUP.md](https://github.com/miguelolfindo/develop/blob/main/server/docker/SETUP.md).
 
-Licence: GPL-3.0-or-later.
+License: GPL-3.0-or-later.

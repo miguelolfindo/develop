@@ -46,10 +46,10 @@ non-destructive and the original raw file is never touched.
 - `list_people()`: the people the user has named, with photo counts. To find someone's photos,
   `search_photos` with their name. You cannot name people; the user does that in Develop.
 - `set_settings(path|paths, settings)`: change only the settings you name.
-- `check_photo(path)`: measure the photo as edited: histogram, clipping, contrast, colour cast,
-  colours, brightness grid, sharpness, and plain-language notes.
+- `check_photo(path)`: measure the photo as edited: histogram, clipping, contrast, color cast,
+  colors, brightness grid, sharpness, and plain-language notes.
 - `check_photos(folder|paths, start, count)`: measure many photos, one short row each (when
-  taken, rating, edited, sharpness, brightness, clipping, colour cast). Use it for any job over
+  taken, rating, edited, sharpness, brightness, clipping, color cast). Use it for any job over
   more than a few photos; never call `check_photo` photo by photo across a folder. Call again with
   `start = next_start` until `next_start` is null. Add `focus: true` to measure focus at full size.
   When culling, group bursts by `taken`: frames seconds apart are one burst; a minute or more
@@ -62,7 +62,7 @@ non-destructive and the original raw file is never touched.
 - `auto_white_balance(paths)`: Develop sets white balance itself: from the neutral areas when there
   are enough, else from skin when there are faces (right for firelight and tungsten). Temperature
   and tint only, never exposure. Use it instead of adjusting temperature by hand; look at the
-  photos it marks `check`. `from: "skin"` goes by the faces only (temperature for skin colour
+  photos it marks `check`. `from: "skin"` goes by the faces only (temperature for skin color
   strength, tint for skin hue), for portraits where the people matter more than the room.
 - `check_focus(path)`: focus of one photo at full size, plus a 100% crop of its sharpest area
   (pass `include_crop: false` if you cannot see images).
@@ -97,13 +97,13 @@ usually stay well inside the range; big numbers are for deliberate looks.
 | `perspective_vertical` / `perspective_horizontal` | -100 to 100 | converging verticals (a building shot looking up): vertical -10 to -40, judged on a rendered preview; the crop shrinks to stay inside. Upright and Guided, which find the lines, are in the app |
 | `noise_luminance` / `noise_color` | 0 to 100 | high-ISO grain: luminance 20 to 50, color 25; works on any photo, scaled to its own noise. Fine-tune with `noise_luminance_detail` (50), `noise_luminance_contrast` (0), `noise_color_detail` (50), `noise_color_smoothness` (50). Check at 100%: too much looks plastic |
 
-`profile` sets the base colour. New raws open with `Develop`: natural contrast, with
+`profile` sets the base color. New raws open with `Develop`: natural contrast, with
 highlights that blend into white. Add `contrast` (+5 to +25) only when the photo needs it. Photos edited before Develop 0.5.5 keep their older profile. Leave the profile
 alone unless the user asks: changing it changes the whole look. `shadow_fade` (0 to 100, default 100,
-`Develop` profile only) is how much colour very dark tones lose; lower it if deep shadows look too
-grey. One-click looks (**Auto**: Neutral, Portrait, Punchy, De-log for flat log pictures) are in the app only.
+`Develop` profile only) is how much color very dark tones lose; lower it if deep shadows look too
+gray. One-click looks (**Auto**: Neutral, Portrait, Punchy, De-log for flat log pictures) are in the app only.
 
-Colour tools: `hsl_hue`, `hsl_saturation`, `hsl_luminance` and `mono_mix` are objects keyed by
+Color tools: `hsl_hue`, `hsl_saturation`, `hsl_luminance` and `mono_mix` are objects keyed by
 `red, orange, yellow, green, aqua, blue, purple, magenta`, each -100 to 100. Orange covers skin
 tones, sand and warm light; blue covers most skies; green and yellow cover foliage.
 
@@ -117,16 +117,16 @@ Use this whether or not you can see images; it is the only way to check if you c
 | What to check | Field | Usually fine | Act when |
 |---|---|---|---|
 | Blown highlights | `clipping_percent.pure_white_all_channels` | under 0.5% | above, unless it is the sun, a light or a reflection: lower `highlights`, then `whites` |
-| Clipping colours | `clipping_percent.any_channel_at_max` minus pure white | under 2% | above: lower `highlights`, or `saturation` / `vibrance` |
+| Clipping colors | `clipping_percent.any_channel_at_max` minus pure white | under 2% | above: lower `highlights`, or `saturation` / `vibrance` |
 | Crushed shadows | `clipping_percent.pure_black` | under 1% | above, unless meant to be dark: raise `shadows`, then `blacks` |
 | Overall brightness | `brightness.mean` | about 100-140 in daylight | far outside, unless night, low key or high key: `exposure` in small steps |
 | Contrast | `contrast.range_p5_to_p95` | about 120-235 | flat: `contrast`, `clarity`, `dehaze`; harsh: the reverse, or `shadows` up |
-| White balance | `neutral_areas` | both values within ±2.5 | `blue_minus_red_half` > 2.5: raise `temperature` from `white_balance.temperature_now`; < -2.5: lower it. `green_minus_magenta` > 2.5: raise `tint`; < -2.5: lower it. First step: about 150 K per level near 6500 K, 110 K near 5500 K, 35 K near 3000 K (a steady 3.5 mired per level; mired = 1,000,000 / kelvin), and about 3 of `tint` per level. Then measure again: in strongly coloured scenes (small `neutral_share_percent`) the readings move less, so step again rather than jumping |
+| White balance | `neutral_areas` | both values within ±2.5 | `blue_minus_red_half` > 2.5: raise `temperature` from `white_balance.temperature_now`; < -2.5: lower it. `green_minus_magenta` > 2.5: raise `tint`; < -2.5: lower it. First step: about 150 K per level near 6500 K, 110 K near 5500 K, 35 K near 3000 K (a steady 3.5 mired per level; mired = 1,000,000 / kelvin), and about 3 of `tint` per level. Then measure again: in strongly colored scenes (small `neutral_share_percent`) the readings move less, so step again rather than jumping |
 | White balance with people (warm light, little neutral) | `skin` | `saturation` about 0.36, `off_skin_line_deg` above -6 | Measured as if the faces were at 20% (Develop does that; do not change exposure for it). `saturation` well above 0.36: too warm, lower `temperature` and measure again; `off_skin_line_deg` below -6: too pink or cool, go back up. Change only `temperature` and `tint`. No face: no reading, use `neutral_areas` |
-| Colour strength | `saturation.very_saturated_percent` | under 5% | above: check the strongest colour in `colours`, lower its `hsl_saturation` |
+| Color strength | `saturation.very_saturated_percent` | under 5% | above: check the strongest color in `colours`, lower its `hsl_saturation` |
 | Sky versus ground | `brightness_grid_3x3` rows | | a bright top row with blown sky: `highlights` down; dark bottom row: `shadows` up |
 | Sharpness (texture) | `detail` | | compare photos rendered at the same size; not a focus test |
-| Focus (culling) | `check_photos` with `focus: true`, or `check_focus` | `focus_sharpest_edge_px` 2.5-3.5 | clearly wider than neighbouring frames of the same scene: missed focus or motion; over about 5.5: soft. Confirm with the crop from `check_focus` if you can see images |
+| Focus (culling) | `check_photos` with `focus: true`, or `check_focus` | `focus_sharpest_edge_px` 2.5-3.5 | clearly wider than neighboring frames of the same scene: missed focus or motion; over about 5.5: soft. Confirm with the crop from `check_focus` if you can see images |
 
 Read the `notes` first: they state the main findings with the slider to move. Then change one or
 two settings, run `check_photo` again, and compare with the previous numbers. Stop when the
@@ -142,14 +142,14 @@ half way.
 
 Check, in this order:
 
-1. **White balance:** do whites, greys and skin look neutral (or intentionally warm or cool)?
+1. **White balance:** do whites, grays and skin look neutral (or intentionally warm or cool)?
    A blue or orange cast over everything means `temperature`; green or magenta means `tint`.
 2. **Brightness:** is the subject well exposed? Use `exposure` for the whole picture, then
    `highlights` and `shadows` for the ends.
 3. **Highlights and shadows:** blown white sky or windows → lower `highlights` (and `whites`); black
    shadows with no detail → raise `shadows` (and `blacks` slightly).
-4. **Contrast and presence:** flat and grey → `contrast`, `clarity` or `dehaze`; too harsh → the reverse.
-5. **Colour:** too muted → `vibrance`; one colour too strong or off → that colour in the HSL mixer.
+4. **Contrast and presence:** flat and gray → `contrast`, `clarity` or `dehaze`; too harsh → the reverse.
+5. **Color:** too muted → `vibrance`; one color too strong or off → that color in the HSL mixer.
 6. **Skin:** keep it natural: avoid pushing orange saturation above about +15, and check that
    strong `clarity` or `texture` does not make faces look rough.
 
@@ -167,7 +167,7 @@ Make one or two changes, preview, and repeat. Three small rounds beat one big gu
    stars in their own way. Set a rating with `set_rating` only when the user tells you which
    number to use.
 
-### Correcting colour
+### Correcting color
 1. `auto_white_balance` on the photos (a list of paths; call again while `remaining` is above 0).
    It needs no numbers from you and never changes exposure.
 2. Look only at the photos with a `check` note, and at any the user cares most about; adjust by
@@ -191,12 +191,12 @@ Make one or two changes, preview, and repeat. Three small rounds beat one big gu
 
 ### Black and white
 1. `set_settings` with `black_and_white: true` and `new_version: true`, so the black and white
-   look is its own version and the colour edit stays as it was.
-2. Shape the greys with `mono_mix`: darker sky `{"blue": -40}`, brighter skin `{"orange": 20}`,
+   look is its own version and the color edit stays as it was.
+2. Shape the grays with `mono_mix`: darker sky `{"blue": -40}`, brighter skin `{"orange": 20}`,
    lighter foliage `{"green": 30, "yellow": 20}`.
 3. Black and white usually wants a little more `contrast` (+10 to +30) and sometimes `clarity`.
 4. Further steps in the same request update that black and white version; tell the user its
-   name so they can switch between colour and black and white.
+   name so they can switch between color and black and white.
 
 ### Exporting
 Ask where to and what for if the user did not say. Sensible defaults:

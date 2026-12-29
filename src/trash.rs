@@ -37,6 +37,9 @@ pub fn to_trash(files: &[PathBuf]) -> Result<(), String> {
     if files.is_empty() {
         return Ok(());
     }
+    if develop_engine::apart::on() {
+        return Err(crate::store::LEFT_ALONE.into());
+    }
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
@@ -58,7 +61,7 @@ pub fn to_trash(files: &[PathBuf]) -> Result<(), String> {
             return Err(format!("Windows could not move them to the Recycle Bin (error {code})."));
         }
         if op.fAnyOperationsAborted.as_bool() {
-            return Err("Cancelled: nothing more was deleted.".into());
+            return Err("Canceled: nothing more was deleted.".into());
         }
         Ok(())
     }

@@ -385,7 +385,7 @@ mod tests {
         let output = [220.0, 400.0, 144.0];
         let g = channel_gains(input, output);
         for c in 0..3 {
-            assert!((output[c] as f32 * g[c] - input[c] as f32).abs() < 1e-3, "colour {c} back to the input");
+            assert!((output[c] as f32 * g[c] - input[c] as f32).abs() < 1e-3, "color {c} back to the input");
         }
     }
 

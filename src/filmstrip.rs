@@ -1253,7 +1253,10 @@ impl Filmstrip {
                 ui.set_height(FOOTER_HEIGHT);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().slider_width = 160.0;
-                    ui.add(egui::Slider::new(&mut self.grid_card, GRID_MIN..=GRID_MAX).show_value(false)).on_hover_text("Thumbnail size");
+                    ui.scope(|ui| {
+                        theme::amber_slider(ui);
+                        ui.add(egui::Slider::new(&mut self.grid_card, GRID_MIN..=GRID_MAX).show_value(false)).on_hover_text("Thumbnail size");
+                    });
                     ui.label(egui::RichText::new("Size").font(theme::font(11.5)).color(theme::FADED));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(ui::dim("Double-click a photo to open it", 11.5));
@@ -1727,7 +1730,7 @@ pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy:
     }
     ui.separator();
     let quick = if targets.len() > 1 { format!("Quick rating for {} photos…", targets.len()) } else { "Quick rating…".to_owned() };
-    if ui.button(quick).on_hover_text("Add a star to photos that pass the checks you tick (sharp, well exposed…), on top of their stars").clicked() {
+    if ui.button(quick).on_hover_text("Add a star to photos that pass the checks you choose (sharp, well exposed…), on top of their stars").clicked() {
         action = Some(Action::QuickRate(targets.to_vec()));
         ui.close_menu();
     }

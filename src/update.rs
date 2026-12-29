@@ -256,6 +256,9 @@ fn install_small(package: &Path) -> Result<(), String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let dir = exe.parent().ok_or("Could not find where Develop is installed")?.to_path_buf();
+        if !can_write(&dir) {
+            return shared::install_small(package, &version, &exe, &dir);
+        }
         let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
         let staging = std::env::temp_dir().join("develop-update-files");
         let script = format!(
@@ -292,6 +295,115 @@ fn install_small(package: &Path) -> Result<(), String> {
     {
         let _ = (package, version);
         Err("Automatic updates are not available on this system".into())
+    }
+}
+
+/// Whether this account may change what is in `dir`. A copy for everyone on the computer is in a
+/// folder that only an administrator may change.
+fn can_write(dir: &Path) -> bool {
+    let probe = dir.join(format!(".develop-{}.tmp", std::process::id()));
+    let ok = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Whether updating this copy needs an administrator (for the dialog).
+pub fn needs_administrator() -> bool {
+    static NEEDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEEDS.get_or_init(|| cfg!(windows) && std::env::current_exe().ok().and_then(|e| Some(!can_write(e.parent()?))).unwrap_or(false))
+}
+
+/// The small update of a copy that is there for everyone: an administrator's PowerShell puts the
+/// files in place, and Develop is started again as the person who had it open.
+#[cfg(windows)]
+mod shared {
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::System::Threading::GetProcessId;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+    fn quoted(p: &Path) -> String {
+        format!("'{}'", p.display().to_string().replace('\'', "''"))
+    }
+
+    fn powershell() -> PathBuf {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    }
+
+    /// What the administrator's PowerShell does. The download is in a folder that other programs of
+    /// this account can write to: so it is first copied to where only an administrator can, and used
+    /// only when it is still the one that was downloaded (`sha256`).
+    pub fn script(package: &Path, sha256: &str, version: &str, dir: &Path, wait_for: u32) -> String {
+        format!(
+            "$ErrorActionPreference = 'Stop'; $dir = {dir}; $work = Join-Path $dir '.update'; \
+             try {{ \
+             if (Test-Path -LiteralPath $work) {{ Remove-Item -LiteralPath $work -Recurse -Force }}; \
+             $null = New-Item -ItemType Directory -Path $work; $zip = Join-Path $work 'package.zip'; $new = Join-Path $work 'new'; \
+             Copy-Item -LiteralPath {package} -Destination $zip; \
+             if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '{sha256}') {{ exit 2 }}; \
+             Expand-Archive -LiteralPath $zip -DestinationPath $new; \
+             if (-not (Test-Path -LiteralPath (Join-Path $new 'develop.exe'))) {{ exit 3 }}; \
+             Wait-Process -Id {wait_for} -Timeout 60 -ErrorAction SilentlyContinue; \
+             $own = {{ Get-Process develop, develop-server -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and (Split-Path $_.Path) -eq $dir }} }}; \
+             & $own | Stop-Process -Force -ErrorAction SilentlyContinue; \
+             for ($i = 0; $i -lt 40 -and (& $own); $i++) {{ Start-Sleep -Milliseconds 250 }}; \
+             Copy-Item -Path (Join-Path $new '*') -Destination $dir -Recurse -Force; \
+             $key = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Develop'; \
+             if (Test-Path $key) {{ Set-ItemProperty $key -Name DisplayVersion -Value '{version}' }} \
+             }} finally {{ Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }}",
+            dir = quoted(dir),
+            package = quoted(package),
+            version = version.replace('\'', ""),
+        )
+    }
+
+    /// PowerShell's `-EncodedCommand`: UTF-16 in Base64, so that nothing in it needs quoting.
+    pub fn encoded(script: &str) -> String {
+        const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut out = String::new();
+        for c in bytes.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                out.push(if i > c.len() { '=' } else { DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char });
+            }
+        }
+        out
+    }
+
+    /// Windows asks for an administrator while Develop is still open: when nobody approves, all stays
+    /// as it is and the dialog says so.
+    pub fn install_small(package: &Path, version: &str, exe: &Path, dir: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(package).map_err(|e| e.to_string())?;
+        let sha256: String = hmac_sha256::Hash::hash(&bytes).iter().map(|b| format!("{b:02X}")).collect();
+        let script = script(package, &sha256, version, dir, std::process::id());
+        let program = HSTRING::from(powershell().as_os_str());
+        let parameters = HSTRING::from(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {}", encoded(&script)));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(program.as_ptr()),
+            lpParameters: PCWSTR(parameters.as_ptr()),
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut info) }.map_err(|_| "This copy of Develop is for everyone on this computer, and an administrator has to approve the update. Nothing has changed.".to_owned())?;
+        let updating = unsafe { GetProcessId(info.hProcess) };
+        // (Asked for by number: this account may not wait for an administrator's program itself.)
+        let again = format!(
+            "Wait-Process -Id {} -ErrorAction SilentlyContinue; while (Get-Process -Id {updating} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }}; Start-Process -FilePath {}",
+            std::process::id(),
+            quoted(exe)
+        );
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new(powershell())
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &again])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Could not start the update: {e}"))?;
+        Ok(())
     }
 }
 
@@ -543,6 +655,37 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("v0.2.1", "0.2.1"));
         assert!(!is_newer("0.2.0", "0.2.1"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shared_copy_takes_only_the_update_that_was_downloaded() {
+        use super::shared::{encoded, script};
+        assert_eq!(encoded("a"), "YQA=");
+        assert_eq!(encoded("dir"), "ZABpAHIA");
+        let top = std::env::temp_dir().join(format!("develop it's shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (dir, new, package) = (top.join("Develop"), top.join("new"), top.join("develop_9.9.9_x64-update.zip"));
+        for d in [dir.join("models"), new.join("models")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(dir.join("develop.exe"), "old").unwrap();
+        std::fs::write(dir.join("models").join("big.onnx"), "kept").unwrap();
+        std::fs::write(new.join("develop.exe"), "new").unwrap();
+        std::fs::write(new.join("models").join("LICENSE.txt"), "text").unwrap();
+        let run = |args: &[&str]| std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]).args(args).status().unwrap().code();
+        let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+        assert_eq!(run(&["-Command", &format!("Compress-Archive -Path '{}\\*' -DestinationPath '{}'", q(&new), q(&package))]), Some(0));
+        let sum: String = hmac_sha256::Hash::hash(&std::fs::read(&package).unwrap()).iter().map(|b| format!("{b:02X}")).collect();
+        let which = || std::fs::read_to_string(dir.join("develop.exe")).unwrap();
+        let update = |sum: &str| run(&["-EncodedCommand", &encoded(&script(&package, sum, "9.9.9", &dir, 1_000_000_007))]);
+        assert_eq!(update(&"0".repeat(64)), Some(2), "another file than the one downloaded");
+        assert_eq!(which(), "old");
+        assert_eq!(update(&sum), Some(0));
+        assert_eq!(which(), "new");
+        assert_eq!(std::fs::read_to_string(dir.join("models").join("big.onnx")).unwrap(), "kept");
+        assert!(dir.join("models").join("LICENSE.txt").is_file() && !dir.join(".update").exists());
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

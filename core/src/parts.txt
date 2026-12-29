@@ -115,6 +115,7 @@ hassle-rs|MIT|https://github.com/Traverse-Research/hassle-rs|c
 heck|MIT or Apache-2.0|https://github.com/withoutboats/heck|ai
 hexf-parse|CC0-1.0|https://github.com/lifthrasiir/hexf|aci
 hex|MIT or Apache-2.0|https://github.com/KokaKiwi/rust-hex|c
+hmac-sha256|ISC|https://github.com/jedisct1/rust-hmac-sha256|c
 home|MIT or Apache-2.0|https://github.com/rust-lang/cargo|c
 httparse|MIT or Apache-2.0|https://github.com/seanmonstar/httparse|c
 httpdate|MIT or Apache-2.0|https://github.com/pyfisch/httpdate|c

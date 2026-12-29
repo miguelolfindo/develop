@@ -24,7 +24,7 @@ and edit photos directly; each photo's edits are saved in a small `.dvlp` file b
 the original is never changed.
 
 **What it does well:** fast global editing (every adjustment runs on the GPU), one-click Auto looks, familiar
-Tone, Presence and Color sliders, a tone curve and colour mixer, a white balance eyedropper,
+Tone, Presence and Color sliders, a tone curve and color mixer, a white balance eyedropper,
 noise reduction for every photo plus AI denoise for raw files, lens corrections, crop and straighten, spot healing and cloning (circles or
 painted strokes), black & white, develop presets, saved versions of an edit, undo and redo,
 copying settings between photos, ratings and filters, keywords (with suggestions from what is
@@ -33,13 +33,19 @@ description), a library shared between computers (a PC and a Mac, say), moving f
 with the library following them, exporting one photo or a whole selection to JPEG, PNG or TIFF, and an MCP server so
 AI assistants can help with your work.
 
+**When you're away from your desk:** your photos are at home, and you often aren't. **Develop
+server** is a small program that stays on at home, on a file server or on your own computer. When your laptop fills up
+halfway through a long trip, send its photos home, filed in your library, and make room for more once you have checked that they arrived. If
+the laptop is lost, what you sent is safe at home. Your pictures stay on your own drives instead of with an online
+photo service. See [more examples](docs/USER-GUIDE.md#when-develop-server-helps).
+
 **What it does not have:**
 - A full catalog: no collections, smart collections, map or import; the library is a list of
   folders, and keywords and names live in each photo's `.dvlp` file.
 - AI subject and sky selection for masks.
 - Content-aware fill and AI object removal: retouching copies from a source you can
   move (heal or clone), it does not invent content.
-- A colour grading panel and per-channel (red, green, blue) curves.
+- A color grading panel and per-channel (red, green, blue) curves.
 - HDR and panorama merge, printing, mobile apps and cloud sync.
 
 Develop's own AI runs entirely on your own computer: noise reduction, face recognition, and
@@ -56,7 +62,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Edit panel,** in the order most photos are worked on:
   - **Presets:** save the current look as a preset (optionally with its white balance), and
     apply a preset to the open photo or to every selected photo with one click. A preset
-    carries tone, presence, colour, curve, mixer, detail and profile settings; crop,
+    carries tone, presence, color, curve, mixer, detail and profile settings; crop,
     rotation, lens correction, perspective, masks and retouching stay as they are on each photo.
   - **Versions:** save named versions of a photo's edit, switch between them (Undo goes
     back), update or delete them, and show any version as "before" in the A/B split to
@@ -66,27 +72,27 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     copy or paste that version's settings.
   - **Auto:** four one-click looks, **Neutral**, **Portrait**, **Punchy** and **De-log** (for
     flat log pictures, with a tone curve where the sliders run out), worked out for each photo
-    step by step: middle tones, whites, blacks, then white balance, colour, detail and noise
+    step by step: middle tones, whites, blacks, then white balance, color, detail and noise
     (with AI Denoise for a noisy raw), with a **Strength** slider. They move the ordinary
-    sliders, so you can carry on from there. With several photos selected, each gets its own.
+    sliders, so you can continue from there. With several photos selected, each gets its own.
   - **Profile:** **Color** or **Black & White** treatment, and the camera profile (Develop's
     own, see below, or others installed on the computer). In Black & White the
-    Color Mixer becomes a **B&W Mix** that sets how bright each colour turns out in grey,
+    Color Mixer becomes a **B&W Mix** that sets how bright each color turns out in gray,
     and Vibrance and Saturation are switched off.
   - **Crop:** crop, straighten and aspect ratio.
   - **White Balance:** temperature and tint (in kelvin for raws and any file that states its
     white balance; warmer or cooler for JPEG, HEIC and others), an eyedropper (W): click something that
     should be neutral and the white balance is set to make it so, **Auto**, which makes the
-    grey parts of the picture neutral, or, when there is almost nothing grey (firelight,
+    gray parts of the picture neutral, or, when there is almost nothing gray (firelight,
     tungsten), goes by people's skin, and **Skin**, which goes by the people only.
   - **Tone:** Exposure, Contrast, Highlights, Shadows, Whites, Blacks.
     Highlights, Shadows and Whites adapt to each photo's own brightness, and blown lights such as
-    the sun fade to white without a coloured ring.
+    the sun fade to white without a colored ring.
   - **Presence:** Texture, Clarity, Dehaze (also adapting to the photo), Vibrance and
     Saturation.
   - **Tone Curve:** a point curve (click to add a point, drag, double-click to remove) and
     four regions (Highlights, Lights, Darks, Shadows), applied so hues hold.
-  - **Color Mixer:** hue, saturation and luminance for eight colours, on the colours as
+  - **Color Mixer:** hue, saturation and luminance for eight colors, on the colors as
     displayed.
   - **Detail:** sharpening; **Noise Reduction** (Luminance with Detail and
     Contrast, Color with Detail and Smoothness), matched to each photo's own noise and live on
@@ -104,7 +110,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     (Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Texture, Clarity,
     Dehaze, Saturation), up to 8 masks per photo, each with its own sliders. **Dodge** and
     **Burn** are ready-made ones for making parts lighter or darker. Add and Erase brushes with size, feather and flow,
-    and **Auto Mask**, which keeps the brush to areas like the one under its centre so it
+    and **Auto Mask**, which keeps the brush to areas like the one under its center so it
     stops at edges. A red overlay shows the mask being painted.
   - **Heal** (Q): click a dust spot or blemish to remove it, or paint over a longer
     one (a wire, a branch, a scratch). Develop picks a nearby area to copy from; **Heal**
@@ -116,9 +122,12 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
     hides the outlines, Esc finishes. Spots are saved with the photo's other edits, can be
     undone, and are copied with Copy / Paste settings (useful for sensor dust across a
     series).
-- **Camera profiles:** new raw photos open with Develop's own colour: natural contrast, and
+  - **Remove:** paint over something you want gone and press Remove; Develop fills the place with
+    what could be behind it. **Try another** fills it from pieces of the photo instead, without AI.
+    It all happens on your computer, and **Put back** shows what was there again.
+- **Camera profiles:** new raw photos open with Develop's own color: natural contrast, and
   highlights that blend gradually into white. It is made from measurements of 17 cameras, with a
-  general correction for the others. **Shadow Fade** sets how much colour dark tones lose, which
+  general correction for the others. **Shadow Fade** sets how much color dark tones lose, which
   keeps lifted shadows clean. Develop also uses the camera profiles (`.dcp`) installed on the
   computer when there are any.
 - **Layout:** tabs for **Folders**, **Faces & Metadata** and the **Inspector**; drag the panels
@@ -130,7 +139,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   description such as "people eating noodles".
 - **Automatic keywords**, if you turn them on: Develop server and your computers note what is in your photos, so
   searches find those nobody gave keywords to. They stay apart from your own keywords until you accept one.
-- **Library and people:** add folders to the library; Develop recognises faces across it and
+- **Library and people:** add folders to the library; Develop recognizes faces across it and
   groups them into people you name. A People view shows each person's photos with their face
   outlined (as whole photos or face close-ups), lets you fix mistakes by dragging, offers possible
   matches to confirm, and shows the least alike faces first to find wrong ones. **To check** lists
@@ -145,12 +154,12 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   nothing one computer does overwrites another's. Share a `Photos` folder with a folder per year
   in one go: the other computer adds `Photos` and gets every year, also ones added later.
 - **Move to…:** move a folder to another drive or a file server safely: every file is copied and
-  checked before the original goes, a stopped move carries on where it left off, and the
+  checked before the original goes, a stopped move continues where it left off, and the
   library follows the folder.
 - **Filmstrip** with ratings, sorting and filtering, a photo's saved versions grouped with it,
   **histogram and scopes**, **before/after split** (against the original or any saved version),
   and clipping warnings.
-- **Quick rating:** right-click photos or a folder, tick the checks that matter (in focus, well
+- **Quick rating:** right-click photos or a folder, choose the checks that matter (in focus, well
   exposed, eyes open, best of the burst, nobody cut off) and how strict, and each check a photo
   passes adds one star on top of your own (5 at most), shown in teal. Each check counts once per
   photo, and Undo or **Remove Quick rating stars** takes off only those stars. It runs in the
@@ -168,7 +177,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   a big library is read sooner and editing stays smooth. Work suited to the graphics card stays
   there.
 - **Opens at once from Develop server:** with the library on a file server that runs Develop
-  server, a raw opens straight away on the server's small working copy, with its edit, and the
+  server, a raw opens right away on the server's small working copy, with its edit, and the
   full raw takes its place when it has been read. The copy shows sharpening, noise reduction and
   Presence about as strong as the raw will. Thumbnails come from the server first too, many
   at a time.
@@ -186,7 +195,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   library there, in folders made by your own rule (year and month, for example). Nothing there is changed or replaced.
 - **Develop server's page:** in a browser at home, see how the phone copies are doing, what arrived
   last and your folders, pair a phone, pause a computer, and choose what the server does itself. A
-  photo that can't be prepared is listed and skipped, and the others carry on. See the [setup notes](server/docker/SETUP.md).
+  photo that can't be prepared is listed and skipped, and the others continue. See the [setup notes](server/docker/SETUP.md).
 - **Copy and paste settings:** Ctrl+C / Ctrl+V (Cmd on a Mac), or right-click a photo.
   Paste onto the open photo or onto every selected photo in the filmstrip.
 - **Network browsing:** the folder tree has a **Network** entry listing the computers and
@@ -211,7 +220,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   original raw file embedded inside it). Develop writes the DNG itself, with the camera and
   lens details, the camera's baseline exposure (including Fujifilm DR200 / DR400
   compensation), and, for cameras whose lenses are designed to be corrected in software (Nikon Z,
-  Panasonic, Olympus / OM System, Fujifilm), that distortion and colour-fringe correction as a
+  Panasonic, Olympus / OM System, Fujifilm), that distortion and color-fringe correction as a
   standard DNG lens-correction instruction, so other DNG readers correct it too. The correction
   comes from the Lensfun lens profile rather than the camera maker's own data, so it is close
   to, not identical with, theirs. Develop's edits come along in a `.dvlp` file beside each
@@ -227,7 +236,7 @@ convert to DNG, search your library (by keyword, person or description) and add 
 models handle a whole shoot quickly: **Quick rating** (one star on top for each check a photo passes, such as focus and best of the
 burst), **measure focus** at full size, and **set white balance automatically** (from skin or
 neutral areas). Renders for the assistant happen without opening a window. It works with the photos' `.dvlp` files exactly as the app does and never
-changes the original raw files. Each request to an AI is saved as one clearly labelled version
+changes the original raw files. Each request to an AI is saved as one clearly labeled version
 per photo (`AI · ...`), your edit is kept first (`Before AI · ...`), and versions you made can
 never be changed or removed through MCP.
 
@@ -248,8 +257,8 @@ batch changes, and asking before exporting.
 **Supported, tested less:** every other camera the decoder reads, including
 Olympus / OM System, Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta,
 Epson and DNG files from phones and other software. These open and edit normally, with
-Develop's general colour correction, or, for DNG files from phones and drones, the camera's
-own colour data (camera profiles installed on the computer can be picked
+Develop's general color correction, or, for DNG files from phones and drones, the camera's
+own color data (camera profiles installed on the computer can be picked
 too), but the same slider value may look a little different, and the
 starting exposure may differ slightly.
 
@@ -258,8 +267,8 @@ starting exposure may differ slightly.
 Download the installer for your system from the
 [Releases](../../releases) page:
 
-- **Windows:** `develop_x.y.z_x64-setup.exe`. Run it; it installs for your user account
-  only, so no administrator rights are needed.
+- **Windows:** `develop_x.y.z_x64-setup.exe`. Run it and choose who will use Develop: just you
+  (no administrator rights needed) or everyone on the computer (an administrator has to approve).
 - **macOS (Apple silicon, macOS 13.4 or later):** `Develop_x.y.z_aarch64.dmg`. See
   [Installing on macOS](#installing-on-macos) below.
 
@@ -325,7 +334,7 @@ cargo build --release -p develop-server
 ```
 
 **AI noise reduction** uses the two RawNIND model files in `models/`, which come with the
-repository, so a fresh clone has AI denoise for every supported format. **Face recognition**
+repository, so a fresh clone has AI denoise for every supported format. The model for **Remove** comes with it too. **Face recognition**
 (SFace) and **image understanding** (CLIP) need three larger model files that are not in the
 repository: download them into `models/` as described in [models/README.md](models/README.md),
 which also says where every model comes from and its license. Without them, Develop works but
@@ -378,6 +387,7 @@ full text.
   3.0 (see `lensfun/README.md`).
 - AI noise reduction model: RawNIND (Brummer & De Vleeschouwer), GPL-3.0, as packaged
   by [darktable-ai](https://github.com/darktable-org/darktable-ai).
+- Remove's fill model: Develop's own, GPL-3.0 like the rest of the program (see `models/README.md`).
 - Face detector: YuNet (Shiqi Yu and others), MIT, from
   [opencv_zoo](https://github.com/opencv/opencv_zoo) (see `models/LICENSE-YuNet.txt`).
 - Face recognition: SFace (Yaoyao Zhong and others), Apache-2.0, from
@@ -400,11 +410,11 @@ full text.
   [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines),
   [Guava](https://github.com/google/guava)'s ListenableFuture and
   [JSpecify](https://github.com/jspecify/jspecify) (all Apache-2.0).
-- The rest of the open-source software inside, with licences, is listed in
+- The rest of the open-source software inside, with licenses, is listed in
   [core/src/parts.txt](core/src/parts.txt) and in Develop under Settings > About.
-- Develop's own colour profiles: derived from camera measurements by Weta Digital, Physlight
+- Develop's own color profiles: derived from camera measurements by Weta Digital, Physlight
   (Winquist and Thurston, 2022), Apache-2.0, <https://doi.org/10.5281/zenodo.6590768>. The
-  measurements were converted into colour profiles (see `profiles/README.md` and
+  measurements were converted into color profiles (see `profiles/README.md` and
   `profiles/LICENSE-Physlight.txt`).
 - DNG: This product includes DNG technology under license by Adobe.
 - Other makers' camera profiles are not included; Develop reads them only if they are

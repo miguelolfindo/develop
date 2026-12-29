@@ -20,6 +20,8 @@ pub mod masks;
 pub mod offline;
 pub mod phone;
 pub mod phone_search;
+pub mod apart;
+pub mod removals;
 pub mod search;
 pub mod spots;
 pub mod thumbs;

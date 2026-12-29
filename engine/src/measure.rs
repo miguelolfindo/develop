@@ -210,7 +210,7 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
     }
     let partial = pct(any_clip) - blown_p;
     if partial > 2.0 {
-        notes.push(format!("{}% more has one colour channel at maximum (bright colours clipping). Lower Highlights, or Saturation / Vibrance if colours are strong.", round2(partial)));
+        notes.push(format!("{}% more has one color channel at maximum (bright colors clipping). Lower Highlights, or Saturation / Vibrance if colors are strong.", round2(partial)));
     }
     let crushed_p = pct(crushed);
     if crushed_p > 1.0 {
@@ -234,9 +234,9 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
             notes.push(format!("Neutral areas lean yellow / orange by {} levels: lower Temperature to cool them.", -temp_axis));
         }
         if tint_axis > 2.0 {
-            notes.push(format!("Neutral areas lean green by {tint_axis} levels: raise Tint (towards magenta)."));
+            notes.push(format!("Neutral areas lean green by {tint_axis} levels: raise Tint (toward magenta)."));
         } else if tint_axis < -2.0 {
-            notes.push(format!("Neutral areas lean magenta by {} levels: lower Tint (towards green).", -tint_axis));
+            notes.push(format!("Neutral areas lean magenta by {} levels: lower Tint (toward green).", -tint_axis));
         }
     } else if whole_temp.abs() > 15.0 || whole_tint.abs() > 10.0 {
         // No greys left to measure: fall back on the whole picture, if it leans strongly.
@@ -248,15 +248,15 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
         };
         notes.push(format!("Too few neutral areas to measure the white balance directly, but the whole picture leans {way}."));
     } else {
-        notes.push("Too few neutral (grey or white) areas to judge the white balance from the numbers.".into());
+        notes.push("Too few neutral (gray or white) areas to judge the white balance from the numbers.".into());
     }
     let corners = (grid_means[0][0] + grid_means[0][2] + grid_means[2][0] + grid_means[2][2]) / 4.0;
     if grid_means[1][1] > 40.0 && corners < 0.75 * grid_means[1][1] {
-        notes.push(format!("The corners (average level {}) are much darker than the centre ({}): vignetting, natural or added.", round1(corners), grid_means[1][1]));
+        notes.push(format!("The corners (average level {}) are much darker than the center ({}): vignetting, natural or added.", round1(corners), grid_means[1][1]));
     }
     let very_sat_p = pct(very_saturated);
     if very_sat_p > 5.0 {
-        notes.push(format!("{very_sat_p}% of the picture is very strongly coloured; check it does not look overdone."));
+        notes.push(format!("{very_sat_p}% of the picture is very strongly colored; check it does not look overdone."));
     }
 
     json!({
@@ -280,12 +280,12 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
             "share_percent": neutral_share,
             "blue_minus_red_half": temp_axis,
             "green_minus_magenta": tint_axis,
-            "how_to_read": "Measured on low-colour areas. Positive blue_minus_red_half = too cool (raise temperature), negative = too warm. Positive green_minus_magenta = too green (raise tint), negative = too magenta. Within about ±2.5 is neutral.",
+            "how_to_read": "Measured on low-color areas. Positive blue_minus_red_half = too cool (raise temperature), negative = too warm. Positive green_minus_magenta = too green (raise tint), negative = too magenta. Within about ±2.5 is neutral.",
         },
         "whole_picture_balance": {
             "blue_minus_red_half": whole_temp,
             "green_minus_magenta": whole_tint,
-            "how_to_read": "Average over all mid-tones. Many scenes lean naturally (sunsets warm, shade cool), so trust neutral_areas first; this helps when there are no grey areas.",
+            "how_to_read": "Average over all mid-tones. Many scenes lean naturally (sunsets warm, shade cool), so trust neutral_areas first; this helps when there are no gray areas.",
         },
         "saturation": {"mean": round2(sat_sum / total as f64), "very_saturated_percent": very_sat_p},
         "colours": colours,

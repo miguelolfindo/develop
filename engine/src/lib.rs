@@ -32,6 +32,8 @@ pub mod meta;
 pub mod pipeline;
 pub mod profile;
 pub mod raw;
+pub mod leftover;
+pub mod remove;
 pub mod render;
 pub mod shrink;
 pub mod skin;
@@ -44,5 +46,5 @@ mod wide;
 pub mod workcopy;
 
 // The edit file and the colour maths the phone apps use too.
-pub use develop_core::{look_run, clock, color, credits, dvlp, find_server, keywords, library, list_file, phone_search, search, thumbs};
+pub use develop_core::{look_run, clock, color, credits, dvlp, find_server, keywords, library, apart, list_file, phone_search, removals, search, thumbs};
 pub use wgpu;

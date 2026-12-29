@@ -84,3 +84,15 @@ and words that match end up close together.
   them and checks the SHA-256. To build with them yourself, download them from the links above
   into this folder with the names in the first column. The three small `.json` files are in the
   repository.
+
+# Fill model (Remove)
+
+`remove_fill.onnx` fills the place of something painted over with Remove (see
+`engine/src/remove.rs`). It works on a square of 512 x 512 pixels around the place.
+
+- **Source:** made for Develop: the network and its training were written for it, and it learned
+  from photos taken by Develop's author, used with their permission. No other model and no photos from
+  anywhere else were used. 31,313,772 bytes; SHA-256
+  `cee951aa0be1e36415f72a3b53daedc261b856b45153d7844478f10df7eb647b`.
+- **License:** GPL-3.0, the same as Develop; the full text is in [LICENSE](../LICENSE).
+- Without the file, Remove still works: it then fills places from pieces of the photo itself.

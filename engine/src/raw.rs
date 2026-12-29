@@ -441,7 +441,7 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
         .get(&Illuminant::D65)
         .or_else(|| raw.color_matrix.values().next())
         .filter(|m| m.len() >= 9)
-        .ok_or("The decoder has no colour matrix for this camera.")?;
+        .ok_or("The decoder has no color matrix for this camera.")?;
     let exif = lens_exif(raw.clean_make.clone(), raw.clean_model.clone(), &photo);
     let meta = Meta {
         exif,
@@ -549,10 +549,10 @@ fn decode(path: &Path) -> Result<(Pixels, Meta), String> {
             }
             Some(pattern)
         }
-        _ => return Err("Unsupported colour filter array.".into()),
+        _ => return Err("Unsupported color filter array.".into()),
     };
     if cfa.iter().flatten().any(|c| *c > 2) || xtrans.is_some_and(|p| p.iter().flatten().any(|c| *c > 2)) {
-        return Err("Unsupported colour filter array.".into());
+        return Err("Unsupported color filter array.".into());
     }
 
     let black = raw.blacklevel.as_bayer_array();
@@ -834,7 +834,7 @@ fn denoised_linear(data: &[f32], width: usize, height: usize, meta: &Meta) -> Re
     use crate::color::{invert, mul, Mat3};
     const REC2020_FROM_XYZ: Mat3 = [[1.716_651, -0.355_671, -0.253_366], [-0.666_684, 1.616_481, 0.015_769], [0.017_640, -0.042_771, 0.942_103]];
     let cam_from_xyz = meta.xyz_to_cam;
-    let xyz_from_cam = invert(&cam_from_xyz).ok_or("The camera colour matrix cannot be inverted.")?;
+    let xyz_from_cam = invert(&cam_from_xyz).ok_or("The camera color matrix cannot be inverted.")?;
     // Camera -> Rec.2020, scaled so that the camera's white (1 / white-balance gains) comes
     // out neutral: each row then sums to one once the gains are applied.
     let mut m = mul(&REC2020_FROM_XYZ, &xyz_from_cam);
@@ -851,7 +851,7 @@ fn denoised_linear(data: &[f32], width: usize, height: usize, meta: &Meta) -> Re
             }
         }
     }
-    let back = invert(&m).ok_or("The colour conversion cannot be inverted.")?;
+    let back = invert(&m).ok_or("The color conversion cannot be inverted.")?;
     let apply = |m: &Mat3, src: &[f32], dst: &mut [f32]| {
         dst.par_chunks_mut(3).zip(src.par_chunks(3)).for_each(|(d, s)| {
             for r in 0..3 {
@@ -1137,7 +1137,7 @@ pub fn from_working_copy(path: &Path, bytes: &[u8], max_dim: u32) -> Result<Deco
     let h = &copy.header;
     let number = |v: &serde_json::Value| v.as_f64().map(|x| x as f32);
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-    let xyz_to_cam: Mat3 = serde_json::from_value(h["xyz_to_cam"].clone()).map_err(|_| "working copy without a colour matrix")?;
+    let xyz_to_cam: Mat3 = serde_json::from_value(h["xyz_to_cam"].clone()).map_err(|_| "working copy without a color matrix")?;
     let as_shot_wb: [f32; 3] = serde_json::from_value(h["white_balance"].clone()).map_err(|_| "working copy without a white balance")?;
     let (w, ht) = (copy.width as usize, copy.height as usize);
     let full_w = h["full_width"].as_u64().map_or(w, |v| v as usize);

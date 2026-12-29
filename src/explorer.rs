@@ -448,7 +448,7 @@ impl Explorer {
                         self.share_request = Some(f.clone());
                         ui.close_menu();
                     }
-                    if ui.button("Quick rating for its photos…").on_hover_text("Add a star to this folder's photos (not its subfolders) that pass the checks you tick").clicked() {
+                    if ui.button("Quick rating for its photos…").on_hover_text("Add a star to this folder's photos (not its subfolders) that pass the checks you choose").clicked() {
                         self.quick_request = Some(f.clone());
                         ui.close_menu();
                     }

@@ -502,7 +502,7 @@ impl Server {
                     "columns": columns,
                     "rows": rows,
                     "failed": failed,
-                    "how_to_read": "taken: when the photo was taken (camera clock, YYYY:MM:DD HH:MM:SS); frames seconds apart are one burst or scene, a gap of a minute or more usually means a different shot. detail: sharpness and texture at this render size, higher is sharper; compare frames of the same scene (neighbours), not different scenes. mean: brightness 0-255. neutral_*: colour cast in low-colour areas (positive blue_minus_red = too cool, raise temperature; positive green_minus_magenta = too green, raise tint), unreliable when neutral_share_pct is small. focus_* (with focus: true): edge width in pixels at full size of the sharpest area, about 2.7 at best and crisp detail 2.5-3.5, bigger is softer; compare frames of the same scene; focus_sharpest_at is where (fractions of width and height). Call again with start = next_start until it is null; use check_photo for the full report on one photo, and check_focus to see the sharpest area.",
+                    "how_to_read": "taken: when the photo was taken (camera clock, YYYY:MM:DD HH:MM:SS); frames seconds apart are one burst or scene, a gap of a minute or more usually means a different shot. detail: sharpness and texture at this render size, higher is sharper; compare frames of the same scene (neighbors), not different scenes. mean: brightness 0-255. neutral_*: color cast in low-color areas (positive blue_minus_red = too cool, raise temperature; positive green_minus_magenta = too green, raise tint), unreliable when neutral_share_pct is small. focus_* (with focus: true): edge width in pixels at full size of the sharpest area, about 2.7 at best and crisp detail 2.5-3.5, bigger is softer; compare frames of the same scene; focus_sharpest_at is where (fractions of width and height). Call again with start = next_start until it is null; use check_photo for the full report on one photo, and check_focus to see the sharpest area.",
                 }))
             }
             "cull_photos" => {
@@ -685,7 +685,7 @@ impl Server {
                     "done": done,
                     "remaining": paths.len() - done,
                     "photos": rows,
-                    "how_to_read": "Develop set each photo's temperature (and, from neutral areas, tint) itself; exposure is unchanged. method says what it went by: skin (faces, measured as if at 20% brightness, brought to natural saturation without turning pink), neutral areas (grey and white parts made neutral) or unchanged (nothing to measure). before and after show the readings. check says why a photo is worth a look. If remaining is above 0, call again with the photos not yet done.",
+                    "how_to_read": "Develop set each photo's temperature (and, from neutral areas, tint) itself; exposure is unchanged. method says what it went by: skin (faces, measured as if at 20% brightness, brought to natural saturation without turning pink), neutral areas (gray and white parts made neutral) or unchanged (nothing to measure). before and after show the readings. check says why a photo is worth a look. If remaining is above 0, call again with the photos not yet done.",
                 }))
             }
             "search_photos" => {
@@ -832,7 +832,7 @@ impl Server {
                 if args["include_crop"].as_bool().unwrap_or(true) {
                     if let Some(bytes) = crop {
                         content.push(json!({"type": "image", "data": base64(&bytes), "mimeType": "image/jpeg"}));
-                        content.push(json!({"type": "text", "text": "The image is a 100% crop (512 x 512 px, not resized) centred on the sharpest area of the full-size photo."}));
+                        content.push(json!({"type": "text", "text": "The image is a 100% crop (512 x 512 px, not resized) centered on the sharpest area of the full-size photo."}));
                     }
                 }
                 Ok(content)
@@ -935,8 +935,8 @@ impl Server {
 const BATCH_SECONDS: u64 = 35;
 
 const INSTRUCTIONS: &str = "Develop is a raw photo editor. Photos are files on disk; each photo's edit lives in a .dvlp file beside it. \
-Your changes to a photo are saved automatically in one version per photo per request, labelled 'AI · ...' (it is updated as you keep working on the request; pass new_version: true to set_settings or apply_preset to start a separate version, e.g. for an alternative look such as black and white), and the user's own edit is kept first as 'Before AI · ...'; other versions are never changed. Use list_photos to see a folder, get_settings to read an edit, set_settings to change it (only the settings you name change), \
-render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, colour cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos for Quick rating (a star on top for each check a photo passes, such as focus and best of the burst; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
+Your changes to a photo are saved automatically in one version per photo per request, labeled 'AI · ...' (it is updated as you keep working on the request; pass new_version: true to set_settings or apply_preset to start a separate version, e.g. for an alternative look such as black and white), and the user's own edit is kept first as 'Before AI · ...'; other versions are never changed. Use list_photos to see a folder, get_settings to read an edit, set_settings to change it (only the settings you name change), \
+render_preview to look at the result (or check_photo to measure it with numbers: histogram, clipping, color cast; use it if you cannot see images), check_photos to measure many photos at once with one short row each (use it for whole folders instead of check_photo on each photo; focus: true adds a full-size focus measurement), cull_photos for Quick rating (a star on top for each check a photo passes, such as focus and best of the burst; call it until status is done, then with apply: true), auto_white_balance to let Develop set photos' white balance itself (from neutral areas, or from skin in warm light), search_photos to find photos by keyword, person or description across the user's library, set_keywords and suggest_keywords for keywords, list_people for the people the user has named, check_focus to measure one photo's focus and see a 100% crop of its sharpest area, and export to write JPEG, PNG or TIFF files. Slider scales: exposure in stops (-5..5), \
 most other sliders -100..100, temperature in kelvin (0 = as shot), tint -150..150. Tell the user which AI versions you made. \
 If Develop is open on the same folder, it shows changes made here as they happen.";
 
@@ -949,18 +949,18 @@ fn tools() -> Value {
          "description": "List the photos in a folder with their star rating and whether they have been edited.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "min_rating": {"type": "integer", "minimum": 0, "maximum": 5}}, "required": ["folder"]}},
         {"name": "get_settings", "title": "Get a photo's edit",
-         "description": "Read a photo's Develop settings (all sliders, tone curve, colour mixer, black & white, crop) and rating.",
+         "description": "Read a photo's Develop settings (all sliders, tone curve, color mixer, black & white, crop) and rating.",
          "inputSchema": {"type": "object", "properties": {"path": path}, "required": ["path"]}},
         {"name": "set_settings", "title": "Change photos' edits",
          "description": format!("Change settings on one or more photos; settings not named stay as they are. Names: {}. \
-curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance and mono_mix are objects keyed by colour (red, orange, yellow, green, aqua, blue, purple, magenta); crop is [left, top, right, bottom] 0..1.", SETTING_NAMES.join(", ")),
+curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance and mono_mix are objects keyed by color (red, orange, yellow, green, aqua, blue, purple, magenta); crop is [left, top, right, bottom] 0..1.", SETTING_NAMES.join(", ")),
          "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path, "settings": {"type": "object"}, "new_version": {"type": "boolean", "description": "Start a separate AI version (for an alternative look) instead of adding to this request's"}}, "required": ["settings"]}},
         {"name": "reset_settings", "title": "Reset photos",
          "description": "Put photos back to Develop's defaults (their versions and ratings are kept).",
          "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path}}},
         {"name": "list_presets", "title": "List presets", "description": "List the user's develop presets.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "apply_preset", "title": "Apply a preset",
-         "description": "Apply a develop preset to photos (tone, presence, colour, curve, mixer, detail and profile; white balance if the preset carries it).",
+         "description": "Apply a develop preset to photos (tone, presence, color, curve, mixer, detail and profile; white balance if the preset carries it).",
          "inputSchema": {"type": "object", "properties": {"preset": {"type": "string"}, "paths": paths, "path": path, "new_version": {"type": "boolean", "description": "Start a separate AI version (for an alternative look) instead of adding to this request's"}}, "required": ["preset"]}},
         {"name": "save_preset", "title": "Save a preset",
          "description": "Save a photo's current look as a develop preset.",
@@ -974,17 +974,17 @@ curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance 
         {"name": "restore_version", "title": "Restore a version", "description": "Make a saved version the photo's current edit.",
          "inputSchema": {"type": "object", "properties": {"path": path, "name": {"type": "string"}}, "required": ["path", "name"]}},
         {"name": "check_photo", "title": "Measure a photo",
-         "description": "Render the photo with its current edit and measure it, for checking an edit without looking: brightness histogram (32 bins) and percentiles per channel, clipping (blown highlights, crushed shadows), tone zones, contrast, colour cast in neutral areas (with which way to move temperature and tint), saturation and the share of each Color Mixer colour, brightness in a 3x3 grid, a detail (sharpness) score, and plain-language notes. Use it before and after changes.",
+         "description": "Render the photo with its current edit and measure it, for checking an edit without looking: brightness histogram (32 bins) and percentiles per channel, clipping (blown highlights, crushed shadows), tone zones, contrast, color cast in neutral areas (with which way to move temperature and tint), saturation and the share of each Color Mixer color, brightness in a 3x3 grid, a detail (sharpness) score, and plain-language notes. Use it before and after changes.",
          "inputSchema": {"type": "object", "properties": {"path": path, "long_edge": {"type": "integer", "minimum": 256, "maximum": 2000}}, "required": ["path"]}},
         {"name": "check_photos", "title": "Measure many photos",
-         "description": "Measure a batch of photos (a folder, or a list of paths) and return one short row per photo: rating, edited, detail (sharpness) score, mean brightness, clipping and the colour cast in neutral areas. Use it to survey or compare many photos instead of calling check_photo on each. Pass focus: true to also measure focus at full size (edge width of the sharpest area; slower), for example to find the sharp photos in a shoot. Returns up to `count` photos (default 30, max 60) from `start`, fewer if measuring takes more than about 35 seconds (so the call does not time out); call again with next_start until it is null.",
+         "description": "Measure a batch of photos (a folder, or a list of paths) and return one short row per photo: rating, edited, detail (sharpness) score, mean brightness, clipping and the color cast in neutral areas. Use it to survey or compare many photos instead of calling check_photo on each. Pass focus: true to also measure focus at full size (edge width of the sharpest area; slower), for example to find the sharp photos in a shoot. Returns up to `count` photos (default 30, max 60) from `start`, fewer if measuring takes more than about 35 seconds (so the call does not time out); call again with next_start until it is null.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "start": {"type": "integer", "minimum": 0}, "count": {"type": "integer", "minimum": 1, "maximum": 60}, "long_edge": {"type": "integer", "minimum": 256, "maximum": 2000}, "focus": {"type": "boolean"}}}},
         {"name": "cull_photos", "title": "Quick rating",
          "description": "Quick rating, as in Develop: a photo gets one more star on top of the stars it has for each check you give that it passes (focus: sharp on the eyes when there is a face, else on the sharpest part; exposure: not too bright or dark to bring back; eyes: nobody with eyes shut or mid-blink; burst: the best of near-identical shots taken seconds apart; edge: no face cut by the frame), at most 5 stars. Each check counts once per photo, ever, so running it again adds nothing; stars from Quick rating can be taken off alone with remove_quick_stars: true. It never sets stars to a fixed number: stars mean what the user decides. Measuring takes a few seconds per photo, so a large folder takes several calls: while status is measuring, call again with the same arguments (measurements are kept, also between sessions). Without apply it only reports what would happen.",
          "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "paths": paths, "path": path, "checks": {"type": "array", "items": {"type": "string", "enum": ["focus", "exposure", "eyes", "burst", "edge"]}, "description": "Default focus and burst"}, "strictness": {"type": "string", "enum": ["relaxed", "normal", "strict"], "description": "Default normal"}, "apply": {"type": "boolean"}, "remove_quick_stars": {"type": "boolean", "description": "Take off every star Quick rating gave these photos, and only those"}}}},
         {"name": "auto_white_balance", "title": "Auto white balance",
-         "description": "Let Develop set the white balance of photos itself, by measuring renders: from the grey and white parts of the picture when there are enough, otherwise (firelight, tungsten) from people's skin when there are faces (measured as if the faces were at 20%, cooled to a natural colour strength without turning pink). Changes temperature (and tint when going by neutral areas) only, never exposure, and saves into the photo's AI version. Returns, per photo, the temperature set, the method, readings before and after, and anything worth a look. Several seconds per photo; for many photos it may return early with remaining above 0: call again with the rest. Prefer this to adjusting temperature by hand.",
-         "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path, "from": {"type": "string", "enum": ["auto", "skin"], "description": "auto (default): neutral areas when there are enough, else skin; skin: go by the faces only (the Skin button), setting temperature for skin colour strength and tint for skin hue"}}}},
+         "description": "Let Develop set the white balance of photos itself, by measuring renders: from the gray and white parts of the picture when there are enough, otherwise (firelight, tungsten) from people's skin when there are faces (measured as if the faces were at 20%, cooled to a natural color strength without turning pink). Changes temperature (and tint when going by neutral areas) only, never exposure, and saves into the photo's AI version. Returns, per photo, the temperature set, the method, readings before and after, and anything worth a look. Several seconds per photo; for many photos it may return early with remaining above 0: call again with the rest. Prefer this to adjusting temperature by hand.",
+         "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path, "from": {"type": "string", "enum": ["auto", "skin"], "description": "auto (default): neutral areas when there are enough, else skin; skin: go by the faces only (the Skin button), setting temperature for skin color strength and tint for skin hue"}}}},
         {"name": "search_photos", "title": "Search photos",
          "description": "Find photos by keyword, person's name, file name, or by describing what is in them (\"red car at night\", \"bride and groom dancing\"). Searches the user's library (the folders they added in Develop), or one folder if folder is given. Word matches come first, then the photos whose content fits the description best.",
          "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "folder": {"type": "string"}, "min_rating": {"type": "integer", "minimum": 0, "maximum": 5}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, "required": ["query"]}},
@@ -995,7 +995,7 @@ curve is a list of [x, y] points 0..1; hsl_hue / hsl_saturation / hsl_luminance 
          "description": "Suggest keywords for photos from what is in them (wedding, car, flower, beach, dog...), by an image-understanding model running on this computer. Suggestions only: add the right ones with set_keywords.",
          "inputSchema": {"type": "object", "properties": {"paths": paths, "path": path}}},
         {"name": "list_people", "title": "List people",
-         "description": "The people the user has named in Develop (faces are recognised across the library), with how many photos each is in. Search for a person's photos with search_photos and their name.",
+         "description": "The people the user has named in Develop (faces are recognized across the library), with how many photos each is in. Search for a person's photos with search_photos and their name.",
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "check_focus", "title": "Check focus",
          "description": "Measure focus on the full-size photo: the edge width in pixels of its sharpest area (about 2.7 at best; crisp detail reads 2.5-3.5; bigger is softer), across and down (a big difference can mean motion blur), where that area is, the typical edge width of the whole picture, and a verdict. Also returns a 100% crop (512 x 512 px) of the sharpest area so you can see whether the subject is in focus; pass include_crop: false if you cannot see images. For many photos use check_photos with focus: true.",
@@ -1052,6 +1052,7 @@ fn blank() -> Saved {
         mono_mix: [0.0; 8],
         masks: Vec::new(),
         transform: crate::transform::DEFAULT,
+        removals: Vec::new(),
     }
 }
 
@@ -1093,9 +1094,9 @@ fn apply_json(s: &mut Saved, changes: &Value) -> Result<(), String> {
         Ok(x.clamp(lo, hi))
     };
     let colours = |key: &str, v: &Value, row: &mut [f32; 8]| -> Result<(), String> {
-        let m = v.as_object().ok_or_else(|| format!("{key} must be an object keyed by colour"))?;
+        let m = v.as_object().ok_or_else(|| format!("{key} must be an object keyed by color"))?;
         for (name, value) in m {
-            let i = COLOUR_KEYS.iter().position(|c| c.eq_ignore_ascii_case(name)).ok_or_else(|| format!("{key}: unknown colour {name}"))?;
+            let i = COLOUR_KEYS.iter().position(|c| c.eq_ignore_ascii_case(name)).ok_or_else(|| format!("{key}: unknown color {name}"))?;
             row[i] = value.as_f64().ok_or_else(|| format!("{key}.{name} must be a number"))?.clamp(-100.0, 100.0) as f32;
         }
         Ok(())

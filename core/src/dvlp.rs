@@ -45,6 +45,9 @@ pub struct Saved {
     /// How much of AI Denoise's result is used, 0..100 (100 = all of it; the rest is the
     /// picture as decoded). Only counts while `denoise` is on.
     pub denoise_amount: f32,
+    /// What was removed with Remove (see removals.rs). Not among the `settings` fields: it has a
+    /// line of its own, which apps that don't know it keep (see `removed_lines`).
+    pub removals: Vec<crate::removals::Removal>,
 }
 
 /// AI Denoise's amount a photo starts with: all of it, as before there was a choice.
@@ -126,7 +129,7 @@ pub fn parse_line(line: &str) -> Option<(PathBuf, Saved)> {
     let shadow_fade = fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(SHADOW_FADE_DEFAULT).clamp(0.0, 100.0);
     // AI Denoise's amount, after that (added in 0.6.3).
     let denoise_amount = fields.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(DENOISE_AMOUNT_DEFAULT).clamp(0.0, 100.0);
-    Some((PathBuf::from(path), Saved { denoise_amount, shadow_fade, values, quarter_turns, profile, denoise, crop, angle, sharpen, tint, presence, lens, spots, curve, regions, hsl, mono, mono_mix, masks, transform }))
+    Some((PathBuf::from(path), Saved { removals: Vec::new(), denoise_amount, shadow_fade, values, quarter_turns, profile, denoise, crop, angle, sharpen, tint, presence, lens, spots, curve, regions, hsl, mono, mono_mix, masks, transform }))
 }
 
 /// The settings saved in `photo`'s sidecar, read directly (command-line and MCP use).
@@ -143,7 +146,11 @@ pub fn sidecar_with(photo: &Path, extension: &str) -> PathBuf {
     let mut name = photo.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".");
     name.push(extension);
-    photo.with_file_name(name)
+    let real = photo.with_file_name(name);
+    match crate::apart::dir() {
+        Some(own) => crate::apart::edit_file(own, &real),
+        None => real,
+    }
 }
 
 pub const SIDECAR_EXTENSION: &str = "dvlp";
@@ -304,6 +311,20 @@ pub fn saved_fields(s: &Saved) -> String {
     )
 }
 
+/// The lines that say what was removed from the photo: `removed`, the version's name (empty: the
+/// photo's own edit) and the removals. An app that doesn't know them keeps them as they are; one
+/// that writes them again leaves out the ones it read (see `is_removed_line`).
+pub fn removed_lines(saved: Option<&Saved>, versions: &[Version]) -> Vec<String> {
+    let line = |name: &str, s: &Saved| (!s.removals.is_empty()).then(|| format!("{REMOVED}{name}\t{}", crate::removals::to_field(&s.removals)));
+    saved.and_then(|s| line("", s)).into_iter().chain(versions.iter().filter_map(|v| line(&clean_name(&v.name), &v.saved))).collect()
+}
+
+const REMOVED: &str = "removed\t";
+
+pub fn is_removed_line(line: &str) -> bool {
+    line.starts_with(REMOVED)
+}
+
 /// What a sidecar holds.
 #[derive(Default)]
 pub struct Sidecar {
@@ -436,6 +457,7 @@ pub fn clean_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
 pub fn parse_sidecar(text: &str) -> Sidecar {
     let mut out = Sidecar::default();
     let (mut settings_fields, mut named) = (None, None);
+    let mut removed: Vec<(String, Vec<crate::removals::Removal>)> = Vec::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("settings\t") {
             out.saved = parse_line(&format!("photo\t{rest}")).map(|(_, s)| s);
@@ -470,6 +492,10 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
             // Version 2 lines: read, and kept in `other` as well so writers carry them over.
             if let Some(rest) = line.strip_prefix("named\t") {
                 named = Some(parse_named(rest));
+            } else if let Some(rest) = line.strip_prefix(REMOVED) {
+                if let Some((name, field)) = rest.split_once('\t') {
+                    removed.push((clean_name(name), crate::removals::from_field(field)));
+                }
             } else if let Some(rest) = line.strip_prefix("source\t") {
                 let (kind, name) = rest.split_once('\t').unwrap_or((rest, ""));
                 out.source = Some((clean_name(kind), clean_name(name)));
@@ -502,6 +528,16 @@ pub fn parse_sidecar(text: &str) -> Sidecar {
         }
         out.named_extra = extra;
     }
+    // The first line for an edit counts: when a phone's file is taken in, ours come first.
+    for (name, removals) in removed.into_iter().rev() {
+        if name.is_empty() {
+            if let Some(s) = &mut out.saved {
+                s.removals = removals;
+            }
+        } else if let Some(v) = out.versions.iter_mut().find(|v| v.name == name) {
+            v.saved.removals = removals;
+        }
+    }
     out
 }
 
@@ -517,7 +553,8 @@ fn keywords_of(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
     lines
 }
 
-/// Lines either side doesn't know, ours first, each once. (Not those of `keywords_of`.)
+/// Lines either side doesn't know, ours first, each once. (Not those of `keywords_of`, nor those
+/// of `removed_lines`, which are written again from the edits they belong to.)
 fn other_lines(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
     let mut out = mine.other.clone();
     for l in &theirs.other {
@@ -525,6 +562,7 @@ fn other_lines(mine: &Sidecar, theirs: &Sidecar) -> Vec<String> {
             out.push(l.clone());
         }
     }
+    out.retain(|l| !is_removed_line(l));
     crate::keywords::without_changes(out)
 }
 
@@ -560,6 +598,7 @@ pub fn starting(kelvin: f32, finished: bool) -> Saved {
         transform: crate::transform::DEFAULT,
         shadow_fade: SHADOW_FADE_DEFAULT,
         denoise_amount: DENOISE_AMOUNT_DEFAULT,
+        removals: Vec::new(),
     }
 }
 
@@ -673,6 +712,7 @@ pub fn with_phone_edit(ours: &str, phone_text: &str, phone: &str, saved_at: u64,
         lines.push(format!("star\t{}", clean_name(star)));
     }
     lines.push(format!("phone\t{}\t{saved_at}", clean_name(phone)));
+    lines.extend(removed_lines(settings.as_ref(), &versions));
     lines.extend(other_lines(&mine, &theirs));
     Some(lines.join("\n") + "\n")
 }
@@ -757,8 +797,56 @@ fn versions_only(mine: &Sidecar, theirs: &Sidecar, saved_at: u64) -> String {
     if let Some((name, time)) = &mine.phone {
         lines.push(format!("phone\t{}\t{time}", clean_name(name)));
     }
+    lines.extend(removed_lines(mine.saved.as_ref(), &versions));
     lines.extend(other_lines(mine, theirs));
     lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod removed_tests {
+    use super::*;
+    use crate::removals::{Removal, Stroke, Way};
+
+    fn removed(x: f32, name: &str) -> Vec<Removal> {
+        vec![Removal { strokes: vec![Stroke { points: vec![[x, 0.5]], radius: 0.05, erase: false }], way: Way::Network, fills: [name.into(), String::new()] }]
+    }
+
+    fn file(saved: &Saved, versions: &[Version]) -> String {
+        let mut lines = vec![SIDECAR_HEADER.to_owned(), format!("settings\t{}", saved_fields(saved))];
+        lines.extend(versions.iter().map(|v| format!("version\t{}\t{}\t{}", v.name, v.time, saved_fields(&v.saved))));
+        lines.extend(removed_lines(Some(saved), versions));
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn each_edit_keeps_what_was_removed_from_it() {
+        let main = Saved { removals: removed(0.25, "aa"), ..starting(5200.0, false) };
+        let versions = [
+            Version { name: "Warm".into(), time: 5, saved: Saved { removals: removed(0.75, "bb"), ..starting(6000.0, false) } },
+            Version { name: "Plain".into(), time: 6, saved: starting(5000.0, false) },
+        ];
+        let side = parse_sidecar(&file(&main, &versions));
+        assert_eq!(side.saved.as_ref(), Some(&main));
+        assert_eq!(side.versions, versions);
+        // Kept as well by an app that doesn't know the lines: they are among the others.
+        assert_eq!(side.other.iter().filter(|l| is_removed_line(l)).count(), 2);
+        // The version is gone (deleted by such an app): its line means nothing.
+        let orphan = file(&main, &versions).lines().filter(|l| !l.starts_with("version\tWarm")).collect::<Vec<_>>().join("\n");
+        assert_eq!(parse_sidecar(&orphan).versions, versions[1..]);
+    }
+
+    #[test]
+    fn a_phones_edit_brings_its_own_removals_and_ours_go_to_the_version_kept() {
+        let ours = Saved { removals: removed(0.25, "aa"), ..starting(5200.0, false) };
+        let mut theirs = Saved { removals: removed(0.75, "bb"), ..starting(5200.0, false) };
+        theirs.values[1] = 1.0;
+        let merged = parse_sidecar(&with_phone_edit(&file(&ours, &[]), &file(&theirs, &[]), "Pixel", 100, "Studio PC").unwrap());
+        assert_eq!(merged.saved.as_ref(), Some(&theirs));
+        let version = |n: &str| merged.versions.iter().find(|v| v.name == n).map(|v| v.saved.clone());
+        assert_eq!(version("Studio PC"), Some(ours.clone()));
+        assert_eq!(version("Pixel"), Some(theirs));
+        assert_eq!(merged.other.iter().filter(|l| is_removed_line(l)).count(), 3);
+    }
 }
 
 #[cfg(test)]

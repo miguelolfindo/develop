@@ -1386,6 +1386,7 @@ dependencies = [
  "eframe",
  "embed-resource",
  "half",
+ "hmac-sha256",
  "image 0.25.10",
  "libc",
  "notify",

@@ -34,7 +34,7 @@ const ANDROID: &[Device] = &[Device::Android];
 /// What, whose, licence, page, and where it is.
 const CREDITS: &[(&str, &str, &str, &str, &[Device])] = &[
     ("Lens profiles", "The Lensfun project", "CC BY-SA 3.0", "https://github.com/lensfun/lensfun", ALL),
-    ("Colour profiles", "Made from the camera measurements in Physlight, by Weta Digital (Winquist and Thurston, 2022)", "Apache-2.0", "https://doi.org/10.5281/zenodo.6590768", ALL),
+    ("Color profiles", "Made from the camera measurements in Physlight, by Weta Digital (Winquist and Thurston, 2022)", "Apache-2.0", "https://doi.org/10.5281/zenodo.6590768", ALL),
     ("Reading camera raws", "rawler, of the dnglab project", "LGPL-2.1", "https://github.com/dnglab/dnglab", COMPUTER),
     ("How Sony's own lens corrections are read", "The darktable project", "GPL-3.0", "https://github.com/darktable-org/darktable", COMPUTER),
     ("AI noise reduction", "RawNIND, by Brummer and De Vleeschouwer, as packaged by darktable-ai", "GPL-3.0", "https://github.com/darktable-org/darktable-ai", COMPUTER),

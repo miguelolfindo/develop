@@ -260,7 +260,7 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
     } else if off < -6.0 {
         "skin is pinker or cooler than natural: raise temperature (or lower tint if it looks magenta)".to_owned()
     } else if saturation > SKIN_SATURATION + 0.05 {
-        "skin is too strongly coloured: the picture is too warm (lower temperature) or too saturated".to_owned()
+        "skin is too strongly colored: the picture is too warm (lower temperature) or too saturated".to_owned()
     } else if saturation < SKIN_SATURATION - 0.08 && off < 0.0 {
         "skin is pale and slightly cool: raise temperature a little".to_owned()
     } else {
@@ -274,7 +274,7 @@ pub fn measure(rgb: &[u8], width: usize, height: usize) -> Value {
         "face_brightness_percent": (linear * 1000.0).round() / 10.0,
         "exposure_to_target_stops": (to_target * 100.0).round() / 100.0,
         "reading": reading,
-        "how_to_read": "Skin is measured as if the faces were at 20% brightness (Develop shifts exposure for the measurement only; do not change exposure for this, and leave the photo's exposure as it is). saturation is skin colour strength at that brightness: about 0.36 looks natural; much higher means the picture is too warm (orange light makes skin stronger rather than a different hue), so lower temperature, measuring again, until it is near 0.36. off_skin_line_deg is the hue against the skin line (123 degrees on Develop's vectorscope): below about -6 the skin is turning pink or cool, so stop or go back up. Change only temperature and tint for this. Use it when neutral_areas has little to measure (warm light, fire, tungsten); when both measure something and disagree, the light is mixed: favour skin for photos of people",
+        "how_to_read": "Skin is measured as if the faces were at 20% brightness (Develop shifts exposure for the measurement only; do not change exposure for this, and leave the photo's exposure as it is). saturation is skin color strength at that brightness: about 0.36 looks natural; much higher means the picture is too warm (orange light makes skin stronger rather than a different hue), so lower temperature, measuring again, until it is near 0.36. off_skin_line_deg is the hue against the skin line (123 degrees on Develop's vectorscope): below about -6 the skin is turning pink or cool, so stop or go back up. Change only temperature and tint for this. Use it when neutral_areas has little to measure (warm light, fire, tungsten); when both measure something and disagree, the light is mixed: favour skin for photos of people",
     })
 }
 

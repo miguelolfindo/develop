@@ -8,7 +8,8 @@ covers everything the app does, in the order you would use it.
 
 1. [Installing and updating](#1-installing-and-updating)
 2. [The window](#2-the-window)
-3. [Finding and organising photos](#3-finding-and-organising-photos)
+   - [When Develop server helps](#when-develop-server-helps) · [Your phone without a file server](#your-phone-without-a-file-server)
+3. [Finding and organizing photos](#3-finding-and-organizing-photos)
    - [Grid view](#grid-view) · [Search](#search) · [EXIF](#exif) · [Keywords](#keywords)
      · [The library](#the-library) · [Sharing a library](#sharing-a-library) · [People](#people)
      · [Moving a folder](#moving-a-folder)
@@ -20,7 +21,7 @@ covers everything the app does, in the order you would use it.
      · [Color mixer](#color-mixer) · [Black and white mix](#black-and-white-mix)
      · [Detail](#detail) · [Lens correction](#lens-correction) · [Transform](#transform)
      · [Masks](#masks)
-     · [Heal](#heal)
+     · [Heal](#heal) · [Remove](#remove)
 6. [Undo, reset, copy and paste](#6-undo-reset-copy-and-paste)
 7. [Exporting](#7-exporting)
 8. [Converting to DNG](#8-converting-to-dng)
@@ -39,8 +40,21 @@ covers everything the app does, in the order you would use it.
 ### Windows
 
 Download `develop_x.y.z_x64-setup.exe` from the [Releases](https://github.com/miguelolfindo/develop/releases) page and run it.
-It installs for your user account only (into `%LOCALAPPDATA%\Develop`), so no administrator
-rights are needed. Installing a newer version over an older one keeps your settings and edits.
+It asks who will use Develop:
+
+- **Just me** installs it for your Windows account only (into `%LOCALAPPDATA%\Develop`). No administrator
+  rights are needed.
+- **Everyone on this computer** installs one copy for all accounts (into `Program Files\Develop`). An administrator has to
+  approve it, now and for each update. Every account keeps its own settings, library and people; edits are kept
+  beside the photos as always.
+
+Installing a newer version over an older one keeps your settings and edits.
+
+**You have Develop for yourself and want it for everyone?** Up to version 0.6.8 Develop could only be installed for one account.
+Download the installer from the [Releases](https://github.com/miguelolfindo/develop/releases) page, run it and choose
+**Everyone on this computer** (the update inside Develop keeps things as they are and doesn't ask). Your own copy is
+replaced; your settings and edits stay. If other accounts on this computer have a copy of their own, uninstall it there, in
+**Settings › Apps**, while signed in to that account; the installer can't reach it. To go back to a copy only for you, uninstall the shared one first.
 
 ### macOS
 
@@ -64,6 +78,9 @@ you). If there is one, a dialog shows what is new, with three choices:
 
 An update is only offered once its installer for your system is ready to download.
 
+When Develop is installed for everyone on a Windows computer, Windows asks for an administrator before the update
+goes in, and Develop closes in the other accounts that have it open. If nobody approves, the version you have stays.
+
 If an update can't be put in place on a Mac, the dialog says why, and the version you have stays as it
 is. When macOS doesn't allow it, turn Develop on in **System Settings > Privacy & Security > App
 Management** and try again. Or click **Download it yourself**, open the downloaded file and drag
@@ -77,11 +94,12 @@ bar saying what it is reading. The full window follows a few seconds later.
 
 ### Uninstalling
 
-If Develop's icon is by the clock, first untick **Start this when I sign in to the computer** in Settings,
+If Develop's icon is by the clock, first uncheck **Start this when I sign in to the computer** in Settings,
 **Phones**, and choose **Quit until Develop is opened again** from the icon.
 
-Windows: **Settings › Apps**, or run `uninstall.exe` in `%LOCALAPPDATA%\Develop`. macOS: drag
-Develop from Applications to the Bin. Your photos and their `.dvlp` edit files stay where they
+Windows: **Settings › Apps**, or run `uninstall.exe` in the folder Develop is in (`%LOCALAPPDATA%\Develop`, or `Program Files\Develop`
+when it is there for everyone, which needs an administrator). macOS: drag
+Develop from Applications to the Trash. Your photos and their `.dvlp` edit files stay where they
 are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be deleted by hand.
 
 ---
@@ -118,7 +136,10 @@ are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be 
 - **Inspector** (right): the photo's file name and type, when it was taken, the camera, size and
   as-shot white balance (hover for details), then **Undo**, **Redo** and **Reset All**, and the
   View, Histogram and Vectorscope sections. A thick dark line marks where the editing sections
-  begin; they scroll below it. **Export…** sits at the bottom.
+  begin; they scroll below it. **Export…** sits at the bottom. In a short window, such as on a
+  small laptop, Vectorscope folds by itself, then View, so the sliders and Export stay in reach;
+  click a title to open it all the same. In a very short window, View and Vectorscope are at the end
+  of the scrolling part. They come back when the window is higher.
 - **Filmstrip** (bottom): the photos of the current folder, or of a search.
 
 **Sizes:** drag the edge of the left or right panel to make it wider or narrower, and the top edge
@@ -159,12 +180,61 @@ Click the gear at the right of the top bar, or press **Ctrl+,** (**Cmd+,** on a 
   it) stays there.
 - **Phones:** run Develop server on this computer, and what stays when you close Develop. See
   [Your phone without a file server](#your-phone-without-a-file-server).
-- **About:** Develop's version and licence, and everyone whose work is in it, with links.
+- **About:** Develop's version and license, and everyone whose work is in it, with links.
+
+### When Develop server helps
+
+Your photos are at home, on a computer or a file server (NAS). You often aren't. Develop server is a small
+program that stays on at home, takes in the photos you send from your other computers, and helps them open the ones
+that are there. Nothing goes through someone else's cloud, and nothing already at home is changed or replaced.
+
+**Your laptop fills up halfway through a long trip.** Three weeks away, and by the second one there is no room
+for another card. Each evening you select the day's photos in Develop, choose **Send to the server…**, and leave it
+running on the hotel's Wi-Fi. They arrive at home already filed, by year and month for example. Then you can make room
+on the laptop and keep shooting. Before you delete anything:
+
+- Look on the server's page, or in the folder at home, to see that the photos are there.
+- **Only the photos are sent, not your edits.** If you have edited some, keep those photos and their `.dvlp` files on the laptop
+  until you are home, or copy the `.dvlp` files yourself.
+- Have a second copy of what matters, such as a backup of the drive at home. Once a photo is off the card and the laptop,
+  the one at home is the only one.
+
+**Your laptop is lost, stolen or dropped.** The photos you sent are at home. Only the ones since the last time
+you sent are gone.
+
+**You want your photos in your own hands.** With an online photo service, your pictures sit on
+someone else's computers, and you can't see how well they are protected. Such a service holds the photos of
+a great many people, which makes it a tempting target. With Develop server your photos stay on your own drives.
+Home systems get attacked too, so look after yours: keep the computer or file server up to date, use good
+passwords, and reach it from outside through a VPN or Tailscale, never by opening it to the internet on your router.
+
+**You want to edit last month's photos from a hotel room.** Your library is on a file server, and your laptop opens its
+folders over the VPN. A large raw would take a long time to arrive. With the server, it opens on its small copy, under
+1 MB, and you can start editing while the full one is still on its way. The edit is saved beside the photo at home, so it is there
+on your desktop computer when you get back.
+
+**Several people at home take photos.** Everyone sends theirs from their own computer, and they land in one library, filed by
+the same rule. A photo that is there already is skipped.
+
+**Before any trip:**
+
+- Set up a way into your home network: a VPN, or Tailscale, which comes with the server.
+- On the server's page, choose where photos should go, under **Uploads**.
+- Connect the laptop while you are at home: **Connect…** in the Library panel, with a code from the server's page. With
+  Tailscale, also type the address the page shows for it.
+- Leave the computer or file server at home on. If it is your desktop computer, check **Keep this computer awake while the server is on**.
+- Send one photo with the laptop on your phone's hotspot instead of the home Wi-Fi, while you can still fix it.
+
+**Which one do you need?**
+
+- *A file server that is always on:* run it there. See the [setup notes](../server/docker/SETUP.md).
+- *No file server:* your own computer can run it, as described next, and take in photos from your laptop. It has to stay on and awake.
+- *One computer, and you only edit there:* you don't need the server. Everything else in this guide works without it.
 
 ### Your phone without a file server
 
 Develop on a phone reaches your library through Develop server. The best place for it is a file server
-(NAS), which is always on. If you have none, this computer can do it: in Settings, **Phones**, tick
+(NAS), which is always on. If you have none, this computer can do it: in Settings, **Phones**, check
 **Run Develop server on this computer**. It is off until you do.
 
 - Your phones then see the folders in your [library](#the-library), while this computer is on and awake.
@@ -201,7 +271,7 @@ Develop's window. Both are off until you turn them on.
 
 ---
 
-## 3. Finding and organising photos
+## 3. Finding and organizing photos
 
 ### Opening photos
 
@@ -212,7 +282,7 @@ Develop's window. Both are off until you turn them on.
 
 **Opening at once from Develop server.** When the photo's folder is on a file server that runs
 Develop server, and this computer has joined it (it does so by itself when Develop finds the
-server), a camera raw opens straight away on the small working copy the server keeps for the
+server), a camera raw opens right away on the small working copy the server keeps for the
 phones, with its edit, while the raw is read. The photo's details say *Opened on its working copy*.
 When the raw has been read it takes the copy's place without a flicker; anything you changed in the
 meantime stays. Until then the picture is the copy's size, so it looks softer zoomed in, and an
@@ -273,7 +343,7 @@ next to a folder to open it, click its name to show its photos. **Read again** (
 arrow) reads the drives, network and folders again.
 
 Right-click a folder and choose **Add to Library** to have it searched with the others and its
-faces recognised (see [The library](#the-library)); a folder already in the library offers
+faces recognized (see [The library](#the-library)); a folder already in the library offers
 **Remove from Library**. **Move to…** moves the folder somewhere else safely (see
 [Moving a folder](#moving-a-folder)).
 
@@ -360,7 +430,7 @@ Type in the box at the top of the filmstrip. Every word must appear in a photo's
   finds every other Talia and every other Cruz.
 
 The search runs in the background: on a big library it can take a few seconds, and the window
-carries on meanwhile. Searching by content works in English, on library photos Develop has
+continues meanwhile. Searching by content works in English, on library photos Develop has
 already read.
 
 ### EXIF
@@ -428,7 +498,7 @@ all if you told it to leave the work to your computers. Everything happens on yo
 
 ### The library
 
-The library is the set of folders you want searched together and whose faces Develop recognises.
+The library is the set of folders you want searched together and whose faces Develop recognizes.
 It is under **LIBRARY** in Faces & Metadata.
 
 - **+ Add** picks a folder (its subfolders are included). Or right-click a folder under Folders and
@@ -464,7 +534,7 @@ kept, and it stays paused, also after closing Develop, until you click **Resume*
 library finding faces can take many hours, so pause it when you want the computer for something
 else. It also pauses by itself while a folder is being moved.
 
-**Closing while it reads:** Develop asks first. **Keep running** carries on; **Quit now** keeps
+**Closing while it reads:** Develop asks first. **Keep running** continues; **Quit now** keeps
 everything read so far (it is also saved every 20 seconds as it goes), and the rest is read the
 next time Develop opens.
 
@@ -479,7 +549,7 @@ library…**, then **Share all N**. (**Only 2019** shares just that one.) Or rig
 under Folders and choose **Share its library folders…**. Sharing a big library can take a while.
 It happens in the background: you can keep editing photos, and the top bar shows **Sharing library**
 with how far it has got (click **Details** for more). Faces & Metadata waits until it is done, and
-sharing slows down while you drag a slider, load or export. If you close Develop, sharing carries on
+sharing slows down while you drag a slider, load or export. If you close Develop, sharing continues
 the next time you open it, from where it got to.
 
 **Add it on the other computer.** Connect to the share first (on a Mac, in Finder: **Go > Connect
@@ -505,10 +575,10 @@ that are not in the first computer's library are not added.
   same person at about the same time, the later name wins; a name given on another computer shows
   which computer gave it, for example "named on MacBook-Air".
 - Each computer also keeps its own copy of the names, for when the folder can't be reached.
-- **Stop sharing…** offers **Stop on this computer** (the others carry on; come back later with
+- **Stop sharing…** offers **Stop on this computer** (the others continue; come back later with
   **Use the shared library again**) or **Stop for everyone** (each `.develop` folder is renamed
   `.develop-stopped-<date>` and kept as a backup). Folders shared together stop together. Either
-  way, this computer keeps a full copy and carries on as a library of its own.
+  way, this computer keeps a full copy and continues as a library of its own.
 
 Every computer sharing a library needs the same version of Develop. Versions 0.5.0 to 0.5.4 can
 lose faces when two computers change the same folder at once, and don't bring in all the folders
@@ -523,10 +593,10 @@ same names already at the destination. Click **Move** to go ahead.
 - On the same drive or network share, files are renamed, which is instant.
 - To another drive, every file is copied, read back and checked before anything is removed. The
   originals are removed only once all of them are safely copied. If the move stops part-way,
-  nothing is lost: run it again and it carries on, skipping what is already there.
+  nothing is lost: run it again and it continues, skipping what is already there.
 - The progress shows "Checking what is already there" first, then the copying. **Cancel** stops
   it at any time.
-- **Keep both:** if files with the same names but different photos are already there, tick it to
+- **Keep both:** if files with the same names but different photos are already there, check it to
   give the moved files a number (`DSC01234-2.ARW`), with their `.dvlp`, JPEG and `.xmp`. Nothing
   at the destination is ever replaced.
 - Edits are saved first. The library follows the folder: faces, names and search stay as they
@@ -597,7 +667,7 @@ Clicking a face fills the main window with that person:
   People. A small copy follows the pointer and says where it will go ("Move to Talia"); the face
   under the pointer is ringed in teal.
 - **Possible matches:** below a thin line, faces that look somewhat like this person but were not
-  sure enough to join them, most alike first, outlined in teal. Click the **tick** on the right
+  sure enough to join them, most alike first, outlined in teal. Click the **check mark** on the right
   ones, or pick several and drag them up above the line (or use **Add N possible matches**).
   Some may be people who only look alike: you decide.
 - Double-click a photo to open it; the filmstrip then shows this person's photos, and
@@ -607,7 +677,7 @@ Clicking a face fills the main window with that person:
   CR2 from the 2000s) only hold a tiny one, so their faces look blurry.
 
 People's names are written into their photos' `.dvlp` files (like keywords), so a search finds
-them and they travel with the photos. The face fingerprints that recognise people stay in
+them and they travel with the photos. The face fingerprints that recognize people stay in
 Develop's settings folder and are never written into your photos or sent anywhere.
 
 ### Ratings
@@ -620,7 +690,7 @@ remove the rating, or use **Rating** in the right-click menu. Ratings are kept i
 
 Quick rating adds a star to photos that pass checks you choose, on top of the stars they already
 have. Right-click a photo (or several selected photos) and choose **Quick rating…**, or right-click
-a folder under Folders and choose **Quick rating for its photos…**. Tick the checks:
+a folder under Folders and choose **Quick rating for its photos…**. Choose the checks:
 
 - **Focus**: sharp on the eyes when there is a face, otherwise sharp somewhere in the frame. Bigger
   pictures and higher ISO are allowed a little more softness.
@@ -631,7 +701,7 @@ a folder under Folders and choose **Quick rating for its photos…**. Tick the c
   eye facing the camera decides. Strict also holds back big laughs that squeeze the eyes almost
   shut. Faces too small to judge don't count.
 
-![The Quick rating window, with Focus and Exposure ticked](images/quick-rating.png)
+![The Quick rating window, with Focus and Exposure checked](images/quick-rating.png)
 
 Choose **How strict**: Relaxed, Normal or Strict. Develop looks at the photos in the background and
 shows how many stars it would add before anything changes. To keep working meanwhile, click **Keep
@@ -640,12 +710,12 @@ says when it is done; click it to bring the window back. Click **Add the stars**
 
 ![Quick rating in the top bar, finished](images/quick-rating-top-bar.png)
 
-- A photo gets one star for each ticked check it passes: sharp and well exposed is +2. It never
+- A photo gets one star for each of the chosen checks it passes: sharp and well exposed is +2. It never
   goes above 5 stars. The window shows how many photos get +1, +2 and so on before anything changes.
 - A check with nothing to judge counts as passed: a photo with nobody in it passes **Eyes open**
   and **Nobody cut off**, and a photo with no near-identical shots taken seconds before or after
-  counts as the best of its burst. Tick only the checks that matter for those photos.
-- Each check counts once per photo: running Focus again on the same photos adds nothing. Ticking a
+  counts as the best of its burst. Choose only the checks that matter for those photos.
+- Each check counts once per photo: running Focus again on the same photos adds nothing. Choosing a
   new check later can add one more star.
 - Stars from Quick rating show in teal on the cards. Right after adding them, **Undo** takes them
   back. Later, **Remove Quick rating stars** in the right-click menu takes off only those stars.
@@ -705,7 +775,7 @@ When several photos are selected and you right-click one of them, the menu appli
   - A photo that is not in your library is looked at for faces when you first show them (it
     takes a moment).
 - **Histogram:** red, green and blue, white where all three overlap.
-- **Vectorscope:** colours by hue (angle) and strength (distance from the centre); the amber line
+- **Vectorscope:** colors by hue (angle) and strength (distance from the center); the amber line
   is skin tone.
 
 ---
@@ -724,7 +794,7 @@ change.
 
 Save the current look and reuse it on other photos.
 
-- **Save:** type a name and click **Save**. Tick **Include white balance** if the preset should
+- **Save:** type a name and click **Save**. Check **Include white balance** if the preset should
   set temperature and tint too (useful for photos shot in the same light). Saving under an
   existing name replaces that preset.
 - **Apply:** click a preset's name. It applies to the open photo, or to every selected photo in
@@ -750,7 +820,7 @@ Versions are kept in the photo's `.dvlp` file, so they travel with it, and appea
 [filmstrip](#filmstrip), where right-clicking a version's card exports it or copies and pastes its
 settings. When the same photo was given stars in two places, the last change counts. A version edited
 on a phone through Develop server and the same version changed on the computer are merged: for each version, the newer change wins. Stars taken off on a phone come off on the
-computer too, and a photo you edited here after that opens on the phone with your newer edit. Versions made by an AI assistant are labelled `AI · ...` and
+computer too, and a photo you edited here after that opens on the phone with your newer edit. Versions made by an AI assistant are labeled `AI · ...` and
 `Before AI · ...` (see [section 10](#10-ai-assistants)).
 
 ### Auto
@@ -758,13 +828,13 @@ computer too, and a photo you edited here after that opens on the phone with you
 One click for a good start. Develop works on the photo in steps, and checks how the picture looks after
 each one:
 
-1. **Middle tones:** Exposure brings the bulk of the photo towards the middle of the histogram, with
+1. **Middle tones:** Exposure brings the bulk of the photo toward the middle of the histogram, with
    Highlights and Shadows for what falls outside. Night photos and sunsets go only part of the way, so
    they keep their mood, and bright photos stay bright.
 2. **Whites, then blacks:** out to the right and left ends of the histogram.
-3. **White balance:** a gentle correction when there is enough grey, or skin, to go by. If you have set the
+3. **White balance:** a gentle correction when there is enough gray, or skin, to go by. If you have set the
    white balance yourself, it is left alone.
-4. **Colour and detail:** Vibrance, Saturation, Texture, Clarity, and Dehaze for a hazy photo. Gentler
+4. **Color and detail:** Vibrance, Saturation, Texture, Clarity, and Dehaze for a hazy photo. Gentler
    when there are faces.
 5. **Noise:** on a noisy raw photo it switches on [AI Denoise](#detail); on a noisy JPEG or other picture
    it raises **Luminance** noise reduction.
@@ -772,13 +842,13 @@ each one:
 The looks:
 
 - **Neutral:** evens everything out, without a style of its own.
-- **Portrait:** softer and a little brighter, with gentler colour and detail. It suits any photo you want
+- **Portrait:** softer and a little brighter, with gentler color and detail. It suits any photo you want
   soft.
-- **Punchy:** more contrast, deeper blacks, stronger colour and crisper detail.
+- **Punchy:** more contrast, deeper blacks, stronger color and crisper detail.
 - **De-log:** for flat log pictures (video frames, photos taken with a log picture profile), which
   keep their tones squeezed into the middle on purpose. It brings back real blacks, bright parts that
-  stop short of pure white, contrast and colour, and settles the middle tones a little below middle
-  grey, as graded log footage usually is. When the sliders reach their limits before the picture has
+  stop short of pure white, contrast and color, and settles the middle tones a little below middle
+  gray, as graded log footage usually is. When the sliders reach their limits before the picture has
   an ordinary spread, it adds a gentle [tone curve](#tone-curve) as well; **Strength** moves the
   curve with the rest of the look, and taking the look off takes the curve off. With faces, it keeps
   skin from going too bright. On an ordinary (not log) photo it looks heavy; use Neutral there.
@@ -786,10 +856,10 @@ The looks:
   to go back to 100.
 
 A look replaces the Tone sliders, Vibrance and Saturation, and adds to the other sliders above. Crop,
-profile, curves and masks stay as they are (De-log's own curve aside). You can move any slider afterwards, and Strength keeps
+profile, curves and masks stay as they are (De-log's own curve aside). You can move any slider afterward, and Strength keeps
 what you changed. Click the same look again to take it off: the Tone sliders, Vibrance and Saturation go
 to 0, and the rest back to what they were. **Undo** brings back what you had. Auto goes by the whole
-picture, so a person against a bright window, or a scene lit in a single colour, may need a hand with
+picture, so a person against a bright window, or a scene lit in a single color, may need a hand with
 Exposure.
 
 When Auto switches on AI Denoise, the photo is opened again, which takes some seconds. Strength does not
@@ -812,15 +882,15 @@ Strength is hidden.
 - **Treatment:** **Color** or **Black & White**. Black & White turns the photo monochrome,
   replaces the Color Mixer with the [B&W Mix](#black-and-white-mix), and switches off Vibrance
   and Saturation.
-- **Profile:** how the camera's colours and base tone are rendered:
-  - **Develop:** Develop's own colour, and what new raw photos open with. Contrast is natural,
-    and bright colours of every kind fade gradually into white. It is made from measurements of 17 cameras
+- **Profile:** how the camera's colors and base tone are rendered:
+  - **Develop:** Develop's own color, and what new raw photos open with. Contrast is natural,
+    and bright colors of every kind fade gradually into white. It is made from measurements of 17 cameras
     (Canon EOS 100D, 200D, 1D X Mark II, 5D, 5D Mark II, III and IV, 5DS, M and R5; Hasselblad
     L1D-20c; Nikon D810 and D850; Sony a6400, a7 III, a7R III and a9). The Sony a7R V uses the
     a7R III's, and every other camera a general correction.
   - **Installed camera profiles** (`.dcp` files), listed by their own names, when there are any for
     your camera on the computer.
-  - **Standard (built-in):** Develop's earlier colour.
+  - **Standard (built-in):** Develop's earlier color.
   - **Linear:** no base curve: flat and dark, exactly what the sensor recorded.
 
   Each photo remembers its own profile. Photos edited before 0.5.5 keep the one they had, so they look
@@ -829,8 +899,8 @@ Strength is hidden.
   save it in a [preset](#presets) and apply that to all of them.
 
   For JPEG, PNG, TIFF and HEIC pictures the profile is fixed ("Picture (sRGB)").
-- **Shadow Fade** (with the Develop profile): how much colour very dark tones lose. At 100 the darkest
-  parts are nearly grey, which hides colour noise when you lift shadows; at 0 they keep all their colour.
+- **Shadow Fade** (with the Develop profile): how much color very dark tones lose. At 100 the darkest
+  parts are nearly gray, which hides color noise when you lift shadows; at 0 they keep all their color.
   It goes by how dark the tone was recorded, so raising Exposure does not change it.
 
 ### Crop and straighten
@@ -851,32 +921,32 @@ The viewer shows the cropped size in pixels and the angle while you crop.
 
 ### White balance
 
-- **Temp:** on camera raws, and any file that states its white balance, the colour temperature
+- **Temp:** on camera raws, and any file that states its white balance, the color temperature
   in kelvin (2000-12000 K). JPEG, HEIC, PNG and other finished pictures don't say what light they
   were taken in, so there **Temp** runs from -100 (cooler) to +100 (warmer), with 0 the picture as
   it is, and no kelvin is shown; edits made before 0.6.2 keep their look. Double-click its name for
   the as-shot value.
 - **Pick** (or **W**): the white balance eyedropper. Click something in the photo that should be
-  neutral grey or white, and temperature and tint are set to make it so. Esc cancels. Develop
+  neutral gray or white, and temperature and tint are set to make it so. Esc cancels. Develop
   says so if the spot is too dark or too bright to judge.
 - **As Shot:** the camera's own white balance.
 - **5500 K:** daylight (only where the photo has kelvin).
-- **Auto:** Develop finds the white balance itself. When enough of the picture is grey or white,
-  it makes those parts neutral: grey is the most reliable guide. When there is almost nothing
-  grey, as under firelight, candles and tungsten, it goes by people's skin instead: it finds the
+- **Auto:** Develop finds the white balance itself. When enough of the picture is gray or white,
+  it makes those parts neutral: gray is the most reliable guide. When there is almost nothing
+  gray, as under firelight, candles and tungsten, it goes by people's skin instead: it finds the
   faces, judges their skin as if the faces were correctly exposed, and cools the picture until the
-  skin's colour is natural rather than orange, stopping before skin turns pink. That is what makes
-  those photos come out right, where the camera leaves everything orange. With neither grey nor
-  faces it changes nothing. Faces lit by strongly coloured light (a blue or purple stage or LED
+  skin's color is natural rather than orange, stopping before skin turns pink. That is what makes
+  those photos come out right, where the camera leaves everything orange. With neither gray nor
+  faces it changes nothing. Faces lit by strongly colored light (a blue or purple stage or LED
   light) are left alone too, with a note saying so: no white balance can make that skin natural.
-  Only temperature (and tint, from grey areas) is changed, never exposure; a note under the button
+  Only temperature (and tint, from gray areas) is changed, never exposure; a note under the button
   says what it went by, and **Undo** goes back.
 - **Skin:** goes by the people only, whatever the rest of the picture shows, for when you care
   more about how the people look than about the walls (a face in shade beside a sunlit white
-  wall, say). Temperature sets how strongly coloured the skin is (cooling it when the light is
+  wall, say). Temperature sets how strongly colored the skin is (cooling it when the light is
   orange, never warming pale skin), and tint turns its hue to natural (a little green when skin
   looks pink, a little magenta when it looks green-yellow). It needs a face; without one, or under
-  strongly coloured light, it changes nothing and says why. Exposure is never changed, and
+  strongly colored light, it changes nothing and says why. Exposure is never changed, and
   **Undo** goes back.
 - **Tint:** -150 (green) to +150 (magenta), relative to the as-shot white balance.
 
@@ -890,7 +960,7 @@ The viewer shows the cropped size in pixels and the angle while you crop.
   tones and leaves shadows you opened with Shadows open.
 
 Highlights, Shadows and Whites adapt to each photo's own brightness. Where a bright light such as the
-sun runs past what the camera could record, Develop works out the missing colour from what is left, so
+sun runs past what the camera could record, Develop works out the missing color from what is left, so
 it fades to white without a ring.
 
 ### Presence
@@ -898,8 +968,8 @@ it fades to white without a ring.
 - **Texture:** fine detail and surface texture (negative values soften, for example skin).
 - **Clarity:** local contrast in the midtones.
 - **Dehaze:** removes (or adds) haze.
-- **Vibrance:** strengthens muted colours more than strong ones, and protects skin tones.
-- **Saturation:** strengthens or weakens every colour equally (-100 is grey).
+- **Vibrance:** strengthens muted colors more than strong ones, and protects skin tones.
+- **Saturation:** strengthens or weakens every color equally (-100 is gray).
 
 ### Tone curve
 
@@ -910,28 +980,28 @@ it fades to white without a ring.
   They overlap (Darks reaches across most of the range, for example).
 - **Reset:** a straight curve and every region at 0.
 
-The curve is applied so colours keep their hue (a sunset stays orange when its highlights come
+The curve is applied so colors keep their hue (a sunset stays orange when its highlights come
 down).
 
 ### Color mixer
 
-Hue, saturation and luminance (brightness) for eight colours: red, orange, yellow, green, aqua,
+Hue, saturation and luminance (brightness) for eight colors: red, orange, yellow, green, aqua,
 blue, purple and magenta. Choose **Hue**, **Saturation** or **Luminance** at the top; **Reset**
 puts that tab's sliders back to 0.
 
-- **Hue** moves a colour towards its neighbour (red towards orange or magenta, for example).
-- **Saturation** -100 turns a colour grey at its own brightness; +100 roughly doubles it.
-- **Luminance** brightens or darkens a colour without changing its hue.
+- **Hue** moves a color toward its neighbor (red toward orange or magenta, for example).
+- **Saturation** -100 turns a color gray at its own brightness; +100 roughly doubles it.
+- **Luminance** brightens or darkens a color without changing its hue.
 
-It works on the colours as you see them on screen, and leaves greys alone. Orange covers skin,
+It works on the colors as you see them on screen, and leaves grays alone. Orange covers skin,
 sand and warm light; blue covers most skies; green and yellow cover foliage.
 
 ### Black and white mix
 
-Shown instead of the Color Mixer when the treatment is **Black & White**: one slider per colour
-sets how bright that colour turns out in grey. For example, lower **Blue** for a darker sky,
+Shown instead of the Color Mixer when the treatment is **Black & White**: one slider per color
+sets how bright that color turns out in gray. For example, lower **Blue** for a darker sky,
 raise **Orange** for brighter skin or sand, raise **Green** and **Yellow** for lighter foliage.
-**Reset** puts every colour back to 0.
+**Reset** puts every color back to 0.
 
 ### Detail
 
@@ -939,7 +1009,7 @@ raise **Orange** for brighter skin or sand, raise **Green** and **Yellow** for l
   Fujifilm X-Trans) and on phone DNGs; switching it on or off opens the photo again, which takes
   a moment (progress shows in the inspector). On Windows it runs on the graphics card through
   DirectML; on a Mac, on the processor (Bayer raws) or the graphics card (other files). It changes the
-  noise, not the colour.
+  noise, not the color.
   - **Amount** (100 by default, shown while AI Denoise is on): lower keeps some of the grain. The photo
     opens again when you let go of the slider.
 - **Sharpening:** amount (0-150; 40 by default for raw files).
@@ -957,12 +1027,12 @@ and on a noisy one:
   removed first.
   - **Detail** (50 by default): higher keeps more fine detail; lower smooths more.
   - **Contrast** (0 by default): gives back texture that is bigger than the grain.
-- **Color** (0-100): removes colour blotches, keeping colours from bleeding across edges. 25 is enough
+- **Color** (0-100): removes color blotches, keeping colors from bleeding across edges. 25 is enough
   for most photos.
-  - **Detail** (50 by default): higher keeps small coloured details.
+  - **Detail** (50 by default): higher keeps small colored details.
   - **Smoothness** (50 by default): higher evens out wider blotches.
 
-Detail, Contrast and Smoothness are greyed out until their slider above is above 0. A trace of
+Detail, Contrast and Smoothness are grayed out until their slider above is above 0. A trace of
 fine grain is kept, so smooth areas don't look plastic. For raw files, **AI Denoise** above is
 usually cleaner still; the two can be used together. Noise reduction is kept in presets and
 versions.
@@ -980,8 +1050,8 @@ versions.
 - **Constrain Crop:** enlarges just enough that corrections never show empty borders.
 - **Distortion:** manual barrel or pincushion correction.
 - **Defringe:** **Purple Amount** and **Purple Hue**, **Green Amount** and **Green Hue** remove
-  coloured fringes on high-contrast edges.
-- **Red / Cyan** and **Blue / Yellow:** correct colour fringes towards the corners (lateral
+  colored fringes on high-contrast edges.
+- **Red / Cyan** and **Blue / Yellow:** correct color fringes toward the corners (lateral
   chromatic aberration).
 - **Vignette:** **Amount** darkens or lightens the corners, **Midpoint** sets how far in it reaches.
 
@@ -1062,13 +1132,13 @@ sky, lift a face in shadow, warm the sand, add clarity to a rock, all without to
   with the other one. **Size**, **Feather** (soft edge) and **Flow** (how much one stroke paints
   in; paint over a place again to build it up). **[** and **]** make the brush smaller or bigger,
   **Shift+[** and **Shift+]** change the feather.
-- **Auto Mask** keeps the brush to areas that look like the one under its centre (the small
+- **Auto Mask** keeps the brush to areas that look like the one under its center (the small
   cross), so it stops at edges: paint along a skyline with the cross in the sky and the trees or
-  roofs below are left out. Keep the centre on what you want: where it passes over something
+  roofs below are left out. Keep the center on what you want: where it passes over something
   else, that is painted in instead.
 - **Show Overlay** (or **O**) shows the selected mask in red while the brush is on. For Dodge and Burn
   it is off until you turn it on, so you see the tones you are changing.
-- The tick beside a mask switches it off and on, to compare; the **×** deletes it. You can rename
+- The checkbox beside a mask switches it off and on, to compare; the **×** deletes it. You can rename
   the selected mask under the list.
 - **Space**+drag (or the middle mouse button) pans while the brush is on.
 
@@ -1100,6 +1170,25 @@ left it. So you can heal from an area you already healed, or clone out an awkwar
 over it. Healing is worked out across
 the whole painted shape, so wide patches blend smoothly. A photo can have up to 64 spots, fewer when
 many are long painted ones; the panel says when there is no room for more.
+
+### Remove
+
+Take a whole thing out of a photo: a pole, a sign, somebody in the background. Heal copies from a place nearby;
+Remove fills the place with what could be behind it.
+
+1. Click **Paint to Remove** and paint over all of it, with as many strokes as it takes. **Size** sets
+   the brush. Where you painted too far, choose **Erase** (or hold **Alt**) and paint there.
+2. Press **Remove** (or **Enter**). Develop fills the place, usually within seconds.
+3. Not happy with it? Each thing you removed is in the list. **Try another** fills the place in
+   another way, from pieces of this photo and without AI; press it again for the first one.
+   **Put back** shows what was there again.
+
+It works best when the whole thing is painted over, and against a simple background such as sky, sand, water or a
+plain wall. In front of people, writing or a busy pattern the result can look wrong: always check it at
+100%. What is filled in is made up, not what was really there.
+
+Everything happens on your computer; the photo isn't sent anywhere, and its file is never changed. Copying settings to
+other photos leaves removals out.
 
 ---
 
@@ -1143,7 +1232,7 @@ open photo, as usual.
 | TIFF | **Bit depth** 8 or 16 bits |
 | DNG (original raw) | The original raw data, not a rendered picture: see [section 8](#8-converting-to-dng). **Embed the original raw file** stores the raw file inside the DNG too. |
 
-**Colour space:** sRGB.
+**Color space:** sRGB.
 
 **Size:** Original size, or resize by Long edge, Short edge, Width, Height (pixels),
 Megapixels, or Percentage. **Don't enlarge** never makes a picture bigger than the original.
@@ -1205,6 +1294,12 @@ another name beside the photo (`DSC01234.ARW.dvlp.unreadable`), saves your edit 
 Inspector. Through Develop server, a phone is told that the edit file can't be read, and an edit it already saved for
 that photo waits on the computer until the file can be read again.
 
+**What Remove filled in** is a small file of its own for each place. For a photo in your
+[library](#the-library) they are in a hidden folder, `.develop-fills`, at the top of the library folder, so your other
+computers and Develop server find them too; for other photos they are in the settings folder. Move or back up that hidden
+folder along with the photos. If one is missing, Develop fills the place again, and the result can differ a
+little. Files in the hidden folder that no edit has used for 30 days are deleted.
+
 **The `.dvlp` file's form.** Develop (since 0.6.2) also reads a newer form of the file (version 2: settings
 by name, where an edit came from, a short history, and imported values kept for later; see
 [dvlp-v2.md](dvlp-v2.md)). It still writes the form that earlier Develop versions and the phone apps
@@ -1256,7 +1351,7 @@ the first time a newer version starts.
 Develop includes an MCP server, so an AI assistant (Claude, Gemini, ChatGPT-based tools, local
 models in LM Studio, Cursor, VS Code Copilot, Codex, Continue and others) can help with your
 photos: list a folder, read and change edits, measure a photo with numbers (histogram, clipping,
-colour cast) or look at a preview, apply presets, rate, save and restore versions, export, and
+color cast) or look at a preview, apply presets, rate, save and restore versions, export, and
 convert to DNG.
 
 Develop protects your work while an assistant edits:
@@ -1271,7 +1366,7 @@ An assistant can also search your library (by keyword, person, file name or desc
 keywords, suggest keywords from what is in a photo, and list the people you have named.
 
 Setup for each AI app, every tool and setting, good practice and privacy notes are in
-**[MCP.md](MCP.md)** (including `check_photos`, which lets an assistant measure a whole folder at once; focus checks that measure the full-size photo and show the assistant its sharpest area at 100%; `cull_photos`, which runs Quick rating; and a skin-tone reading, so an assistant can judge white balance from people's faces in firelight or tungsten, where nothing in the picture is grey), and a ready-made guide to give your assistant is in
+**[MCP.md](MCP.md)** (including `check_photos`, which lets an assistant measure a whole folder at once; focus checks that measure the full-size photo and show the assistant its sharpest area at 100%; `cull_photos`, which runs Quick rating; and a skin-tone reading, so an assistant can judge white balance from people's faces in firelight or tungsten, where nothing in the picture is gray), and a ready-made guide to give your assistant is in
 **[develop-skill](develop-skill/SKILL.md)**.
 
 ---
@@ -1300,9 +1395,10 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Ctrl+, | Settings |
 | O | With the mask brush: show / hide the red overlay |
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
-| [ / ] | Show / hide the folder panel / inspector; in Heal or with the mask brush, brush smaller / bigger |
+| [ / ] | Show / hide the folder panel / inspector; in Heal, Remove or with the mask brush, brush smaller / bigger |
+| Enter | In Remove: fill what is painted |
 | Shift+[ / Shift+] | In Heal or with the mask brush: feather harder / softer |
-| Delete, Backspace | In Heal: remove the selected spot. In Masks: remove the selected gradient or round area |
+| Delete, Backspace | In Heal: remove the selected spot. In Remove: take back the last stroke. In Masks: remove the selected gradient or round area |
 | H | In Heal: hide / show the outlines |
 | Space+drag | In Heal or with the mask brush: pan |
 | Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |
@@ -1337,7 +1433,7 @@ a picture can be depends on the computer's free memory; one too big for it says 
 
 **Supported, tested less:** every other camera the decoder reads (Olympus / OM System,
 Pentax, Leica, Samsung, Hasselblad, Phase One, Sigma, Kodak, Minolta, Epson, phones). They open
-and edit normally, with Develop's general colour correction (phone and drone DNGs: the camera's own colour
+and edit normally, with Develop's general color correction (phone and drone DNGs: the camera's own color
 data); the same slider value may look a little different.
 
 ---
@@ -1345,7 +1441,7 @@ data); the same slider value may look a little different.
 ## 13. Command line
 
 For scripting and automation. On Windows the program is
-`%LOCALAPPDATA%\Develop\develop.exe`; on a Mac,
+`%LOCALAPPDATA%\Develop\develop.exe` (`Program Files\Develop\develop.exe` when it is there for everyone); on a Mac,
 `/Applications/Develop.app/Contents/MacOS/develop`.
 
 | Command | Does |
@@ -1366,13 +1462,13 @@ Other `--name value` options set sliders for testing.
 
 ## 14. Troubleshooting
 
-- **A photo opens dark, flat or with odd colours.** Check the **Profile**: Linear is flat and dark
+- **A photo opens dark, flat or with odd colors.** Check the **Profile**: Linear is flat and dark
   on purpose; pick Develop, Standard or an installed profile.
 - **New photos look different from before 0.5.5.** They open with the Develop profile. For the earlier look,
   choose the profile you had, or Standard, under **Profile**. For more contrast, try **Auto > Punchy**.
-- **Colours look different from another raw editor.** Expected: every raw editor renders colour its
+- **Colors look different from another raw editor.** Expected: every raw editor renders color its
   own way. Try another **Profile**.
-- **AI Denoise is greyed out.** It works on camera raw files and phone DNGs, not on JPEG, PNG,
+- **AI Denoise is grayed out.** It works on camera raw files and phone DNGs, not on JPEG, PNG,
   TIFF or HEIC. If it says the model files were not found, reinstall Develop.
 - **Ctrl+V does nothing.** Copy the settings with Ctrl+C in Develop first (that also puts text on
   the clipboard Ctrl+V needs), or use the right-click menu.
@@ -1407,7 +1503,7 @@ Other `--name value` options set sliders for testing.
   over Wi-Fi a large library is much slower than over a cable. Connect with a cable if you can.
 - **Finding faces makes the computer busy.** Click **Pause**; it stays paused until you resume it.
 - **A move stopped part-way.** Run **Move to…** again with the same destination: it checks what
-  is already there and carries on. Nothing was removed that wasn't safely copied.
+  is already there and continues. Nothing was removed that wasn't safely copied.
 - **A shared library doesn't show the other computer's people.** Check that one computer has
   shared it (it says "shared" beside the folder under **LIBRARY**), that both have the same version
   of Develop, and that both can reach the folder. On a Mac, connect to the share in Finder before

@@ -1,7 +1,7 @@
 # develop-phones
 
 Develop's drawing for the phone apps. It is the desktop's own engine (`../engine`: the same shader,
-colour profiles, lens corrections, healing and masks) behind calls that
+color profiles, lens corrections, healing and masks) behind calls that
 [UniFFI](https://mozilla.github.io/uniffi-rs) makes for Kotlin and Swift, so a photo looks the same
 on every device. The edit file's calls (`../core`) are in this library too: an app needs only this one.
 
@@ -68,7 +68,7 @@ your `.cargo` folder and for this project's, with the character 0x1F between the
 
 `examples/draw.rs` draws photos with edits through these calls and saves them, on a computer, a phone or
 a simulator; compare the pictures it makes. Graphics chips round differently, so a few pixels at sharp
-edges differ by several levels; the overall colour must not. `examples/compare.rs` compares a raw drawn
+edges differ by several levels; the overall color must not. `examples/compare.rs` compares a raw drawn
 as the desktop does with its working copy drawn as a phone does. `examples/slide.rs` times a dragged
 slider. `examples/looks.rs` puts each Auto look on a raw and on its working copy, and says how far
 the two are apart.

@@ -128,6 +128,8 @@ struct Server {
     keep: AtomicU8,
     /// Where the phone's edits are kept (in the data folder).
     edits: PathBuf,
+    /// The fills phones sent with them.
+    fills: PathBuf,
     phones: phones::Phones,
     tailscale: tailscale::Tailscale,
     port: u16,
@@ -271,6 +273,7 @@ pub fn run(o: Options) -> ! {
     let helper_keys = std::fs::read(data.join("helpers.json")).ok().and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok()).unwrap_or_default();
     let server = Arc::new(Server {
         edits: data.join("phone-edits"),
+        fills: data.join("phone-fills"),
         uploads: Mutex::new(uploads::load(&data)),
         uploaded: Mutex::new(Vec::new()),
         sent_from: Mutex::new(Vec::new()),
@@ -358,6 +361,19 @@ pub fn run(o: Options) -> ! {
             if server.keep.load(Ordering::Relaxed) == KEEP_NONE {
                 trim_cache(&server);
             }
+        });
+    }
+    {
+        // Fills phones sent that no edit names any more.
+        let server = server.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(10 * 60));
+            if server.fills.is_dir() {
+                if let Ok(gone @ 1..) = develop_engine::leftover::clear(&server.fills, &server.edits, phones::now()) {
+                    println!("{gone} fills no edit uses any more deleted");
+                }
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
         });
     }
     // Enough for phones waiting to hear about new copies, beside everything else.
@@ -812,6 +828,24 @@ fn shown(s: &Server, rel: &str) -> bool {
     list.is_empty() || list.iter().any(|p| inside(&rel, p))
 }
 
+/// The file of the fill `name`, if an edit of this photo names it: the one in the library, else the
+/// one a phone sent.
+fn fill_of(s: &Server, rel: &str, photo: &Path, name: &str) -> Option<Vec<u8>> {
+    use develop_engine::remove;
+    if !develop_engine::removals::is_name(name) {
+        return None;
+    }
+    let beside = develop_engine::dvlp::read_file(&develop_engine::dvlp::sidecar_path(photo)).ok().flatten().unwrap_or_default();
+    let sent = || phones::load_edit_with(&s.edits, rel).is_some_and(|(b, ..)| String::from_utf8_lossy(&b).contains(name));
+    if !beside.contains(name) && !sent() {
+        return None;
+    }
+    // No higher than the folder the server was given.
+    let top = s.roots.iter().map(|r| r.1.as_path()).filter(|r| photo.starts_with(r)).min_by_key(|r| r.components().count())?;
+    let file = remove::in_library(photo, name, Some(top)).unwrap_or_else(|| remove::file(&s.fills, name));
+    std::fs::read(file).ok().filter(|b| b.len() <= remove::MOST_BYTES)
+}
+
 /// What a phone is called where its key itself must not be kept.
 fn phone_id(key: &str) -> String {
     format!("phone {}", key.chars().take(16).collect::<String>())
@@ -1013,7 +1047,7 @@ fn handle(s: &Arc<Server>, mut r: Request) {
     // Open to anyone who can reach the server: hello, and pairing (which needs the code).
     match (&method, parts.as_slice()) {
         (Method::Get, ["v1", "hello"]) => {
-            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", develop_engine::keywords::FEATURE, "library", "search", "thumbs", "tiny", "words"] })));
+            let _ = r.respond(json(200, serde_json::json!({ "app": "develop-server", "version": env!("CARGO_PKG_VERSION"), "workcopy": workcopy::version(), "library_id": s.id, "checks": s.culls.checks(), "features": ["cull_status", "fills", develop_engine::keywords::FEATURE, "library", "search", "thumbs", "tiny", "words"] })));
             return;
         }
         (Method::Post, ["v1", "helpers", "join"]) => {
@@ -1222,10 +1256,39 @@ fn handle(s: &Arc<Server>, mut r: Request) {
                         let path = canonical(s, &rel);
                         let words = waiting_words(s, Some(&path)).remove(&path);
                         s.search.phone_edit(path, words);
-                        json(200, serde_json::json!({ "saved": saved }))
+                        // Fills it names that aren't here (sent so long ago that they were cleared
+                        // away, say): the phone sends them again.
+                        let side = develop_engine::dvlp::parse_sidecar(&String::from_utf8_lossy(&body));
+                        let all = side.saved.iter().chain(side.versions.iter().map(|v| &v.saved)).flat_map(|s| &s.removals);
+                        let mut missing: Vec<&str> = all.map(|r| r.fill()).filter(|n| resolve(s, &rel).ok().and_then(|p| fill_of(s, &rel, &p, n)).is_none()).collect();
+                        missing.sort_unstable();
+                        missing.dedup();
+                        json(200, if missing.is_empty() { serde_json::json!({ "saved": saved }) } else { serde_json::json!({ "saved": saved, "missing_fills": missing }) })
                     }
                     Err(e) => json(400, serde_json::json!({ "error": e })),
                 },
+            }
+        }
+        // The picture that fills a place someone removed something from: a file of its own, named in
+        // the edit. A phone sends it before the edit that names it.
+        (Method::Get, ["v1", "fill"]) => {
+            let rel = query(&url, "path").unwrap_or_default();
+            let seen = who == Who::Helper || shown(s, &rel) || own_photo(s, &rel, header(&r, "X-Develop-Device"));
+            match resolve(s, &rel).ok().filter(|p| seen && p.is_file()).and_then(|p| fill_of(s, &rel, &p, &query(&url, "name").unwrap_or_default())) {
+                Some(bytes) => Response::from_data(bytes).with_header(Header::from_bytes("Content-Type", "application/x-develop-fill").unwrap()),
+                None => json(404, serde_json::json!({ "error": "no such fill" })),
+            }
+        }
+        (Method::Put, ["v1", "fill"]) => {
+            let rel = query(&url, "path").unwrap_or_default();
+            let seen = who == Who::Helper || shown(s, &rel) || own_photo(s, &rel, header(&r, "X-Develop-Device"));
+            if !seen || !resolve(s, &rel).is_ok_and(|p| p.is_file()) {
+                json(404, serde_json::json!({ "error": "no such photo" }))
+            } else {
+                match phones::save_fill(&s.fills, &query(&url, "name").unwrap_or_default(), &body) {
+                    Ok(()) => json(200, serde_json::json!({ "kept": true })),
+                    Err((c, e)) => json(c, serde_json::json!({ "error": e })),
+                }
             }
         }
         (Method::Get, ["v1", "edits", "changed"]) => {

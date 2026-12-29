@@ -38,6 +38,14 @@ after the shared code whether it is shared or specific, and waits for the answer
 objects when something that should be shared is being written in one app. When it can't be
 reached, ask the owner, who decides. Only the owner can override this rule.
 
+## Hard rule: the desktop's look and use go through the UI/UX session
+
+The owner's words: "From now on, all new features pass through that session." Before a new
+feature of the desktop app is built, or how one looks or works is changed, any assistant session
+asks the session that looks after the desktop's look and use ("Develop desktop UI/UX") where it goes, what it is called
+and how it behaves, and waits for the answer. When it can't be reached, ask the owner, who
+decides. (Whether code is shared is a separate question, for the rule above.)
+
 ## Other rules
 
 - Commit and push only when the owner asks. Ask before publishing a release, and ask which version

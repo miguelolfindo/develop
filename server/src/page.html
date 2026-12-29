@@ -292,13 +292,13 @@ function drawFolders(){
  const alone=f.tree.filter(t=>!t.folders.length),groups=f.tree.filter(t=>t.folders.length);
  put('folders',(f.tree.length?'':'<p class="warn">The server was given no folders. See the setup notes.</p>')
  +groups.map((t,i)=>{const shown=open[t.path]?t.folders:t.folders.slice(0,FIRST),c=counts[t.path];
-  return'<div class="group"><label class="top"><input type="checkbox" data-do="tick:'+esc(t.path)+'" data-p="'+esc(t.path)+'"'+(ticks[t.path]?' checked':'')+'><span><b style="font-weight:600">'+label(t.path)+'</b> <span class="dim">'+(ticks[t.path]?'everything in it, except folders you untick'+(c&&c.photos?' · '+many(c.photos,'photo')+' outside these folders':''):'only the folders ticked below')+'</span></span></label><div class="folders">'+shown.map(p=>tile(p,p.slice(t.path.length+1))).join('')+'</div>'+(t.folders.length>FIRST?'<div class="row"><button class="line" data-do="open:'+esc(t.path)+'">'+(open[t.path]?'Show fewer':'Show all '+num(t.folders.length)+' folders')+'</button></div>':'')+'</div>';}).join('')
+  return'<div class="group"><label class="top"><input type="checkbox" data-do="tick:'+esc(t.path)+'" data-p="'+esc(t.path)+'"'+(ticks[t.path]?' checked':'')+'><span><b style="font-weight:600">'+label(t.path)+'</b> <span class="dim">'+(ticks[t.path]?'everything in it, except folders you uncheck'+(c&&c.photos?' · '+many(c.photos,'photo')+' outside these folders':''):'only the folders checked below')+'</span></span></label><div class="folders">'+shown.map(p=>tile(p,p.slice(t.path.length+1))).join('')+'</div>'+(t.folders.length>FIRST?'<div class="row"><button class="line" data-do="open:'+esc(t.path)+'">'+(open[t.path]?'Show fewer':'Show all '+num(t.folders.length)+' folders')+'</button></div>':'')+'</div>';}).join('')
  +(alone.length?'<div class="group"><div class="folders">'+alone.map(t=>tile(t.path,nice(t.path))).join('')+'</div></div>':''));
  const cards=[...alone.map(t=>t.path),...groups.flatMap(t=>t.folders)],on=cards.filter(p=>ticks[p]).length,any=Object.values(ticks).some(x=>x),dirty=JSON.stringify(ticks)!==saved;
  say('shownline',cards.length?num(on)+' of '+many(cards.length,'folder')+' on your phones':'');
- say('libhint',f.photo_folders.length||!f.tree.length?'Ticked folders show up on your phones. Others don\u2019t, until you tick them.':'Your phones show everything the server was given, until you choose.');
+ say('libhint',f.photo_folders.length||!f.tree.length?'Checked folders show up on your phones. Others don\u2019t, until you check them.':'Your phones show everything the server was given, until you choose.');
  $('savebar').hidden=!dirty;$('savefolders').disabled=!any;
- say('savenote',any?'Phones see the change the next time they open a folder.':'Tick at least one folder.');
+ say('savenote',any?'Phones see the change the next time they open a folder.':'Check at least one folder.');
 }
 async function saveFolders(){
  // A ticked folder shows everything in it, except the folders unticked inside it.

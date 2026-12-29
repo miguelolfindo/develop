@@ -35,6 +35,9 @@ pub struct Plan {
 
 /// Look at what moving `from` into the folder `into` would involve.
 pub fn plan(from: &Path, into: &Path) -> Result<Plan, String> {
+    if develop_engine::apart::on() {
+        return Err(crate::store::LEFT_ALONE.into());
+    }
     let name = from.file_name().ok_or("Choose a folder, not a whole drive.")?;
     let to = into.join(name);
     if same_path(from, into) || into.starts_with(from) || to_lower(into).starts_with(&to_lower(from)) {
@@ -228,7 +231,7 @@ fn run(plan: &Plan, stop: &AtomicBool, say: &dyn Fn(Progress)) -> Result<Report,
     for (n, (rel, _)) in plan.files.iter().enumerate() {
         if n % 25 == 0 {
             if stop.load(Ordering::Relaxed) {
-                return Err("Cancelled. Nothing was moved or removed.".into());
+                return Err("Canceled. Nothing was moved or removed.".into());
             }
             say(Progress::Checking(n, total));
         }
@@ -278,9 +281,9 @@ fn run(plan: &Plan, stop: &AtomicBool, say: &dyn Fn(Progress)) -> Result<Report,
     for (rel, size) in &plan.files {
         if stop.load(Ordering::Relaxed) {
             return Err(if report.moved > 0 {
-                format!("Cancelled. {} files were already moved there; nothing else was moved or removed. Run the move again to carry on.", report.moved)
+                format!("Canceled. {} files were already moved there; nothing else was moved or removed. Run the move again to continue.", report.moved)
             } else {
-                "Cancelled. Nothing was removed; run the move again to carry on.".into()
+                "Canceled. Nothing was removed; run the move again to continue.".into()
             });
         }
         say(Progress::Copying(done, plan.bytes, rel.display().to_string()));

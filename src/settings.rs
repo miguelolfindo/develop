@@ -91,6 +91,8 @@ impl WriteJob {
                 }
                 write_whole(&self.sidecar, text)
             }
+            // Kept apart, the photo's real edit would be copied here again: an empty one stays.
+            None if develop_engine::apart::on() => write_whole(&self.sidecar, &format!("{SIDECAR_HEADER}\n")),
             None => {
                 if !unreadable(&self.sidecar) {
                     let _ = std::fs::remove_file(&self.sidecar);
@@ -160,6 +162,9 @@ impl Writer {
 /// The app's settings folder: `%APPDATA%\Develop` on Windows,
 /// `~/Library/Application Support/Develop` on macOS, `~/.config/develop` elsewhere.
 pub fn settings_dir() -> Option<PathBuf> {
+    if let Some(own) = develop_engine::apart::dir() {
+        return Some(own.join("settings"));
+    }
     if cfg!(windows) {
         Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Develop"))
     } else if cfg!(target_os = "macos") {
@@ -186,6 +191,9 @@ fn legacy_settings_dir() -> Option<PathBuf> {
 /// Copy settings from the folder earlier versions used into the current one, once: only
 /// files the new folder does not have yet. The old folder is left as it was.
 pub fn migrate_legacy_settings() {
+    if develop_engine::apart::on() {
+        return;
+    }
     let (Some(old), Some(new)) = (legacy_settings_dir(), settings_dir()) else { return };
     if !old.is_dir() || new.join("photo-settings.tsv").exists() {
         return;
@@ -247,6 +255,9 @@ pub fn read_tags(photo: &Path) -> develop_engine::library::Words {
 /// Write a file by writing a temporary one and swapping it in, so a crash mid-write cannot
 /// leave half a file.
 pub fn write_whole(file: &Path, text: &str) -> bool {
+    if let (true, Some(folder)) = (develop_engine::apart::on(), file.parent()) {
+        let _ = std::fs::create_dir_all(folder);
+    }
     let mut temp_name = file.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     temp_name.push(".tmp");
     let temp = file.with_file_name(temp_name);
@@ -288,6 +299,9 @@ pub fn write_people_line(photo: &Path, names: &[String]) -> bool {
     }
     if lines.len() == 1 {
         // Nothing left to remember.
+        if develop_engine::apart::on() {
+            return write_whole(&sidecar, &format!("{SIDECAR_HEADER}\n"));
+        }
         let _ = std::fs::remove_file(&sidecar);
         return true;
     }
@@ -355,7 +369,11 @@ const PART_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 /// so often to `part` (photo, text), in name order, so the filmstrip can show stars and marks
 /// while the rest is read. The whole folder comes back at the end, to be taken in as before.
 pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, String)>)) -> FolderRead {
-    let files: HashSet<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut files: HashSet<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    if let Some(own) = develop_engine::apart::dir() {
+        // Edits kept apart count as if they were beside the photos.
+        files.extend(std::fs::read_dir(develop_engine::apart::edits_of(own, dir)).into_iter().flatten().filter_map(|e| Some(dir.join(e.ok()?.file_name()))));
+    }
     let mut wanted: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     for path in &files {
         let extension = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -365,10 +383,11 @@ pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, Strin
         }
         let photo = path.with_extension(""); // DSC01234.ARW.dvlp -> DSC01234.ARW
         // An old-style sidecar is only used when there is no current one.
-        if legacy && files.contains(&sidecar_path(&photo)) {
+        if legacy && files.contains(&path.with_extension(SIDECAR_EXTENSION)) {
             continue;
         }
-        wanted.push((photo, path.clone(), legacy));
+        let file = if develop_engine::apart::on() { sidecar_with(&photo, if legacy { LEGACY_SIDECAR_EXTENSION } else { SIDECAR_EXTENSION }) } else { path.clone() };
+        wanted.push((photo, file, legacy));
     }
     wanted.sort();
     let mut sidecars = Vec::with_capacity(wanted.len());
@@ -506,7 +525,8 @@ impl Store {
             return false;
         }
         self.known.insert(photo.to_path_buf(), text.clone());
-        let side = parse_sidecar(&text);
+        let mut side = parse_sidecar(&text);
+        side.other.retain(|l| !is_removed_line(l));
         let changed = self.photos.get(photo) != side.saved.as_ref()
             || self.rating(photo) != side.rating
             || self.rated.get(photo).copied() != side.stars_time()
@@ -554,7 +574,9 @@ impl Store {
     }
 
     /// Remember what a sidecar holds for `photo`.
-    fn take_sidecar(&mut self, photo: &Path, side: Sidecar) {
+    fn take_sidecar(&mut self, photo: &Path, mut side: Sidecar) {
+        // (These are held with the edits, and written from them.)
+        side.other.retain(|l| !is_removed_line(l));
         let photo = photo.to_path_buf();
         match side.stars_time() {
             Some(time) => self.rated.insert(photo.clone(), time),
@@ -905,6 +927,10 @@ impl Store {
             }
             if let Some((name, time)) = self.phone.get(&photo) {
                 text.push_str(&format!("phone\t{}\t{time}\n", clean_name(name)));
+            }
+            for line in removed_lines(saved, versions) {
+                text.push_str(&line);
+                text.push('\n');
             }
             for line in self.other.get(&photo).into_iter().flatten().filter(|l| !(named && l.starts_with("named\t"))) {
                 text.push_str(line);
@@ -1375,6 +1401,29 @@ people	Jane
     fn sample() -> Saved {
         let line = format!("photo\t{}", "5500\t0.5\t1\t0\t0\t0\t0\t0\t0\t0\tStandard");
         parse_line(&line).map(|(_, s)| s).expect("sample settings")
+    }
+
+    #[test]
+    fn what_was_removed_is_saved_and_taken_off_again() {
+        let dir = std::env::temp_dir().join(format!("develop-removed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("a.ARW");
+        std::fs::write(&photo, "x").unwrap();
+        let one = develop_engine::removals::from_field("0,ab,|0,0.05,0.5,0.5");
+        let read = || parse_sidecar(&std::fs::read_to_string(sidecar_path(&photo)).unwrap());
+        let mut store = Store::load();
+        store.load_folder(&dir);
+        store.put(&photo, Saved { removals: one.clone(), ..sample() });
+        store.flush(true);
+        assert_eq!(read().saved.unwrap().removals, one);
+        // Another copy of Develop reads it, puts the thing back and saves: no line is left over.
+        let mut again = Store::load();
+        again.load_folder(&dir);
+        assert_eq!(again.get(&photo).unwrap().removals, one);
+        again.put(&photo, sample());
+        again.flush(true);
+        assert!(read().saved.unwrap().removals.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

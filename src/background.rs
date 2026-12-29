@@ -208,7 +208,7 @@ impl Drop for Keeper {
 
 /// Start the program with the icon, unless it runs or nothing is wanted of it.
 pub fn start() {
-    if wanted() && !held("icon") {
+    if !develop_engine::apart::on() && wanted() && !held("icon") {
         if let Ok(exe) = std::env::current_exe() {
             let _ = quiet(exe).arg("--background").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
@@ -472,6 +472,9 @@ impl Awake {
 
 /// Start with the computer, or no longer. Returns what went wrong.
 pub fn set_login(on: bool) -> Result<(), String> {
+    if develop_engine::apart::on() {
+        return Err(crate::store::LEFT_ALONE.into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {

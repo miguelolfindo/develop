@@ -173,6 +173,18 @@ pub fn save_edit(edits: &Path, rel: &str, body: &[u8], phone: &str, from: Option
     Ok(saved)
 }
 
+/// Keep a fill a phone made, which the edit it sends next names. One that is here already stays.
+pub fn save_fill(fills: &Path, name: &str, body: &[u8]) -> Result<(), (u16, String)> {
+    use develop_engine::remove::{keep, Fill, MOST_BYTES};
+    if body.len() > MOST_BYTES {
+        return Err((413, "fill too big".into()));
+    }
+    if !develop_engine::removals::is_name(name) || Fill::from_bytes(body).is_none() {
+        return Err((400, "not a fill".into()));
+    }
+    keep(fills, name, body).map_err(|e| (500, e))
+}
+
 /// Where the note of which phone sent an edit, and when, is kept.
 fn about_path(edit: &Path) -> PathBuf {
     let mut name = edit.as_os_str().to_owned();

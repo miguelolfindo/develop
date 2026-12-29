@@ -22,6 +22,10 @@ pub const ACCENT: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
 /// Active view and tool toggles, status, technical readouts.
 pub const TEAL: Color32 = Color32::from_rgb(0x2D, 0xD4, 0xBF);
 
+/// Behind what is selected or switched on: dark enough for light text on it to be read easily.
+pub const SELECTED: Color32 = Color32::from_rgb(0x1C, 0x4F, 0x4A);
+pub const SELECTED_HOVER: Color32 = Color32::from_rgb(0x22, 0x5E, 0x58);
+
 // Text.
 pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xF3, 0xF4, 0xF6);
 pub const TEXT_VALUE: Color32 = Color32::from_rgb(0xE5, 0xE7, 0xEB);
@@ -43,6 +47,11 @@ pub fn hairline() -> Stroke {
 /// `color` at `alpha` (0..1), for tinted fills and borders.
 pub fn tint(color: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha * 255.0).round() as u8)
+}
+
+/// Fill a plain slider's track in amber: by itself it takes the colour of what is selected.
+pub fn amber_slider(ui: &mut egui::Ui) {
+    ui.visuals_mut().selection.bg_fill = tint(ACCENT, 0.30);
 }
 
 /// The heavier weight used for section headers and titles.
@@ -129,8 +138,8 @@ pub fn apply(ctx: &egui::Context) {
     v.menu_rounding = Rounding::same(6.0);
     v.extreme_bg_color = WELL; // text boxes
     v.faint_bg_color = Color32::from_rgb(0x1B, 0x1D, 0x22);
-    v.selection.bg_fill = tint(ACCENT, 0.30);
-    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    v.selection.bg_fill = SELECTED;
+    v.selection.stroke = Stroke::new(1.0_f32, TEXT_BRIGHT);
     v.hyperlink_color = TEAL;
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;

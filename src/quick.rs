@@ -901,7 +901,7 @@ impl Window {
         let result = outcome(&rows, &ticked, choices.strictness);
         let shown = egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.label("Photos get one more star for each ticked check they pass, on top of the stars they have (5 at most). Each check counts once per photo.");
+            ui.label("Photos get one more star for each of the chosen checks they pass, on top of the stars they have (5 at most). Each check counts once per photo.");
             ui.add_space(8.0);
             for (i, (name, label, hint)) in CHECKS.iter().enumerate() {
                 ui.horizontal(|ui| {

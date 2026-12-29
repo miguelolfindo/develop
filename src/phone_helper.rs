@@ -149,6 +149,11 @@ pub fn working_copy(photo: &std::path::Path, wait: Duration) -> Option<Vec<u8>> 
     helper::working_copy(&joined, photo, &computer_name(), wait)
 }
 
+/// The picture that fills a removed place, when this computer has joined a server that has it.
+pub fn fill(photo: &Path, name: &str) -> Option<Vec<u8>> {
+    helper::fill(&joined()?, photo, name)
+}
+
 /// The server's small thumbnails of `photos` (see helper::small_thumbnails). None when this
 /// computer has not joined a server.
 pub fn small_thumbnails(photos: &[PathBuf], wait: Duration) -> Option<Result<Vec<(develop_engine::thumbs::ThumbnailState, Vec<u8>)>, String>> {
@@ -334,7 +339,13 @@ fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &At
                     continue;
                 }
                 match crate::settings::apply_phone_edit(&photo, &edit.text, &edit.by, edit.saved) {
-                    TakenIn::Now => applied += 1,
+                    TakenIn::Now => {
+                        applied += 1;
+                        // What fills the places removed on the phone comes along, into the library.
+                        for removal in &develop_engine::dvlp::parse_sidecar(&edit.text).saved.map(|s| s.removals).unwrap_or_default() {
+                            let _ = crate::fills::find(&photo, removal.fill());
+                        }
+                    }
                     TakenIn::Already => {}
                     TakenIn::NotYet => waiting.push(edit),
                 }

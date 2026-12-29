@@ -216,6 +216,14 @@ pub fn find_and_join_but(folders: &[PathBuf], name: &str, not: &dyn Fn() -> Opti
 
 /// The edits made on the phone since `since` (seconds since 1970), each with its photo's path
 /// in the library and the server's time now (the next `since`).
+/// The picture that fills a removed place of `photo` (on this computer), when the server has it: one
+/// a phone sent, for one.
+pub fn fill(j: &Joined, photo: &Path, name: &str) -> Option<Vec<u8>> {
+    let url = format!("{}/v1/fill?path={}&name={}", j.server, percent_encode(&server_path(j, photo)?), percent_encode(name));
+    let mut r = agent().get(url).header("X-Develop-Key", &j.key).config().timeout_global(Some(Duration::from_secs(30))).build().call().ok()?;
+    (r.status().as_u16() == 200).then(|| r.body_mut().with_config().limit(crate::remove::MOST_BYTES as u64).read_to_vec().ok()).flatten()
+}
+
 /// An edit made on a phone, as the server keeps it: the photo (its path on the server), the edit
 /// file (`.dvlp`), which phone, and when it was saved there.
 pub struct PhoneEdit {

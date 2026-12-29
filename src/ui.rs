@@ -158,12 +158,21 @@ fn sections_file() -> Option<std::path::PathBuf> {
     crate::settings::settings_dir().map(|d| d.join("sections.tsv"))
 }
 
+/// The remembered sections in `text`. The Color group was "Colour" up to 0.6.8.
+fn read_sections(text: &str) -> std::collections::HashMap<String, bool> {
+    let mut map: std::collections::HashMap<String, bool> = text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.trim() != "0")).collect();
+    if let Some(open) = map.remove("group Colour") {
+        map.entry("group Color".to_owned()).or_insert(open);
+    }
+    map
+}
+
 /// Whether the section `title` is open (open unless the user closed it).
 pub fn section_open(title: &str) -> bool {
     let Ok(mut guard) = SECTIONS.lock() else { return true };
     let map = guard.get_or_insert_with(|| {
         let text = sections_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.trim() != "0")).collect()
+        read_sections(&text)
     });
     *map.get(title).unwrap_or(&true)
 }
@@ -231,14 +240,21 @@ fn hold_anchor(ui: &Ui, key: &str, rect: Rect) {
 /// is open is remembered between runs; every section starts open (`_default_open` is no longer
 /// used).
 pub fn section(ui: &mut Ui, title: &str, _default_open: bool, tooltip: &str, add_contents: impl FnOnce(&mut Ui)) {
-    let mut open = section_open(title);
+    let open = section_open(title);
+    if section_header(ui, title, open, tooltip, add_contents) {
+        set_section_open(title, !open);
+    }
+}
+
+/// A section drawn open or closed as `open` says, whatever is remembered for it. Returns
+/// whether its header was clicked.
+pub fn section_header(ui: &mut Ui, title: &str, mut open: bool, tooltip: &str, add_contents: impl FnOnce(&mut Ui)) -> bool {
     let (rect, mut response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
     if !tooltip.is_empty() {
         response = response.on_hover_text(tooltip);
     }
     if response.clicked() {
         open = !open;
-        set_section_open(title, open);
         anchor_clicked(title, rect);
     } else {
         hold_anchor(ui, title, rect);
@@ -254,10 +270,11 @@ pub fn section(ui: &mut Ui, title: &str, _default_open: bool, tooltip: &str, add
         ui.add_space(6.0);
     }
     hairline(ui);
+    response.clicked()
 }
 
 /// The editing panel's groups (Light, Colour, Detail, Effects, Optics), in order.
-pub const GROUPS: [&str; 5] = ["Light", "Colour", "Detail", "Effects", "Optics"];
+pub const GROUPS: [&str; 5] = ["Light", "Color", "Detail", "Effects", "Optics"];
 
 /// Open `title` and close the other groups (one is open at a time).
 pub fn open_group(title: &str) {
@@ -349,7 +366,7 @@ impl Look {
 
     /// An active view or tool toggle.
     pub fn teal() -> Self {
-        Self { fill: theme::tint(TEAL, 0.12), hover_fill: theme::tint(TEAL, 0.18), border: Stroke::new(1.0_f32, theme::tint(TEAL, 0.55)), text: TEAL, rounding: 4.0 }
+        Self { fill: theme::SELECTED, hover_fill: theme::SELECTED_HOVER, border: Stroke::new(1.0_f32, theme::tint(TEAL, 0.55)), text: TEXT_BRIGHT, rounding: 4.0 }
     }
 
     /// The primary action (Export).
@@ -557,12 +574,12 @@ pub fn dim(text: impl Into<String>, size: f32) -> egui::RichText {
 /// One item of the canvas HUD: text (optionally after a coloured dot) that highlights in
 /// teal when `active`.
 pub fn hud_item(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, active: bool, dot_color: Option<Color32>) -> Response {
-    let color = if active { TEAL } else { color };
+    let color = if active { TEXT_BRIGHT } else { color };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let dot_room = if dot_color.is_some() { 11.0 } else { 0.0 };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + dot_room + 16.0, 22.0), Sense::click());
     if active {
-        ui.painter().rect(rect, 4.0, theme::tint(TEAL, 0.12), Stroke::new(1.0_f32, theme::tint(TEAL, 0.45)));
+        ui.painter().rect(rect, 4.0, theme::SELECTED, Stroke::new(1.0_f32, theme::tint(TEAL, 0.45)));
     } else if response.hovered() {
         ui.painter().rect_filled(rect, 4.0, ELEVATED);
     }
@@ -597,4 +614,31 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     ui.painter().circle_filled(egui::pos2(knob_x, track.center().y), 5.0, fade(TEXT_BRIGHT));
     ui.painter().galley(egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y * 0.5), galley, fade(TEXT));
     response
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many times brighter the lighter of two colours is, as reading rules measure it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let l = egui::Rgba::from(c);
+            0.2126 * l.r() + 0.7152 * l.g() + 0.0722 * l.b() + 0.05
+        };
+        (light(a) / light(b)).max(light(b) / light(a))
+    }
+
+    #[test]
+    fn text_on_selected_and_main_buttons_is_easy_to_read() {
+        for look in [Look::teal(), Look::primary(), Look::bordered(), Look::raised()] {
+            assert!(contrast(look.text, look.fill) >= 4.5 && contrast(look.text, look.hover_fill) >= 4.5);
+        }
+        assert!(contrast(TEAL, theme::SELECTED) >= 4.5, "names on the pills");
+    }
+
+    #[test]
+    fn the_color_group_stays_as_it_was_left_under_its_old_name() {
+        assert_eq!(read_sections("group Colour\t0\nView\t1\n").get("group Color"), Some(&false));
+        assert_eq!(read_sections("group Colour\t0\ngroup Color\t1\n").get("group Color"), Some(&true));
+    }
 }

@@ -9,6 +9,11 @@ authors = ["Miguel Olfindo"]
 [workspace]
 members = ["core", "engine", "phones", "server"]
 
+[features]
+# A copy for trying things out, kept apart from the real edits: it opens photos with their edits,
+# and saves everything in a folder of its own beside the program (see core's `apart`).
+trial = []
+
 [dependencies]
 develop-engine = { path = "engine", features = ["encode", "helper"] }
 raw-window-handle = "0.6"
@@ -43,7 +48,9 @@ embed-resource = "3"
 ort = { version = "=2.0.0-rc.15", features = ["directml"] }
 # HEIC pictures are decoded by Windows' own codec (Windows Imaging Component); WNet lists
 # the computers and shares on the network.
-windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_NetworkManagement_WNet", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_NetworkManagement_WNet", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Is the update an administrator puts in place the one that was downloaded? (see src/update.rs)
+hmac-sha256 = "1.1.15"
 # The window library eframe uses, for closing while minimised (the version eframe brings).
 winit = { version = "0.29", default-features = false }
 
@@ -85,6 +92,8 @@ resources = [
     # Face points for Quick rating's Eyes open (MediaPipe Face Mesh V2, Apache-2.0).
     { src = "models/face_landmarks_mediapipe.onnx", target = "models/face_landmarks_mediapipe.onnx" },
     { src = "models/LICENSE-FaceMesh.txt", target = "models/LICENSE-FaceMesh.txt" },
+    # The fill for Remove (Develop's own, GPL-3.0 like the program).
+    { src = "models/remove_fill.onnx", target = "models/remove_fill.onnx" },
     # Image understanding for keyword suggestions and search by description (CLIP, MIT).
     { src = "models/clip_vision_quantized.onnx", target = "models/clip_vision_quantized.onnx" },
     { src = "models/clip_text_quantized.onnx", target = "models/clip_text_quantized.onnx" },
@@ -103,6 +112,8 @@ resources = [
 [package.metadata.packager.nsis]
 installer-icon = "assets/icon.ico"
 installer-mode = "currentUser"
+# Ours: it also offers to install for everyone on the computer.
+template = "installer/installer.nsi"
 
 [package.metadata.packager.macos]
 minimum-system-version = "13.4"

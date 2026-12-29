@@ -14,10 +14,10 @@ pub enum Look {
 }
 
 pub const LOOKS: [(Look, &str, &str); 4] = [
-    (Look::Neutral, "Neutral", "Evens out the photo's brightness, contrast and colour, without a style of its own"),
-    (Look::Portrait, "Portrait", "Neutral, but softer and a little brighter, with gentler colour and detail"),
-    (Look::Punchy, "Punchy", "Neutral, with more contrast, deeper blacks, stronger colour and crisper detail"),
-    (Look::DeLog, "De-log", "For flat log pictures (video frames, log photo profiles): real blacks and whites, contrast and colour back"),
+    (Look::Neutral, "Neutral", "Evens out the photo's brightness, contrast and color, without a style of its own"),
+    (Look::Portrait, "Portrait", "Neutral, but softer and a little brighter, with gentler color and detail"),
+    (Look::Punchy, "Punchy", "Neutral, with more contrast, deeper blacks, stronger color and crisper detail"),
+    (Look::DeLog, "De-log", "For flat log pictures (video frames, log photo profiles): real blacks and whites, contrast and color back"),
 ];
 
 /// Raise it when a change makes the looks come out differently on the same photo.

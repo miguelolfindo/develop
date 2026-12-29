@@ -93,8 +93,8 @@ fn measure(rgb: &[u16], width: u32, height: u32) -> (Value, Option<(u32, u32, u3
     let how = "Edge width in pixels of the full-size photo: about 2.7 is the sharpest this measures, crisp detail \
 usually reads 2.5-3.5, and the bigger, the softer. sharpest_* is the sharpest part of the picture (the in-focus \
 subject, if anything is in focus); median_edge_px is typical of the whole picture (high with a shallow depth of \
-field). Judge focus by comparing frames of the same scene (bursts, neighbours): a frame clearly wider than its \
-neighbours missed focus or moved. If across and down differ a lot, the softer direction may have motion blur or \
+field). Judge focus by comparing frames of the same scene (bursts, neighbors): a frame clearly wider than its \
+neighbors missed focus or moved. If across and down differ a lot, the softer direction may have motion blur or \
 camera shake (or that tile simply has few edges that way). Sharpening, texture and clarity make edges steeper. \
 If you can see images, look at the 100% crop of the sharpest area to confirm.";
     if tiles.is_empty() {
@@ -126,7 +126,7 @@ If you can see images, look at the 100% crop of the sharpest area to confirm.";
             "sharpest_edge_across_px": round2(best.across),
             "sharpest_edge_down_px": round2(best.down),
             "sharpest_at": centre,
-            "sharpest_at_how_to_read": "Centre of the sharpest area as fractions of the picture's width and height (0,0 = top left).",
+            "sharpest_at_how_to_read": "Center of the sharpest area as fractions of the picture's width and height (0,0 = top left).",
             "median_edge_px": round2(median),
             "tiles_measured": tiles.len(),
             "tiles_total": nx * ny,

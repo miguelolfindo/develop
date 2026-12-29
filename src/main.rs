@@ -17,6 +17,7 @@ use develop_engine::denoise;
 mod explorer;
 mod export;
 mod faces;
+mod fills;
 mod filmstrip;
 mod freeze;
 mod focus;
@@ -31,6 +32,7 @@ mod mcp;
 mod mover;
 use develop_engine::measure;
 mod network;
+mod pane;
 mod people;
 mod store;
 mod pictures;
@@ -64,6 +66,7 @@ use develop_engine::tone;
 use develop_engine::transform;
 mod todng;
 mod trash;
+mod remove_tool;
 mod ui;
 mod update;
 mod watch;
@@ -176,8 +179,19 @@ pub fn timing(what: &str, since: std::time::Instant) {
     }
 }
 
+/// The name in the window's title.
+const TITLE: &str = if cfg!(feature = "trial") { "Develop - Remove test (kept apart from your real edits)" } else { "Develop" };
+
 fn main() -> eframe::Result<()> {
     started();
+    if cfg!(feature = "trial") {
+        // Before anything is read or written.
+        let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("Test version data"))).expect("the folder of the program");
+        develop_engine::apart::set(beside);
+        std::env::set_var("DEVELOP_NO_UPDATE_CHECK", "1");
+        // No server: a port where nothing answers.
+        std::env::set_var("DEVELOP_SERVER", "http://127.0.0.1:9");
+    }
     // Where the AI models run, as chosen in Settings (the environment variable still wins).
     if std::env::var_os("DEVELOP_AI_DEVICE").is_none() && prefs::ai_device() != "auto" {
         std::env::set_var("DEVELOP_AI_DEVICE", prefs::ai_device());
@@ -844,7 +858,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Develop")
+            .with_title(TITLE)
             .with_icon(app_icon())
             // DEVELOP_WINDOW=<width>x<height>: another starting size (screenshots).
             .with_inner_size(
@@ -886,7 +900,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Develop",
+        TITLE,
         options,
         Box::new(|cc| Box::new(App::new(cc, std::env::args_os().nth(1).map(PathBuf::from)))),
     )
@@ -1219,6 +1233,7 @@ impl auto::Canvas for App {
 
     fn draw(&mut self, part: [f32; 4], width: u32, height: u32) -> Option<Vec<u8>> {
         self.sync_profile();
+        self.sync_removals_now();
         let loaded = self.loaded.as_ref()?;
         self.sync_heal();
         let uniforms = self.uniforms(loaded, [1.0, 1.0, 0.5, 0.5], true);
@@ -1323,6 +1338,8 @@ struct App {
     outside: std::collections::HashSet<PathBuf>,
     /// When the open photo was last changed by another program, for the note under its name.
     outside_note: Option<(PathBuf, Instant)>,
+    /// How the edit panel's top gives way in a short window.
+    pane: pane::Pane,
     /// The settings the open photo's filmstrip thumbnail currently shows.
     thumb_shows: Option<settings::Saved>,
     /// Settings copied with "Copy settings", in the form they are stored.
@@ -1626,6 +1643,8 @@ struct App {
     /// Stroke outlines already traced (see `spot_edges`).
     spot_outlines: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<Vec<[[f32; 2]; 2]>>>>,
     spot_hide: bool,
+    /// Remove (see remove_tool.rs).
+    remove: remove_tool::RemoveTool,
     spot_brush: spots::Spot,
     spot_preview: spots::Preview,
     /// Open the Heal section on the next frame (the tool was just switched on).
@@ -1750,6 +1769,7 @@ impl App {
             folder_watch: None,
             outside: Default::default(),
             outside_note: None,
+            pane: pane::Pane::default(),
             thumb_shows: None,
             clipboard: None,
             menu_action: None,
@@ -1932,6 +1952,7 @@ impl App {
             spot_outlines: Default::default(),
             heal_grids: Default::default(),
             spot_hide: false,
+            remove: Default::default(),
             spot_brush: spots::Spot::brush(),
             spot_preview: spots::Preview::default(),
             spot_reveal: false,
@@ -2170,6 +2191,10 @@ impl App {
                 });
                 ui::hairline(ui);
                 ui.add_space(8.0);
+                if update::needs_administrator() {
+                    ui.label(egui::RichText::new("This copy is for everyone on this computer. An administrator has to approve the update, and Develop will close in the other accounts too.").font(theme::font(12.0)).color(theme::TEXT_HEADER));
+                    ui.add_space(4.0);
+                }
                 if let Some(status) = &self.update_status {
                     ui.label(egui::RichText::new(status).font(theme::font(12.0)).color(ui.visuals().error_fg_color));
                     ui.add_space(4.0);
@@ -2363,6 +2388,7 @@ impl App {
         if self.export.copyright.is_empty() {
             self.export.copyright = image.photo.copyright.clone().unwrap_or_default();
         }
+        self.remove.photo_replaced((image.xyz_to_cam, image.as_shot_wb));
         self.spot_preview = spots::Preview::from_mips(&image.mips, 2400);
         self.heal_grids.borrow_mut().clear();
         *self.mask_state.borrow_mut() = masks::Drawn::default();
@@ -2440,6 +2466,8 @@ impl App {
                 self.spots.clear();
                 self.spot_selected = None;
                 self.spot_drag = None;
+                self.remove.clear();
+                self.remove.photo_replaced((image.xyz_to_cam, image.as_shot_wb));
                 self.spot_preview = spots::Preview::from_mips(&image.mips, 2400);
                 self.heal_grids.borrow_mut().clear();
                 self.transform = transform::DEFAULT;
@@ -2657,6 +2685,21 @@ impl App {
                             self.spot_selected = Some(self.spots.len() - 1);
                         }
                         "--spot-tool" => self.set_spot_tool(value > 0.5),
+                        // Remove, for testing: a stroke through `--remove-px 0.4 --remove-py 0.6`
+                        // (again for more points), ended by `--remove-r 0.02` (`--remove-e 0.02`
+                        // erases); `--remove-go 0` or `1` fills it (the network, or pieces).
+                        "--remove-px" => self.spot_brush.path.push([value, 0.5]),
+                        "--remove-py" => {
+                            if let Some(p) = self.spot_brush.path.last_mut() {
+                                p[1] = value;
+                            }
+                        }
+                        "--remove-r" | "--remove-e" => {
+                            let points = std::mem::take(&mut self.spot_brush.path);
+                            self.remove_stroke(points, value, name == "--remove-e");
+                        }
+                        "--remove-go" => self.remove_now(value as usize),
+                        "--remove-tool" => self.set_remove_tool(value > 0.5),
                         "--wb-pick" => self.wb_pick = value > 0.5,
                         "--show-curve" => self.curve_reveal = value > 0.5,
                         // Black & white, for testing: `--mono 1 --mono-yellow 60`.
@@ -2868,9 +2911,20 @@ impl App {
         }) else {
             return;
         };
+        // (Fills still coming, or the raw they may have to be made from.)
+        if self.remove.busy() || (self.stand_in && !version.saved.removals.is_empty()) {
+            return;
+        }
         let key = settings::version_key(&path, version);
         let (current, look) = (self.snapshot(), self.look);
         self.restore_snapshot(&version.saved);
+        self.sync_removals();
+        if self.removals_waiting() {
+            self.restore_snapshot(&current);
+            self.look = look;
+            self.sync_removals();
+            return;
+        }
         let rendered = self.loaded.as_ref().and_then(|loaded| {
             let (width, height) = self.output_size(loaded);
             let thumb_h = 200u32;
@@ -2887,6 +2941,7 @@ impl App {
         });
         self.restore_snapshot(&current);
         self.look = look;
+        self.sync_removals();
         let Some((rgb16, w, h)) = rendered else { return };
         let rgb8: Vec<u8> = rgb16.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect();
         if let Some(file) = settings::version_thumb_file(&key) {
@@ -2947,7 +3002,7 @@ impl App {
                 if column
                     .add_enabled_ui(ready, |ui| ui::button(ui, name, egui::vec2(width, 24.0), style, theme::font(12.0), None))
                     .inner
-                    .on_hover_text(format!("{hint}. Worked out for this photo: the Tone sliders, white balance, colour, texture, clarity and dehaze, and AI Denoise when a raw photo is noisy. Click again to take it off. Undo goes back."))
+                    .on_hover_text(format!("{hint}. Worked out for this photo: the Tone sliders, white balance, color, texture, clarity and dehaze, and AI Denoise when a raw photo is noisy. Click again to take it off. Undo goes back."))
                     .clicked()
                 {
                     picked = Some((look, on));
@@ -3002,7 +3057,7 @@ impl App {
 
     fn update_thumbnail(&mut self, ctx: &egui::Context) {
         let (Some(loaded), Some(defaults)) = (&self.loaded, &self.defaults) else { return };
-        if self.render.is_none() || self.loading.is_some() || self.preparing_spots() {
+        if self.render.is_none() || self.loading.is_some() || self.preparing_spots() || self.removals_waiting() {
             return;
         }
         let current = self.snapshot();
@@ -3070,6 +3125,7 @@ impl App {
         self.mono_mix = saved.mono_mix;
         self.curve_drag = None;
         self.spots = saved.spots.clone();
+        self.remove.list = saved.removals.clone();
         self.spot_selected = self.spot_selected.filter(|&i| i < self.spots.len());
         self.spot_drag = None;
         self.masks = saved.masks.clone();
@@ -3132,7 +3188,8 @@ impl App {
                 let Some(copied) = self.clipboard.clone() else { return };
                 for target in targets {
                     if open.as_ref() == Some(&target) {
-                        self.apply_saved(&copied);
+                        // (What was removed belongs to each photo alone.)
+                        self.apply_saved(&settings::Saved { removals: self.remove.list.clone(), ..copied.clone() });
                         if copied.denoise != self.denoise {
                             self.denoise_override = Some(copied.denoise);
                             self.reload = true;
@@ -3146,6 +3203,7 @@ impl App {
                         saved.crop = existing.map_or(crop::FULL, |s| s.crop);
                         saved.angle = existing.map_or(0.0, |s| s.angle);
                         saved.transform = existing.map_or(transform::DEFAULT, |s| s.transform);
+                        saved.removals = existing.map_or_else(Vec::new, |s| s.removals.clone());
                         self.store.put(&target, saved);
                         if let Some(file) = settings::thumb_file(&target) {
                             let _ = std::fs::remove_file(file);
@@ -3216,6 +3274,7 @@ impl App {
                 saved.crop = v.saved.crop;
                 saved.angle = v.saved.angle;
                 saved.transform = v.saved.transform;
+                saved.removals = v.saved.removals.clone();
                 if let Some(file) = settings::version_thumb_file(&settings::version_key(&path, v)) {
                     let _ = std::fs::remove_file(file);
                 }
@@ -3259,6 +3318,7 @@ impl App {
             mono_mix: self.mono_mix,
             lens: self.lens.clone(),
             spots: self.spots.clone(),
+            removals: self.remove.list.clone(),
             masks: self.masks.clone(),
             values: self.adjust.to_array(),
             quarter_turns: self.quarter_turns % 4,
@@ -3962,6 +4022,16 @@ impl App {
             self.export_status = Some(Ok("Exporting once the full picture is read…".to_owned()));
             return;
         }
+        self.sync_removals();
+        if self.removals_waiting() {
+            self.export_after_full = Some(path);
+            self.export_status = Some(Ok("Exporting once what was removed is filled in…".to_owned()));
+            return;
+        }
+        if let Some(e) = self.removal_failed() {
+            self.export_status = Some(Err(format!("Not exported: something you removed would show. {e}")));
+            return;
+        }
         self.fit_crop_to_geometry();
         self.sync_heal();
         self.sync_masks();
@@ -4210,6 +4280,8 @@ impl App {
                 if open.as_ref() != Some(&photo) {
                     batch.failed.push(name_of(&photo)); // it could not be opened
                     batch.current = None;
+                } else if self.removals_waiting() {
+                    // What was removed is being filled in: in a moment.
                 } else if let (Some(look), true) = (batch.look, self.render_key.is_some()) {
                     self.apply_look(look, 100.0);
                     // A noisy raw: save the AI Denoise switch with the photo; it is cleaned when it
@@ -4384,7 +4456,10 @@ impl App {
 
                 if s.format == export::Format::Jpeg {
                     ui.label("Quality");
-                    ui.add(egui::Slider::new(&mut s.quality, 1..=100));
+                    ui.scope(|ui| {
+                        theme::amber_slider(ui);
+                        ui.add(egui::Slider::new(&mut s.quality, 1..=100));
+                    });
                     ui.end_row();
                 } else {
                     ui.label("Bit depth");
@@ -4395,7 +4470,7 @@ impl App {
                     ui.end_row();
                 }
 
-                ui.label("Colour space");
+                ui.label("Color space");
                 ui.label("sRGB");
                 ui.end_row();
 
@@ -5367,7 +5442,7 @@ impl App {
                 let selected = self.mask_selected == Some(i);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.checkbox(&mut self.masks[i].on, "").on_hover_text("Apply this mask (untick to see the photo without it)");
+                    ui.checkbox(&mut self.masks[i].on, "").on_hover_text("Apply this mask (uncheck to see the photo without it)");
                     let m = &self.masks[i];
                     let text = if m.strokes.is_empty() { format!("{}  (empty)", m.name) } else { m.name.clone() };
                     if ui.selectable_label(selected, text).clicked() {
@@ -5462,7 +5537,7 @@ impl App {
                     b.flow = (flow / 100.0).clamp(0.01, 1.0);
                 }
                 ui.add_space(2.0);
-                ui::toggle(ui, &mut self.mask_brush.auto, "Auto Mask").on_hover_text("Keep the brush to areas that look like the one under its centre, so it stops at edges (a sky against trees, a face against its background)");
+                ui::toggle(ui, &mut self.mask_brush.auto, "Auto Mask").on_hover_text("Keep the brush to areas that look like the one under its center, so it stops at edges (a sky against trees, a face against its background)");
             }
             ui::toggle(ui, self.overlay_on(), "Show Overlay  (O)").on_hover_text("Show the selected mask in red while the brush is on. Off to begin with for Dodge and Burn, so the photo's own tones can be judged");
 
@@ -5901,7 +5976,7 @@ impl App {
     /// The "B&W Mix" section (black & white): how bright each colour becomes.
     fn mono_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(ui::dim("Brighten or darken each colour's grey", 11.5));
+            ui.label(ui::dim("Brighten or darken each color's gray", 11.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let changed = self.mono_mix.iter().any(|v| v.abs() > 1e-3);
                 if ui.add_enabled_ui(changed, |ui| ui::button(ui, "Reset", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.5), None)).inner.clicked() {
@@ -5940,6 +6015,7 @@ impl App {
             mono_mix: [0.0; 8],
             masks: Vec::new(),
             transform: transform::DEFAULT,
+            removals: Vec::new(),
         }
     }
 
@@ -6001,7 +6077,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let name = settings::clean_name(&self.develop_preset_name);
-                if ui.add_enabled_ui(!name.is_empty() && self.loaded.is_some(), |ui| ui::button(ui, "Save", egui::vec2(52.0, 22.0), ui::Look::bordered(), theme::font(11.5), None)).inner.on_hover_text("Save the current tone, presence, colour, curve, mixer, detail and profile settings (a preset with the same name is replaced)").clicked() {
+                if ui.add_enabled_ui(!name.is_empty() && self.loaded.is_some(), |ui| ui::button(ui, "Save", egui::vec2(52.0, 22.0), ui::Look::bordered(), theme::font(11.5), None)).inner.on_hover_text("Save the current tone, presence, color, curve, mixer, detail and profile settings (a preset with the same name is replaced)").clicked() {
                     let saved = self.storable(self.snapshot());
                     self.develop_presets.add(settings::Preset { name, white_balance: self.preset_wb, saved });
                     self.develop_preset_name.clear();
@@ -6077,16 +6153,16 @@ impl App {
             let (rect, response) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 40.0).max(60.0), 30.0), egui::Sense::click());
             let painter = ui.painter();
             if on {
-                painter.rect(rect, 5.0, theme::tint(theme::TEAL, 0.12), egui::Stroke::new(1.0_f32, theme::TEAL));
+                painter.rect(rect, 5.0, theme::SELECTED, egui::Stroke::new(1.0_f32, theme::TEAL));
             } else if response.hovered() {
                 painter.rect_filled(rect, 5.0, theme::ELEVATED);
             }
-            let color = if on { theme::TEAL } else { theme::TEXT };
+            let color = if on { theme::TEXT_BRIGHT } else { theme::TEXT };
             let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat { font_id: theme::font(12.0), color, ..Default::default() });
             job.wrap = egui::text::TextWrapping { max_width: rect.width() - 90.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
             let galley = ui.fonts(|f| f.layout_job(job));
             painter.galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5), galley, color);
-            painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, when_text, theme::font(10.5), theme::FADED);
+            painter.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, when_text, theme::font(10.5), if on { theme::TEXT } else { theme::FADED });
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -6171,6 +6247,7 @@ impl App {
         self.mono_mix = [0.0; 8];
         self.spots.clear();
         self.spot_selected = None;
+        self.remove.clear();
         self.masks.clear();
         self.mask_selected = None;
         self.mask_paint = None;
@@ -6232,7 +6309,7 @@ impl App {
                     _ => "GPU",
                 };
                 if info {
-                    ui::pill(ui, theme::tint(theme::TEAL, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
+                    ui::pill(ui, theme::SELECTED, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
@@ -6326,6 +6403,9 @@ impl App {
     fn pane_top(&mut self, ui: &mut egui::Ui) {
         freeze::step("pane top");
         ui.spacing_mut().item_spacing.y = 3.0;
+        let fold = self.pane.fold;
+        // In a very short window the lines about the photo make room for the sliders.
+        let info = fold < pane::Fold::Moved;
         // The file name, with the whole width of the pane.
         ui.horizontal(|ui| {
             ui.set_height(24.0);
@@ -6348,7 +6428,7 @@ impl App {
                 ui.label(egui::RichText::new("No file open").color(theme::FADED));
             }
         });
-        if self.loading.is_none() {
+        if self.loading.is_none() && info {
             if let Some(loaded) = &self.loaded {
                 if let Some(taken) = &loaded.taken {
                     ui.add(egui::Label::new(egui::RichText::new(format!("Taken {taken}")).font(theme::font(12.0)).color(theme::TEXT)).truncate(true))
@@ -6402,37 +6482,70 @@ impl App {
         ui.add_space(5.0);
         ui::hairline(ui);
 
-        ui::section(ui, "View", true, "Scroll to zoom, drag to pan, double-click for 100% / fit", |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                for (label, mode) in [("Fit", None), ("100%", Some(1.0_f32)), ("200%", Some(2.0_f32))] {
-                    let active = match (self.zoom, mode) {
-                        (None, None) => true,
-                        (Some(zoom), Some(mode)) => (zoom - mode).abs() < 0.005,
-                        _ => false,
-                    };
-                    let look = if active { ui::Look::teal() } else { ui::Look::bordered() };
-                    if ui::button(ui, label, egui::vec2(50.0, 26.0), look, theme::font(12.0), None).clicked() {
-                        self.zoom = mode;
-                    }
+        // In a short window the vectorscope folds first, then View; in a very short one both
+        // are at the end of the scrolling part instead (see pane.rs).
+        if fold < pane::Fold::Moved {
+            self.view_section(ui, fold >= pane::Fold::View);
+        }
+        let height = self.pane.histogram;
+        ui::section(ui, "Histogram", true, "Red, green and blue; white where all three overlap, the mixed color where two do", |ui| {
+            self.scope(ui, scopes::Kind::Histogram, height);
+        });
+        if fold < pane::Fold::Moved {
+            self.vectorscope_section(ui, fold >= pane::Fold::Vectorscope);
+        }
+    }
+
+    /// The "View" section: zoom and rotation. With `folded`, closed for want of height until
+    /// it is clicked, which changes nothing in what is remembered.
+    fn view_section(&mut self, ui: &mut egui::Ui, folded: bool) {
+        let open = if folded { self.pane.opened[0] } else { ui::section_open("View") };
+        if ui::section_header(ui, "View", open, "Scroll to zoom, drag to pan, double-click for 100% / fit", |ui| self.view_buttons(ui)) {
+            if folded {
+                self.pane.opened[0] = !open;
+            } else {
+                ui::set_section_open("View", !open);
+            }
+        }
+    }
+
+    /// The "Vectorscope" section, folded as in `view_section`.
+    fn vectorscope_section(&mut self, ui: &mut egui::Ui, folded: bool) {
+        let open = if folded { self.pane.opened[1] } else { ui::section_open("Vectorscope") };
+        let hint = "Color by hue (angle) and strength (distance from the center); the amber line is skin tone";
+        if ui::section_header(ui, "Vectorscope", open, hint, |ui| self.scope(ui, scopes::Kind::Vectorscope, 116.0)) {
+            if folded {
+                self.pane.opened[1] = !open;
+            } else {
+                ui::set_section_open("Vectorscope", !open);
+            }
+        }
+    }
+
+    fn view_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (label, mode) in [("Fit", None), ("100%", Some(1.0_f32)), ("200%", Some(2.0_f32))] {
+                let active = match (self.zoom, mode) {
+                    (None, None) => true,
+                    (Some(zoom), Some(mode)) => (zoom - mode).abs() < 0.005,
+                    _ => false,
+                };
+                let look = if active { ui::Look::teal() } else { ui::Look::bordered() };
+                if ui::button(ui, label, egui::vec2(50.0, 26.0), look, theme::font(12.0), None).clicked() {
+                    self.zoom = mode;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::icon_button(ui, ui::Icon::RotateCw, 26.0, ui::Look::bordered()).on_hover_text("Rotate right").clicked() {
-                        self.quarter_turns = (self.quarter_turns + 1) % 4;
-                        self.zoom = None;
-                    }
-                    if ui::icon_button(ui, ui::Icon::RotateCcw, 26.0, ui::Look::bordered()).on_hover_text("Rotate left").clicked() {
-                        self.quarter_turns = (self.quarter_turns + 3) % 4;
-                        self.zoom = None;
-                    }
-                });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::icon_button(ui, ui::Icon::RotateCw, 26.0, ui::Look::bordered()).on_hover_text("Rotate right").clicked() {
+                    self.quarter_turns = (self.quarter_turns + 1) % 4;
+                    self.zoom = None;
+                }
+                if ui::icon_button(ui, ui::Icon::RotateCcw, 26.0, ui::Look::bordered()).on_hover_text("Rotate left").clicked() {
+                    self.quarter_turns = (self.quarter_turns + 3) % 4;
+                    self.zoom = None;
+                }
             });
-        });
-        ui::section(ui, "Histogram", true, "Red, green and blue; white where all three overlap, the mixed colour where two do", |ui| {
-            self.scope(ui, scopes::Kind::Histogram, 88.0);
-        });
-        ui::section(ui, "Vectorscope", true, "Colour by hue (angle) and strength (distance from the centre); the amber line is skin tone", |ui| {
-            self.scope(ui, scopes::Kind::Vectorscope, 116.0);
         });
     }
 
@@ -7245,7 +7358,7 @@ impl App {
                     ui.label(format!("These are shared together, and stop together: {}.", names.join(", ")));
                     ui.add_space(6.0);
                 }
-                ui.label("Either way, this computer keeps a full copy of the library's people, names and search data, and carries on as a library of its own. Your photos and their .dvlp files don't change.");
+                ui.label("Either way, this computer keeps a full copy of the library's people, names and search data, and continues as a library of its own. Your photos and their .dvlp files don't change.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Stop on this computer").font(theme::bold(12.5)).color(theme::TEXT_BRIGHT));
                 ui.label(ui::dim("The other computers keep sharing it. You can come back later (right-click the folder: Use the shared library again).", 11.5));
@@ -7340,7 +7453,7 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(ui::dim("Every file is copied, read back and checked before the original is removed. If the move stops part-way, nothing is lost: run it again and it carries on. On the same drive the folder is simply renamed.", 11.5));
+                ui.label(ui::dim("Every file is copied, read back and checked before the original is removed. If the move stops part-way, nothing is lost: run it again and it continues. On the same drive the folder is simply renamed.", 11.5));
                 if plan.already > 0 {
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(format!("{} files are already there from an earlier move: they will be checked and skipped.", plan.already)).font(theme::font(11.5)).color(theme::TEAL));
@@ -7442,7 +7555,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(ui::dim(file, 11.5)).truncate(true));
                 ui.add_space(8.0);
-                if ui::button(ui, "Cancel", egui::vec2(90.0, 26.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Stop after this file. Nothing is removed; run the move again to carry on.").clicked() {
+                if ui::button(ui, "Cancel", egui::vec2(90.0, 26.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Stop after this file. Nothing is removed; run the move again to continue.").clicked() {
                     stop = true;
                 }
             });
@@ -8389,7 +8502,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("POSSIBLE MATCHES").font(theme::bold(11.5)).color(theme::TEXT_HEADER));
-                ui.label(ui::dim(&format!("Is this {who}? Click the tick on the right ones, or pick several and drag them up above the line."), 11.5));
+                ui.label(ui::dim(&format!("Is this {who}? Click the check mark on the right ones, or pick several and drag them up above the line."), 11.5));
             });
             ui.add_space(8.0);
             let card = justified(ui.available_width(), maybe.len(), 150.0, GAP);
@@ -8416,7 +8529,7 @@ impl App {
                             maybe_click = Some((index, ui.input(|i| i.modifiers)));
                         }
                         response
-                            .on_hover_text(format!("{}\nClick the tick if this is them. Click to pick, Ctrl or Shift for several, then drag up above the line", face.photo.display()))
+                            .on_hover_text(format!("{}\nClick the check mark if this is them. Click to pick, Ctrl or Shift for several, then drag up above the line", face.photo.display()))
                             .context_menu(|ui| {
                                 if ui.button(filmstrip::REVEAL).clicked() {
                                     reveal_in_folder(&face.photo);
@@ -9003,7 +9116,7 @@ impl App {
         if let Some((_, name)) = self.editing_version.clone() {
             let mut back = false;
             egui::Frame::none()
-                .fill(theme::tint(theme::TEAL, 0.10))
+                .fill(theme::SELECTED)
                 .stroke(egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.55)))
                 .rounding(6.0)
                 .inner_margin(egui::Margin::symmetric(10.0, 7.0))
@@ -9011,7 +9124,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(format!("Editing {name}")).font(theme::bold(12.0)).color(theme::TEAL));
-                            ui.label(ui::dim("Changes save to this version", 11.0));
+                            ui.label(egui::RichText::new("Changes save to this version").font(theme::font(11.0)).color(theme::TEXT));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             back = ui::button(ui, "Main edit", egui::vec2(78.0, 24.0), ui::Look::bordered(), theme::font(11.5), None)
@@ -9035,7 +9148,7 @@ impl App {
         if let Some(i) = selected {
             let name = self.masks[i].name.clone();
             let mut done = false;
-            ui::pill(ui, theme::tint(theme::TEAL, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 6.0, egui::Margin::symmetric(10.0, 6.0), |ui| {
+            ui::pill(ui, theme::SELECTED, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 6.0, egui::Margin::symmetric(10.0, 6.0), |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("Editing: {name}")).font(theme::bold(13.0)).color(theme::TEAL));
@@ -9095,7 +9208,7 @@ impl App {
                 if columns[0]
                     .add_enabled_ui(self.loaded.is_some(), |ui| ui::button(ui, "Pick", egui::vec2(width, 24.0), look, theme::font(12.0), None))
                     .inner
-                    .on_hover_text("W. Click something on the picture that should be neutral grey or white")
+                    .on_hover_text("W. Click something on the picture that should be neutral gray or white")
                     .clicked()
                 {
                     pick = Some(!self.wb_pick);
@@ -9122,7 +9235,7 @@ impl App {
                 if columns[0]
                     .add_enabled_ui(ready, |ui| ui::button(ui, "Auto", egui::vec2(width, 24.0), ui::Look::bordered(), theme::font(12.0), None))
                     .inner
-                    .on_hover_text("Set the white balance from the grey and white parts of the picture, or, when there is almost nothing grey (firelight, tungsten), from people's skin. Exposure is not changed; Undo goes back.")
+                    .on_hover_text("Set the white balance from the gray and white parts of the picture, or, when there is almost nothing gray (firelight, tungsten), from people's skin. Exposure is not changed; Undo goes back.")
                     .clicked()
                 {
                     run = Some(false);
@@ -9131,7 +9244,7 @@ impl App {
                 if columns[1]
                     .add_enabled_ui(ready, |ui| ui::button(ui, "Skin", egui::vec2(width, 24.0), ui::Look::bordered(), theme::font(12.0), None))
                     .inner
-                    .on_hover_text("Set the white balance so the people's skin looks natural, whatever the rest of the picture shows: temperature for how strongly coloured the skin is, tint for its hue. Needs a face. Exposure is not changed; Undo goes back.")
+                    .on_hover_text("Set the white balance so the people's skin looks natural, whatever the rest of the picture shows: temperature for how strongly colored the skin is, tint for its hue. Needs a face. Exposure is not changed; Undo goes back.")
                     .clicked()
                 {
                     run = Some(true);
@@ -9162,12 +9275,12 @@ impl App {
             }
             ui::section(ui, "Tone Curve", true, "Click the curve to add a point, drag points, double-click a point to remove it", |ui| self.curve_panel(ui));
         });
-        ui::group(ui, "Colour", edited[1], |ui| {
+        ui::group(ui, "Color", edited[1], |ui| {
             // Colour or black & white treatment.
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Treatment").color(theme::TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.mono, true, "Black & White").on_hover_text("Black and white, with a B&W mix that sets how bright each colour becomes");
+                    ui.selectable_value(&mut self.mono, true, "Black & White").on_hover_text("Black and white, with a B&W mix that sets how bright each color becomes");
                     ui.selectable_value(&mut self.mono, false, "Color");
                 });
             });
@@ -9186,8 +9299,8 @@ impl App {
                         ui.spacing_mut().interact_size.y = 24.0;
                         egui::ComboBox::from_id_source("profile").selected_text(selected).width(ui.available_width()).show_ui(ui, |ui| {
                             let hint = match &self.own_profile {
-                                Some(own) if !own.is_general() => "Develop's own colour, from measurements of this camera or a close relative. Natural contrast, with highlights that blend into white",
-                                _ => "Develop's own colour, with a general correction for cameras that have not been measured. Natural contrast, with highlights that blend into white",
+                                Some(own) if !own.is_general() => "Develop's own color, from measurements of this camera or a close relative. Natural contrast, with highlights that blend into white",
+                                _ => "Develop's own color, with a general correction for cameras that have not been measured. Natural contrast, with highlights that blend into white",
                             };
                             ui.selectable_value(&mut self.profile, Profile::Develop, "Develop").on_hover_text(hint);
                             ui.separator();
@@ -9199,7 +9312,7 @@ impl App {
                                 ui.separator();
                             }
                             ui.selectable_value(&mut self.profile, Profile::Standard, "Standard (built-in)")
-                                .on_hover_text("Built-in base tone curve, no camera colour tables");
+                                .on_hover_text("Built-in base tone curve, no camera color tables");
                             ui.selectable_value(&mut self.profile, Profile::Linear, "Linear")
                                 .on_hover_text("No base curve: flat, dark, exactly what the sensor recorded");
                         });
@@ -9218,16 +9331,16 @@ impl App {
                 ui::pro_slider(ui, "Saturation", &mut a.saturation, -100.0..=100.0, 0.0, "", amber);
             });
             if self.mono {
-                ui::section(ui, "B&W Mix", true, "How bright each colour becomes in black and white", |ui| self.mono_panel(ui));
+                ui::section(ui, "B&W Mix", true, "How bright each color becomes in black and white", |ui| self.mono_panel(ui));
             } else {
-                ui::section(ui, "Color Mixer", true, "Hue, saturation and luminance of eight colours", |ui| self.mixer_panel(ui));
+                ui::section(ui, "Color Mixer", true, "Hue, saturation and luminance of eight colors", |ui| self.mixer_panel(ui));
             }
         });
         ui::group(ui, "Detail", edited[2], |ui| {
             let has_model = denoise::model_path(denoise::Model::Bayer).is_some() || denoise::model_path(denoise::Model::Linear).is_some();
             let mut on = self.denoise;
             let can_switch = self.loaded.is_some() && self.loading.is_none() && self.batch.is_none() && self.can_denoise;
-            let hint = "Cleans noise from the sensor data with the RawNIND model. Takes a moment each time the photo is opened; the sliders stay live afterwards.";
+            let hint = "Cleans noise from the sensor data with the RawNIND model. Takes a moment each time the photo is opened; the sliders stay live afterward.";
             let flipped = ui
                 .add_enabled_ui(can_switch, |ui| ui::toggle(ui, &mut on, "AI Denoise"))
                 .inner
@@ -9318,6 +9431,16 @@ impl App {
         ui::section(ui, "Heal", false, "Remove dust spots and blemishes by healing or cloning  (Q)", |ui| self.spot_panel(ui));
         if reveal {
             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
+        if !selection {
+            let reveal = std::mem::take(&mut self.remove.reveal);
+            if reveal {
+                ui::set_section_open("Remove", true);
+            }
+            ui::section(ui, "Remove", false, "Paint over something to take it out of the photo; the place is filled in", |ui| self.remove_panel(ui));
+            if reveal {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
         }
     }
 
@@ -9637,7 +9760,7 @@ impl App {
                                 self.tint = tint;
                                 self.wb_pick = false;
                             }
-                            None => self.error = Some("That spot is too dark or too bright to set the white balance from; pick a mid grey or a light area that isn't blown out.".to_owned()),
+                            None => self.error = Some("That spot is too dark or too bright to set the white balance from; pick a mid gray or a light area that isn't blown out.".to_owned()),
                         }
                     }
                 }
@@ -9650,6 +9773,11 @@ impl App {
             let pan = ui.input(|i| i.key_down(egui::Key::Space));
             let mut io = SpotInput { spots: &mut self.spots, selected: &mut self.spot_selected, drag: &mut self.spot_drag, paint: &mut self.spot_paint, grids: &self.heal_grids };
             io.handle(&self.spot_brush, &self.spot_preview, ui, &response, &map, pan);
+        }
+        if self.remove.on {
+            let map = self.spot_map(loaded, rect, view_px / (dims * zoom), cropped);
+            let pan = ui.input(|i| i.key_down(egui::Key::Space));
+            self.remove.input(ui, &response, &map, pan);
         }
         // Guided Upright: drags draw guide lines.
         if self.guide_tool {
@@ -9688,7 +9816,7 @@ impl App {
         if factor != 1.0 {
             target = Some(zoom * factor);
         }
-        if response.double_clicked() && !self.spot_tool && !self.mask_tool && !self.guide_tool && !self.wb_pick {
+        if response.double_clicked() && !self.remove.on && !self.spot_tool && !self.mask_tool && !self.guide_tool && !self.wb_pick {
             target = Some(if self.zoom.is_some() { fit } else { 1.0_f32.max(fit * 2.0) });
         }
         if let Some(target) = target {
@@ -9699,7 +9827,8 @@ impl App {
             zoom = new_zoom;
         }
         let space = ui.input(|i| i.key_down(egui::Key::Space));
-        let spot_busy = (self.spot_tool && (!space || self.spot_drag.is_some() || self.spot_paint.is_some()))
+        let spot_busy = (self.remove.on && (!space || self.remove.painting()))
+            || (self.spot_tool && (!space || self.spot_drag.is_some() || self.spot_paint.is_some()))
             || (self.mask_tool && ((!space && self.mask_areas.tool != Tool::Areas) || self.mask_paint.is_some() || self.mask_areas.dragging()))
             || (self.guide_tool && (!space || self.guide_drag.is_some()));
         if (response.dragged_by(egui::PointerButton::Primary) && !spot_busy) || response.dragged_by(egui::PointerButton::Middle) {
@@ -9795,7 +9924,7 @@ impl App {
         }
         if self.wb_pick {
             let painter = ui.painter().with_clip_rect(rect);
-            let galley = painter.layout_no_wrap("White balance  ·  Click something that should be neutral grey or white  ·  Esc cancels".to_owned(), theme::font(11.5), theme::TEXT);
+            let galley = painter.layout_no_wrap("White balance  ·  Click something that should be neutral gray or white  ·  Esc cancels".to_owned(), theme::font(11.5), theme::TEXT);
             let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
             painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
             painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
@@ -9805,6 +9934,8 @@ impl App {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.spot_overlay(ui, &response, &map, rect);
         }
+        let map = self.spot_map(loaded, rect, scale, cropped);
+        self.remove.overlay(ui, &response, &map, rect);
         if self.mask_tool {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.mask_overlay_ui(ui, &response, &map, rect);
@@ -9820,7 +9951,7 @@ impl App {
             self.guide_overlay(ui, &response, &map, rect);
         }
         // Faces can't be named while sharing writes the library.
-        if self.show_faces && self.sharing.is_none() && !self.spot_tool && !self.mask_tool && !self.ab_split {
+        if self.show_faces && self.sharing.is_none() && !self.remove.on && !self.spot_tool && !self.mask_tool && !self.ab_split {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.face_overlay(ui, &map, rect);
         }
@@ -9893,6 +10024,7 @@ impl App {
             self.phone_helper = Some(phone_helper::PhoneHelper::start(self.library.folders().to_vec(), phone_helper::To::Others, all));
             // (The library is in: what runs without the window starts too, if it was turned on.)
             background::start();
+            fills::clear_now_and_then();
         }
         // The server on this computer makes its own copies.
         let here = prefs::flag(background::SERVER, false) && !self.library.folders().is_empty();
@@ -10117,7 +10249,7 @@ impl App {
             ui.add_space(4.0);
             ui.label("You can keep editing meanwhile. Faces & Metadata waits until it is done. Sharing slows down while you drag a slider, load or export.");
             ui.add_space(4.0);
-            ui.label("If you close Develop, sharing carries on next time from where it got to.");
+            ui.label("If you close Develop, sharing continues next time from where it got to.");
         });
         if !open {
             self.sharing_open = false;
@@ -10218,7 +10350,13 @@ impl App {
         }
         self.quit_guard(ctx);
         self.poll_loader();
-        if !self.stand_in {
+        if self.remove.window.is_none() {
+            self.remove.window = Some(ctx.clone());
+        }
+        self.poll_removal();
+        self.remove_gives_way();
+        self.sync_removals();
+        if !self.stand_in && !self.removals_waiting() {
             if let Some(path) = self.export_after_full.take() {
                 self.start_export(path, ctx);
             }
@@ -10229,6 +10367,7 @@ impl App {
             }
             self.fit_crop_to_geometry();
         }
+        self.sync_removals();
         self.sync_heal();
         self.sync_masks();
         self.update_dialog(ctx);
@@ -10380,6 +10519,10 @@ impl App {
                 if left || right {
                     self.spot_keys(right, shift);
                 }
+            } else if self.remove.on && self.loaded.is_some() {
+                if left || right {
+                    self.remove_keys(right);
+                }
             } else if self.mask_tool && self.loaded.is_some() {
                 if left || right {
                     self.mask_keys(right, shift);
@@ -10434,7 +10577,7 @@ impl App {
             let open = self.loaded.as_ref().map(|l| l.path.clone());
             let targets = self.filmstrip.targets(open.as_deref());
             // Delete is for the heal spot or the mask area selected, when there is one.
-            let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some());
+            let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some()) || self.remove.on;
             pick = ctx.input(|i| {
                 let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
                 if !i.modifiers.any() {
@@ -10474,7 +10617,7 @@ impl App {
                     LeftTab::Folders => {
                         // The library first, where photos are browsed: its folders, each with
                         // its sharing.
-                        ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognises", |ui| library_open = self.library_panel(ui));
+                        ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognizes", |ui| library_open = self.library_panel(ui));
                         ui.add_space(4.0);
                         self.explorer.library = self.library.folders().to_vec();
                         folder = self.explorer.show(ui, self.filmstrip.dir());
@@ -10540,14 +10683,33 @@ impl App {
             // it is clear where the scrolling sections start.
             const BAND: f32 = 7.0;
             let top_frame = side.inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: BAND + 2.0 });
-            let top = egui::TopBottomPanel::top("pane_top").frame(top_frame).show_separator_line(false).show_inside(ui, |ui| self.pane_top(ui));
+            let most = self.pane.settle(ui.available_height(), ui::section_open("View"), ui::section_open("Histogram"), ui::section_open("Vectorscope"));
+            let panel = egui::TopBottomPanel::top("pane_top").frame(top_frame).show_separator_line(false);
+            // Never higher than leaves room for the sliders and Export: what doesn't fit scrolls.
+            let top = if self.pane.top > most {
+                panel.exact_height(most).show_inside(ui, |ui| {
+                    let out = egui::ScrollArea::vertical().id_source("pane_top_scroll").auto_shrink([false, false]).show(ui, |ui| self.pane_top(ui));
+                    self.pane.top = out.content_size.y + pane::EDGES;
+                })
+            } else {
+                panel.show_inside(ui, |ui| {
+                    self.pane_top(ui);
+                    self.pane.top = ui.min_rect().height() + pane::EDGES;
+                })
+            };
             let r = top.response.rect;
             let band = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - BAND), r.right_bottom());
             egui::TopBottomPanel::bottom("pane_bottom").frame(footer).show_inside(ui, |ui| self.pane_bottom(ui));
             egui::CentralPanel::default().frame(side.inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 })).show_inside(ui, |ui| {
                 // The sections stay inside the scrolling area, never drawn over the band.
                 ui.visuals_mut().clip_rect_margin = 0.0;
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.pane_middle(ui));
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    self.pane_middle(ui);
+                    if self.pane.fold == pane::Fold::Moved {
+                        self.view_section(ui, false);
+                        self.vectorscope_section(ui, false);
+                    }
+                });
             });
             // Painted last, so nothing scrolling can cover it: one thick line in the main pane's
             // dark tone.
@@ -10658,6 +10820,9 @@ impl App {
                         self.masks[i].strokes.remove(j);
                     }
                 }
+            }
+            if self.remove.on {
+                self.remove_tool_keys(ctx, esc, delete);
             }
             if self.spot_tool {
                 if esc {

@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One request; the answer's status and body.
-fn request(address: &str, method: &str, path: &str, head: &str, body: &str) -> Option<(u16, Vec<u8>)> {
+fn request(address: &str, method: &str, path: &str, head: &str, body: impl AsRef<[u8]>) -> Option<(u16, Vec<u8>)> {
+    let body = body.as_ref();
     let mut s = TcpStream::connect_timeout(&address.strip_prefix("http://")?.parse().ok()?, Duration::from_secs(2)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
-    write!(s, "{method} {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n{head}Content-Length: {}\r\n\r\n{body}", &address[7..], body.len()).ok()?;
+    write!(s, "{method} {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n{head}Content-Length: {}\r\n\r\n", &address[7..], body.len()).ok()?;
+    s.write_all(body).ok()?;
     let mut all = Vec::new();
     s.read_to_end(&mut all).ok()?;
     let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -91,7 +93,7 @@ fn a_phone_finds_its_server_again() {
     let server = start(ports[0]);
     let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
     let code = read(request(&old, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
-    let paired = read(request(&old, "POST", "/v1/pair", "", &serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
+    let paired = read(request(&old, "POST", "/v1/pair", "", serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
     let place = ServerPlace::new(old.clone(), paired["library_id"].as_str().unwrap().into(), None);
     assert!(place.answers(Arc::new(Here(discovery))) && place.address() == old);
 
@@ -103,6 +105,84 @@ fn a_phone_finds_its_server_again() {
     // The phone needn't be paired again.
     let key = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
     assert_eq!(request(&new, "GET", "/v1/list?dir=", &key, "").unwrap().0, 200);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What fills a removed place: from a phone through the server to a computer, and from the library's
+/// hidden folder to a phone.
+#[test]
+fn fills_go_between_a_phone_a_server_and_a_computer() {
+    use develop_engine::remove::{file, keep, Fill, FOLDER};
+    use develop_engine::{dvlp, helper};
+    let dir = std::env::temp_dir().join(format!("develop-fills-server-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let library = dir.join("library");
+    std::fs::create_dir_all(library.join("Trip/Day 1")).unwrap();
+    std::fs::create_dir_all(library.join("Private")).unwrap();
+    let photo = library.join("Trip/Day 1/a b.ARW");
+    std::fs::write(&photo, vec![7u8; helper::PROOF_BYTES as usize * 3]).unwrap();
+    std::fs::write(library.join("Private/c.ARW"), vec![8u8; helper::PROOF_BYTES as usize * 3]).unwrap();
+    let (port, discovery) = (free_port(), free_port());
+    let at = format!("http://127.0.0.1:{port}");
+    let child = Command::new(env!("CARGO_BIN_EXE_develop-server"))
+        .arg("--library")
+        .arg(&library)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .args(["--address", "127.0.0.1", "--no-self", "--port", &port.to_string(), "--discovery-port", &discovery.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Running(child);
+    let since = Instant::now();
+    while request(&at, "GET", "/v1/hello", "", "").is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "the server didn't start");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
+    assert!(read(request(&at, "GET", "/v1/hello", "", ""))["features"].as_array().unwrap().iter().any(|f| f == "fills"));
+    let code = read(request(&at, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
+    let paired = read(request(&at, "POST", "/v1/pair", "", serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
+    let phone = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
+    let computer = helper::join(&at, &[library.join("Trip")], "Computer").unwrap();
+
+    let fill = |v: u16| Fill { place: [0.1, 0.2, 0.3, 0.45], soft: 0.0, width: 2, height: 2, rgb: vec![v; 12] }.to_bytes().unwrap();
+    let edit = |name: &str| format!("{}removed\t\t0,{name},|0,0.05,0.5,0.5\n", dvlp::starting_file(5200.0, false));
+    let (theirs, ours) = (Fill::name(&fill(1)), Fill::name(&fill(2)));
+    let of = |photo: &str, name: &str| format!("/v1/fill?path={}&name={name}", helper::percent_encode(photo));
+    let there = "Trip/Day 1/a b.ARW";
+
+    // From the phone: the fill, then the edit that names it.
+    assert_eq!(request(&at, "PUT", &of(there, &theirs), "", fill(1)).unwrap().0, 401);
+    assert_eq!(request(&at, "PUT", &of(there, &theirs), &phone, "no fill").unwrap().0, 400);
+    assert_eq!(request(&at, "PUT", &of(there, "..%2Fx"), &phone, fill(1)).unwrap().0, 400);
+    assert_eq!(request(&at, "PUT", &of("Trip/none.ARW", &theirs), &phone, fill(1)).unwrap().0, 404);
+    assert_eq!(request(&at, "PUT", &of(there, &theirs), &phone, fill(1)).unwrap().0, 200);
+    assert_eq!(helper::fill(&computer, &photo, &theirs), None, "no edit names it yet");
+    assert_eq!(request(&at, "PUT", &format!("/v1/edits?path={}", helper::percent_encode(there)), &phone, edit(&theirs)).unwrap().0, 200);
+    assert_eq!(helper::fill(&computer, &photo, &theirs), Some(fill(1)));
+    let send = |name: &str| read(request(&at, "PUT", &format!("/v1/edits?path={}", helper::percent_encode(there)), &phone, edit(name)))["missing_fills"].clone();
+    assert_eq!(send(&ours), serde_json::json!([ours]), "the phone is told what to send again");
+    assert_eq!(send(&theirs), serde_json::Value::Null);
+    assert!(!library.join(FOLDER).exists(), "the server writes nothing in the library");
+
+    // From the library's hidden folder, as a computer keeps it.
+    std::fs::write(dvlp::sidecar_path(&photo), edit(&ours)).unwrap();
+    assert_eq!(request(&at, "GET", &of(there, &ours), &phone, "").unwrap().0, 404);
+    keep(&library.join("Trip").join(FOLDER), &ours, &fill(2)).unwrap();
+    assert_eq!(request(&at, "GET", &of(there, &ours), &phone, ""), Some((200, fill(2))));
+    assert!(file(&library.join("Trip").join(FOLDER), &ours).is_file());
+    let listed = request(&at, "GET", "/v1/list?dir=Trip", &phone, "").unwrap().1;
+    assert!(!String::from_utf8_lossy(&listed).contains(FOLDER), "the hidden folder isn't shown");
+
+    // Not for a photo that doesn't name it, nor in a folder phones don't see.
+    assert_eq!(request(&at, "GET", &of("Private/c.ARW", &ours), &phone, "").unwrap().0, 404);
+    assert_eq!(request(&at, "POST", "/admin/folders", "", r#"{"show":["Private"],"hide":[]}"#).unwrap().0, 200);
+    assert_eq!(request(&at, "PUT", &of(there, &ours), &phone.replace("Device: ", "Device: x"), fill(2)).unwrap().0, 401);
+    std::fs::write(dvlp::sidecar_path(&library.join("Private/c.ARW")), edit(&ours)).unwrap();
+    assert_eq!(request(&at, "GET", &of("Private/c.ARW", &ours), &phone, "").unwrap().0, 404, "another folder's fills aren't its own");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -140,7 +220,7 @@ fn a_computer_makes_the_pictures_a_server_cannot() {
     }
     let read = |r: Option<(u16, Vec<u8>)>| serde_json::from_slice::<serde_json::Value>(&r.unwrap().1).unwrap();
     let code = read(request(&at, "POST", "/admin/pair-code", "", "{}"))["code"].as_str().unwrap().to_owned();
-    let paired = read(request(&at, "POST", "/v1/pair", "", &serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
+    let paired = read(request(&at, "POST", "/v1/pair", "", serde_json::json!({ "code": code, "name": "Phone" }).to_string()));
     let phone = format!("X-Develop-Device: {}\r\n", paired["device_key"].as_str().unwrap());
     let picture = "/v1/thumb?size=300&path=library/Phone/a.HEIC".replace("library/", "");
 

@@ -44,6 +44,9 @@ pub fn root() -> Option<PathBuf> {
 /// The hidden folder a shared library keeps its data in, at its top.
 pub const SHARED_DIR: &str = ".develop";
 
+/// What a copy kept apart says when asked to change files (see core's `apart`).
+pub const LEFT_ALONE: &str = "This test version leaves your files as they are. Use your usual Develop for that.";
+
 /// Where a set of library data files lives: Develop's settings folder (a local library), or a
 /// shared library's `.develop` folder beside its photos, where every computer using it reads and
 /// writes. In a shared place, folders are written relative to its top (`2025/01`), so the same
@@ -94,7 +97,7 @@ impl Place {
 
 /// Whether `folder` is the top of a shared library (it has `.develop/library.tsv`).
 pub fn is_shared(folder: &Path) -> bool {
-    folder.join(SHARED_DIR).join("library.tsv").is_file()
+    !develop_engine::apart::on() && folder.join(SHARED_DIR).join("library.tsv").is_file()
 }
 
 fn not_shared_file() -> Option<PathBuf> {
@@ -131,6 +134,9 @@ pub fn shared_here(folder: &Path) -> bool {
 /// Stop sharing `folder` for everyone: its `.develop` folder is renamed (kept, as a backup),
 /// so no computer finds a shared library there any more.
 pub fn retire_shared(folder: &Path) -> Result<PathBuf, String> {
+    if develop_engine::apart::on() {
+        return Err(LEFT_ALONE.into());
+    }
     let from = folder.join(SHARED_DIR);
     let day = date_label();
     let mut to = folder.join(format!("{SHARED_DIR}-stopped-{day}"));
@@ -194,7 +200,7 @@ pub fn inside(folder: &Path, top: &Path) -> bool {
 
 /// Whether `top` has a list of the shared libraries in it.
 pub fn has_group_list(top: &Path) -> bool {
-    top.join(SHARED_DIR).join(GROUP_FILE).is_file()
+    !develop_engine::apart::on() && top.join(SHARED_DIR).join(GROUP_FILE).is_file()
 }
 
 /// The shared libraries in `top`: those listed in it, and any folder directly in it that was
@@ -216,6 +222,9 @@ pub fn group_folders(top: &Path) -> Vec<PathBuf> {
 
 /// Put `add` on `top`'s list of shared libraries and take `remove` off it.
 pub fn change_group(top: &Path, add: &[PathBuf], remove: &[PathBuf]) -> Result<(), String> {
+    if develop_engine::apart::on() {
+        return Err(LEFT_ALONE.into());
+    }
     let place = Place { photos: Some(top.to_path_buf()), data: top.join(SHARED_DIR) };
     let file = place.data.join(GROUP_FILE);
     let mut list: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
@@ -423,6 +432,9 @@ pub fn watch_changes(place: &Place, tx: std::sync::mpsc::Sender<Change>, wake: i
 /// Make `folder` the top of a shared library: its data will live in `folder/.develop` (hidden),
 /// where every computer that adds `folder` to its library reads and writes it.
 pub fn make_shared(folder: &Path) -> Result<(), String> {
+    if develop_engine::apart::on() {
+        return Err(LEFT_ALONE.into());
+    }
     let data = folder.join(SHARED_DIR);
     for sub in ["faces", "content", "people", "claims"] {
         std::fs::create_dir_all(data.join(sub)).map_err(|e| format!("Could not create {}: {e}", data.display()))?;
@@ -434,7 +446,7 @@ pub fn make_shared(folder: &Path) -> Result<(), String> {
 }
 
 /// Hidden on Windows too (a dot is enough on a Mac).
-fn hide(data: &Path) {
+pub fn hide(data: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
