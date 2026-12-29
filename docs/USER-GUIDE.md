@@ -10,7 +10,7 @@ covers everything the app does, in the order you would use it.
 2. [The window](#2-the-window)
    - [When Develop server helps](#when-develop-server-helps) · [Your phone without a file server](#your-phone-without-a-file-server)
 3. [Finding and organizing photos](#3-finding-and-organizing-photos)
-   - [Grid view](#grid-view) · [Search](#search) · [EXIF](#exif) · [Keywords](#keywords)
+   - [The photos in Choose](#the-photos-in-choose) · [Picked photos](#picked-photos) · [Search](#search) · [Camera details](#camera-details) · [Keywords](#keywords)
      · [The library](#the-library) · [Sharing a library](#sharing-a-library) · [People](#people)
      · [Moving a folder](#moving-a-folder)
 4. [Looking at a photo](#4-looking-at-a-photo)
@@ -106,49 +106,65 @@ are; the settings folder (see [section 9](#9-where-your-edits-are-kept)) can be 
 
 ## 2. The window
 
+Develop has two rooms. **Choose** is for finding and picking photos; **Edit** is for working on one.
+Switch with the two buttons at the top left, or press **G**. Double-click a photo in Choose to open it
+in Edit. Develop starts in the room you left.
+
+**Choose**
+
 ```
-┌──────────────────────────────── top bar ────────────────────────────────┐
-│ Folders | Faces & Metadata                                  Inspector   │
-├──────────────┬────────────────────────────────────────┬─────────────────┤
-│  left panel  │            photo (viewer)              │   inspector     │
-│              │  zoom · A/B Split · Clipping           │  [ Export… ]    │
-├──────────────┴──────────────── filmstrip ─────────────┴─────────────────┤
+┌ Choose | Edit ── search ──────────────────────────── work going on ─ settings ┐
+├───────────────┬───────────────────────────────────────────────┬───────────────┤
+│ Library       │  sort · filter · size · One photo · Details   │ Camera        │
+│ People        │                 the photos                    │ Keywords      │
+│ Other folders │  picked: stars · Quick rating… · Looks… · More · Export…      │
+└───────────────┴───────────────────────────────────────────────┴───────────────┘
 ```
 
-- **Top bar:** the open photo's file name, camera, size and bit depth; while Develop is reading
-  new library photos, "Finding faces 37 of 410" with a **Pause** button; which graphics system Develop is using
-  (Vulkan, DX12, Metal, OpenGL or WebGPU); and the gear that opens [Settings](#settings). Press
-  **I** to hide or show the photo's details and the graphics system (also in Settings, **Show photo
-  info**). The hint line "Double-click label to reset • Drag canvas to pan" goes away by itself
-  once you have done both a few times.
+- **Left:** your [library](#the-library), the [people](#people) in it, and the
+  [other folders](#other-folders) of this computer and your network. `[`, or the folder button above
+  the photos, hides and shows it.
+- **Middle:** the photos of the folder, or of a search (see [The photos in Choose](#the-photos-in-choose)).
+- **Right:** the details of the photo: [Camera](#camera-details) and [Keywords](#keywords). `]` or
+  **Details** hides and shows them. In a narrow window they stay hidden until you ask for them.
+- **Bottom bar:** what you can do with the picked photos (see [Picked photos](#picked-photos)).
 
-  ![The top bar with photo info shown](images/top-bar-info-on.png)
+**Edit**
 
-  ![The top bar with photo info hidden](images/top-bar-info-off.png)
-- **Tabs:** **Folders** and **Faces & Metadata** choose what the left panel shows; **Inspector**
-  shows or hides the right panel. The tab showing is highlighted and joins its panel; click it
-  again to hide the panel (`[` and `]` do the same).
-- **Left panel:** **Folders** shows your drives, home folder and network. **Faces & Metadata**
-  shows the photo's name, then **EXIF**, **Keywords**, **People** and **Library**.
-- **Viewer** (middle): the photo, with the zoom readout, **A/B Split** and **Clipping** in the
-  bottom-left corner. It also shows the [grid view](#grid-view) and the
-  [People view](#the-people-view).
-- **Inspector** (right): the photo's file name and type, when it was taken, the camera, size and
-  as-shot white balance (hover for details), then **Undo**, **Redo** and **Reset All**, and the
-  View, Histogram and Vectorscope sections. A thick dark line marks where the editing sections
-  begin; they scroll below it. **Export…** sits at the bottom. In a short window, such as on a
-  small laptop, Vectorscope folds by itself, then View, so the sliders and Export stay in reach;
-  click a title to open it all the same. In a very short window, View and Vectorscope are at the end
-  of the scrolling part. They come back when the window is higher.
-- **Filmstrip** (bottom): the photos of the current folder, or of a search.
+```
+┌ Choose | Edit ── name · stars · camera ───────── work going on ─ Export… ─ settings ┐
+├──────────────────────────────────────────────────────┬──────────────────┬───────────┤
+│                                                      │ histogram        │ Adjust    │
+│                      the photo                       │                  │ Crop      │
+│                                                      │ the open tool    │ Heal …    │
+│ Fit · 100% · Before / after · Faces    Undo · Reset  │                  │ Versions  │
+├───────────────────── filmstrip ──────────────────────┴──────────────────┴───────────┤
+```
 
-**Sizes:** drag the edge of the left or right panel to make it wider or narrower, and the top edge
-of the filmstrip to make it taller (its thumbnails grow with it). Develop remembers the sizes, the
-tab and the grid view for next time.
+- **Top:** the photo's name, its place among the others, its stars (click one to rate), and a line with
+  the camera, size and bit depth. Point at the line for more. Press **I** to hide or show it (also in
+  Settings, **Show photo info**). **Export…** is at the right.
+- **Tools**, at the far right, open one at a time: **Adjust** (all the sliders), **Crop**, **Heal**, **Remove**,
+  **Masks**, **Looks** and **Versions**. A dot marks a tool that has changed this photo. **Done**, **Esc** or a
+  second click goes back to Adjust.
+- **Histogram:** always above the open tool. Click **Vectorscope** in it to see that instead, and
+  **Histogram** to go back.
+- **Under the photo:** **Fit**, **100%** and **200%**, **Before / after**, **Clipping**, **Faces**, **Undo**, **Redo**,
+  **Reset**, and **Filmstrip**, which shows or hides the strip with the other photos.
+- `]` hides the panel with the open tool, to give the photo more room; click any tool to bring it back.
 
-Sections, in the Inspector and in Faces & Metadata, collapse and expand by clicking their titles.
-Develop remembers which are open for next time; the first time, they are all open.
-Double-clicking a slider's name puts it back to its default.
+**Work going on in the background**, such as finding faces, sharing the library, Quick rating or sending
+photos, shows in one place at the top right. Click it to see how far each has got, and to pause finding faces.
+
+**Sizes:** drag the edge of a panel to make it wider or narrower, and the top edge
+of the filmstrip to make it taller (its thumbnails grow with it). Develop remembers the sizes and the
+room for next time.
+
+Sections collapse and expand by clicking their titles.
+Develop remembers which are open for next time. In Adjust, one group is open at a time (**Light**, at first):
+opening another closes it.
+Double-clicking a slider's name puts it back to its default. The hint line "Double-click label to
+reset • Drag canvas to pan" goes away by itself once you have done both a few times.
 
 ### Settings
 
@@ -275,9 +291,9 @@ Develop's window. Both are off until you turn them on.
 
 ### Opening photos
 
-- Click a folder in the folder panel to show its photos in the filmstrip, then click a photo.
+- In **Choose**, click a folder to show its photos, then double-click a photo to open it in **Edit**.
 - **Ctrl+O** (Cmd+O on a Mac) opens a file with the system's file dialog.
-- Drag a photo file onto the window.
+- Drag a photo file onto the window. Both go to Edit.
 - When Develop starts it comes back to the folder and photo you had open last time.
 
 **Opening at once from Develop server.** When the photo's folder is on a file server that runs
@@ -291,7 +307,7 @@ reduction, Texture, Clarity and Dehaze look about as strong on the copy as they 
 no working copy yet simply opens from the raw as before. Turn this off in
 [Settings](#settings) > Storage.
 
-**Thumbnails from Develop server.** In such a folder the filmstrip and grid first show small, soft
+**Thumbnails from Develop server.** In such a folder the filmstrip and Choose first show small, soft
 thumbnails from the server, many at a time, instead of an empty card. This computer's own sharper
 thumbnail takes the place of each one as soon as it is ready. This needs Develop server 0.6.3 or
 later; with an older one the cards fill in as before.
@@ -336,9 +352,9 @@ uploads, or your library itself.
 
 How to set it up on a file server is in the server's [setup notes](../server/docker/SETUP.md#uploads).
 
-### Folder panel
+### Other folders
 
-Lists your drives, your home folder (and **Volumes** on a Mac) and **Network**. Click the arrow
+At the end of the list at the left of Choose, **OTHER FOLDERS** has your drives, your home folder (and **Volumes** on a Mac) and **Network**. Click the arrow
 next to a folder to open it, click its name to show its photos. **Read again** (the circular
 arrow) reads the drives, network and folders again.
 
@@ -373,17 +389,11 @@ latest edit was made on a phone. Point at the card to read it in words.
 
 - **Click** a card to open that photo. **Ctrl-click** (Cmd-click) adds or removes photos from the
   selection; **Shift-click** selects everything from the open photo to the one clicked.
-- **Select all** (or **Ctrl+A**, Cmd+A on a Mac) selects every photo shown, also in the grid. When you
+- **Select all** (or **Ctrl+A**, Cmd+A on a Mac) selects every photo shown, also in Choose. When you
   then filter, search or change stars, the photos that no longer show are no longer selected.
 - **Left and right arrow keys** move to the previous or next photo.
-- **Sort** by Capture Date, File Name or File Type, ascending or descending (the arrow button).
-- **Filter** to show only rated photos, a minimum number of stars, or five stars only.
 - Photos added to the folder, removed or renamed outside Develop (in File Explorer or Finder, or by
-  another program) show up or go away in the filmstrip by themselves, a moment after the files stop
-  changing. **Refresh** (the circular arrow) reads the folder again by hand.
-- **Search** the folder or the whole library (see [Search](#search)).
-- **Grid** shows the thumbnails across the whole window (see [Grid view](#grid-view)).
-- The header shows the folder, which photo of how many is open, and how many are selected.
+  another program) show up or go away by themselves, a moment after the files stop changing.
 - The mouse wheel scrolls the strip sideways.
 - Drag the top edge of the filmstrip to make it taller or shorter; the thumbnails follow.
 
@@ -398,21 +408,41 @@ file name includes the version's name), **Copy settings** and **Paste settings**
 version's own crop and rotation), **Show in File Explorer** (**Show in Finder** on a Mac) and
 **Delete this version**.
 
-### Grid view
+### The photos in Choose
 
-Click **Grid** at the top left of the filmstrip to show the thumbnails across the whole main
-window. The rows run from edge to edge: the **Size** slider at the bottom right sets about how big
+The rows run from edge to edge: the slider above the photos sets about how big
 the thumbnails are, and each row stretches them a little to fill the width (a last row that is not
-full keeps the same size). Click a photo to open it (the Inspector follows it); double-click it,
-or click **Grid** again, to go back to the photo with the filmstrip underneath. A thumbnail you click
-stays where it is, so a double-click always opens the photo you pointed at; one partly cut off at the
-top or bottom moves just enough to show it whole. Selecting, rating,
-sorting, filtering and searching work as in the filmstrip. A photo's saved versions show as the
-number in its corner; their own cards appear in the filmstrip.
+full keeps the same size). In a narrow window the slider makes way for the other buttons.
+
+- **Click** a photo to pick it: its details show at the right. **Double-click** it to open it in Edit.
+- **Check mark:** point at a photo and click the box in its corner to pick it together with others.
+  **Ctrl-click** (Cmd-click), **Shift-click** and **Select all** (Ctrl+A, Cmd+A) work too.
+- **Sort** by Capture Date, File Name or File Type, ascending or descending (the arrow button).
+- **Filter** to show only rated photos, a minimum number of stars, or five stars only.
+- **Refresh** (the circular arrow) reads the folder again.
+- **One photo** (or **Space**) shows the open photo large, with the others in a strip under it; the arrow
+  keys go through them, and **1** to **5** rate them. **One photo** or **Space** again goes back.
+- The line above the photos shows the folder, which photo of how many is open, and how many are picked.
+
+A photo's saved versions show as the number in its corner; their own cards appear in the filmstrip.
+
+### Picked photos
+
+The bar under the photos in Choose works on all the picked ones at once:
+
+- **Stars:** click one to rate; click the same one again to take the rating off.
+- **Quick rating…** (see [Quick rating](#quick-rating))
+- **Looks…:** an [Auto](#auto) look worked out for each photo, or one of your [presets](#presets), or
+  **Paste settings**, the same for all.
+- **Send to the server…**, with Develop server.
+- **More:** copy and paste settings, convert to DNG, remove Quick rating stars, show the file, delete. In a
+  narrow window it also holds what has no room in the bar.
+- **Export…**
+- **×** beside the number goes back to only the open photo.
 
 ### Search
 
-Type in the box at the top of the filmstrip. Every word must appear in a photo's keywords (its own or
+Type in the box at the top of Choose. Every word must appear in a photo's keywords (its own or
 [automatic](#automatic-keywords) ones), the names of the people in it, or its file name. Accents need not be typed: *jose* also finds José.
 
 - **This folder** searches the photos of the open folder.
@@ -433,22 +463,22 @@ The search runs in the background: on a big library it can take a few seconds, a
 continues meanwhile. Searching by content works in English, on library photos Develop has
 already read.
 
-### EXIF
+### Camera details
 
-At the top of **Faces & Metadata**, under the photo's name, **EXIF** shows how the photo was taken,
+At the right of Choose, under the photo's name, **CAMERA** shows how the photo was taken,
 as the camera recorded it: when it was taken, the camera, lens, focal length, shutter speed,
 aperture and ISO, exposure compensation, the size in pixels (for the open photo), the file size,
 and the artist, copyright and location when the camera recorded them. **Copy location** copies
 the coordinates, to paste into a map. Hover a long value to see it whole.
 
-It shows the open photo, or the photo selected in the filmstrip or picked in the People view; with
+It shows the open photo, or the photo picked in the People view; with
 several picked, pick one to see its details. JPEGs show what their EXIF holds, which may not
 include shutter speed and ISO.
 
 ### Keywords
 
-Keywords are words to find photos by. They are in **Faces & Metadata**, under **KEYWORDS**, for
-the open photo (or the selected photos; the name at the top of the panel says which).
+Keywords are words to find photos by. They are at the right of Choose, under **KEYWORDS**, for
+the open photo (or the picked photos; the name at the top of the panel says which).
 
 - Type a word and press **Enter** to add it; separate several with commas.
 - Click **×** on a keyword to remove it.
@@ -499,15 +529,16 @@ all if you told it to leave the work to your computers. Everything happens on yo
 ### The library
 
 The library is the set of folders you want searched together and whose faces Develop recognizes.
-It is under **LIBRARY** in Faces & Metadata.
+It is under **LIBRARY**, at the top left of Choose.
 
-- **+ Add** picks a folder (its subfolders are included). Or right-click a folder under Folders and
-  choose **Add to Library**. Opening a folder under Folders only shows it; it doesn't add it.
+- **+ Add** picks a folder (its subfolders are included). Or right-click a folder under **OTHER FOLDERS** and
+  choose **Add to Library**. Clicking a folder there only shows it; it doesn't add it.
 - With a folder per year inside `Photos`, add `Photos` itself to have every year in the library,
   new ones too. It takes the place of any of its folders you had added one by one; their people
   and names stay.
 - Hidden folders, recycle bins and a file server's own folders (`#recycle`, `@eaDir`) are left out.
-- Click a library folder to show its photos; right-click it to **Remove from Library**.
+- Click a library folder to show its photos; one with only folders in it shows those, to click on. Right-click
+  its name to **Remove from Library**.
 - The circular arrow reads the library again.
 
 Develop reads each library photo once, in the background: it finds the faces and looks at what is
@@ -546,9 +577,9 @@ file server. One computer shares it; the others add the same folder to their lib
 **Share it.** If your library is several folders inside one (a `Photos` folder with a folder per
 year), share them together: right-click any of them under **LIBRARY**, choose **Share this
 library…**, then **Share all N**. (**Only 2019** shares just that one.) Or right-click `Photos`
-under Folders and choose **Share its library folders…**. Sharing a big library can take a while.
+under **OTHER FOLDERS** and choose **Share its library folders…**. Sharing a big library can take a while.
 It happens in the background: you can keep editing photos, and the top bar shows **Sharing library**
-with how far it has got (click **Details** for more). Faces & Metadata waits until it is done, and
+with how far it has got (click **Details** for more). The people, keywords and camera details come back when it is done, and
 sharing slows down while you drag a slider, load or export. If you close Develop, sharing continues
 the next time you open it, from where it got to.
 
@@ -586,7 +617,7 @@ of `Photos`: update them all first.
 
 ### Moving a folder
 
-Right-click a folder under Folders and choose **Move to…**, then pick where it should go. A
+Right-click a folder under **OTHER FOLDERS** and choose **Move to…**, then pick where it should go. A
 summary shows the photos and files, their size, the free space there, and any files with the
 same names already at the destination. Click **Move** to go ahead.
 
@@ -604,8 +635,9 @@ same names already at the destination. Click **Move** to go ahead.
 
 ### People
 
-Faces found in library photos are grouped into people. Under **PEOPLE** in Faces & Metadata:
+Faces found in library photos are grouped into people. Under **PEOPLE**, at the left of Choose:
 
+- **Everyone found** shows all the faces in the middle of the window.
 - A grid of faces: named people first, then unnamed groups, the largest first, each with how many
   photos it is in. Groups of a single photo are left out.
 - **Find a person** filters by name. A long list shows its first three rows until **Show all**.
@@ -622,7 +654,7 @@ of your library's folders. Outside them, only a photo you show **Faces** on is l
 
 #### The People view
 
-Clicking a face fills the main window with that person:
+Clicking a face fills the middle of Choose with that person:
 
 - A large close-up of their face, and **Name**: type their name and press **Enter**. Names you
   already use that fit what you typed come up underneath: **Tab** or click to use one. Naming two
@@ -670,9 +702,9 @@ Clicking a face fills the main window with that person:
   sure enough to join them, most alike first, outlined in teal. Click the **check mark** on the right
   ones, or pick several and drag them up above the line (or use **Add N possible matches**).
   Some may be people who only look alike: you decide.
-- Double-click a photo to open it; the filmstrip then shows this person's photos, and
-  **← Back to Talia's photos** in the bar at the top takes you back to their page, where you were.
-- **Back to the photo** (or Esc) returns to the photo.
+- Double-click a photo to open it in Edit; the filmstrip then shows this person's photos, and
+  **‹ Talia's photos** at the top takes you back to their page, where you were.
+- **‹ Photos** or **‹ Everyone found** (or Esc) goes back to where you came from.
 - Close-ups come from the picture stored inside each photo. Very old raw files (Canon CRW and
   CR2 from the 2000s) only hold a tiny one, so their faces look blurry.
 
@@ -690,7 +722,7 @@ remove the rating, or use **Rating** in the right-click menu. Ratings are kept i
 
 Quick rating adds a star to photos that pass checks you choose, on top of the stars they already
 have. Right-click a photo (or several selected photos) and choose **Quick rating…**, or right-click
-a folder under Folders and choose **Quick rating for its photos…**. Choose the checks:
+a folder under **OTHER FOLDERS** and choose **Quick rating for its photos…**. Choose the checks:
 
 - **Focus**: sharp on the eyes when there is a face, otherwise sharp somewhere in the frame. Bigger
   pictures and higher ISO are allowed a little more softness.
@@ -730,16 +762,17 @@ joined the server does the work and the stars show on the phone. Develop must be
 
 ### Right-click menu
 
-Right-click a photo in the filmstrip, or the photo in the viewer:
+Right-click a photo in Choose or in the filmstrip, or the photo in Edit:
 
-- **Export…** (or **Export N photos…** when several are selected)
-- **Convert to DNG…** and **Convert to DNG, embedding the original…**
+- **Edit** (in Choose): opens it in Edit
 - **Copy settings** and **Paste settings** (to N photos)
-- **Send to the server…**, with Develop server (see [Sending photos to the server](#sending-photos-to-the-server))
-- **Quick rating…** and, when it added stars, **Remove Quick rating stars**
+- **Export…** (or **Export N photos…** when several are picked)
 - **Rating**
+- **More:** **Quick rating…**, **Send to the server…** (see [Sending photos to the server](#sending-photos-to-the-server)),
+  **Convert to DNG…**, **Convert to DNG, embedding the original…** and, when Quick rating added stars,
+  **Remove Quick rating stars**
 - **Show in File Explorer** (Windows) or **Show in Finder** (Mac): opens the photo's folder with
-  the photo selected. Also in the grid and the People view.
+  the photo selected. Also in the People view.
 - **Delete…** (or **Delete N photos…**, or the **Delete** key): after asking, moves the photos to
   the Recycle Bin (Windows) or the Trash (Mac), never away for good. Each photo's edits go with it,
   and so does an .xmp file beside it that belongs to it alone (one shared with a JPEG of the same
@@ -754,13 +787,13 @@ When several photos are selected and you right-click one of them, the menu appli
 ## 4. Looking at a photo
 
 - **Zoom:** scroll the mouse wheel (or pinch on a trackpad) to zoom around the pointer.
-  Double-click to switch between fit and 100%. The **View** section has **Fit**, **100%** and
-  **200%** buttons, and the zoom readout in the viewer's corner switches between fit and 100%.
+  Double-click to switch between fit and 100%. **Fit**, **100%** and **200%** are
+  under the photo, with how large it shows now.
 - **Pan:** drag the photo.
-- **Rotate:** the two rotate buttons in the View section turn the photo a quarter turn left or
+- **Rotate:** the two rotate buttons in [Crop](#crop-and-straighten) turn the photo a quarter turn left or
   right. Photos open upright as the camera recorded them.
-- **A/B Split:** shows the photo before your edit on the left and after on the right, with a
-  divider you drag. In the [Versions](#versions) section, **A/B** shows a saved version as the
+- **Before / after** (**A/B** in a narrow window): shows the photo before your edit on the left and after on the right, with a
+  divider you drag. In [Versions](#versions), **A/B** shows a saved version as the
   "before" instead.
 - **Clipping:** marks blown highlights in red (every channel at maximum) or amber (some
   channels), and crushed blacks in blue.
@@ -775,7 +808,7 @@ When several photos are selected and you right-click one of them, the menu appli
   - A photo that is not in your library is looked at for faces when you first show them (it
     takes a moment).
 - **Histogram:** red, green and blue, white where all three overlap.
-- **Vectorscope:** colors by hue (angle) and strength (distance from the center); the amber line
+- **Vectorscope** (click its name in the histogram): colors by hue (angle) and strength (distance from the center); the amber line
   is skin tone.
 
 ---
@@ -786,19 +819,20 @@ Every edit is non-destructive: the original file is never changed. Edits are sav
 automatically, a moment after you stop moving a slider, in a small `.dvlp` file beside the photo
 (see [section 9](#9-where-your-edits-are-kept)).
 
-The inspector's sections follow the order most photos are worked on. Slider scales:
+The tools are at the right of Edit; **Adjust** holds the sliders, in the order most photos are worked on.
+Slider scales:
 Exposure in stops (-5 to +5), most other sliders -100 to +100 with 0 meaning no
 change.
 
 ### Presets
 
-Save the current look and reuse it on other photos.
+Save the current look and reuse it on other photos. Presets are under **Looks** (or press **L**).
 
 - **Save:** type a name and click **Save**. Check **Include white balance** if the preset should
   set temperature and tint too (useful for photos shot in the same light). Saving under an
   existing name replaces that preset.
-- **Apply:** click a preset's name. It applies to the open photo, or to every selected photo in
-  the filmstrip.
+- **Apply:** click a preset's name. It applies to the open photo, or to every picked photo. In Choose,
+  presets are in the **Looks…** menu under the photos.
 - **Delete:** the **×** next to a preset.
 
 A preset carries the profile, tone, presence, tone curve, color mixer or black and white mix,
@@ -807,12 +841,13 @@ and AI denoise stay as they are on each photo. Presets with white balance are ma
 
 ### Versions
 
-Keep several versions of one photo's edit and switch between them.
+Keep several versions of one photo's edit and switch between them: open **Versions** (or press **V**).
+While a version is being edited, a line above every tool says which one.
 
-- **Save:** type a name (or leave it empty for "Version 1", "Version 2"…) and click **Save**. A
+- **Save:** type a name (or leave it empty for "Version 1", "Version 2"…) and click **+ New**. A
   version keeps the whole edit, including crop, masks and retouching.
 - **Switch:** click a version's name. **Undo** takes you back to the edit you had.
-- **A/B:** shows that version as "before" in the A/B split, against your current edit.
+- **A/B:** shows that version as the "before", against your current edit.
 - **Update:** replaces the version with the current edit.
 - **×:** deletes the version.
 
@@ -825,7 +860,7 @@ computer too, and a photo you edited here after that opens on the phone with you
 
 ### Auto
 
-One click for a good start. Develop works on the photo in steps, and checks how the picture looks after
+One click for a good start, under **Looks** (or press **L**). Develop works on the photo in steps, and checks how the picture looks after
 each one:
 
 1. **Middle tones:** Exposure brings the bulk of the photo toward the middle of the histogram, with
@@ -866,7 +901,7 @@ When Auto switches on AI Denoise, the photo is opened again, which takes some se
 change AI Denoise; taking the look off switches it off again. If you prefer the grain, switch **AI Denoise**
 off under Detail.
 
-**Several photos at once:** select them in the filmstrip or the [grid](#filmstrip), then click a look. Develop
+**Several photos at once:** pick them in Choose, open **Looks…** under the photos, then click a look. Develop
 opens each photo in turn, works out the look for that photo, and saves it; then the photo you had open
 comes back. **Cancel** stops after the current photo. When some of the photos are already edited, Develop asks
 first: skip them (already chosen), or replace their edits. Stars and keywords alone don't count as edits, a
@@ -905,12 +940,12 @@ Strength is hidden.
 
 ### Crop and straighten
 
-Click **Crop & Straighten** (or press **R**). In crop mode:
+Click **Crop** at the right (or press **R**):
 
 - Drag the frame or its edges and corners to crop.
 - Drag outside the frame to rotate (straighten); the **Angle** shows the result, up to ±45°. The
   crop shrinks to stay inside the turned photo and grows back when you turn back.
-- Press **Enter**, double-click, or click **Done Cropping** (or **R** again) to finish.
+- Press **Enter**, double-click, or click **Done** (or press **R** again) to finish.
 - **Reset** clears the crop and the angle.
 - **Ratio:** Free, Original, 1:1, 5:4, 4:3, 3:2, 7:5, 16:10, 16:9, 2:1, or one of your own.
   **Swap** turns the ratio between landscape and portrait. Under **New ratio**, enter a width and
@@ -1007,7 +1042,7 @@ raise **Orange** for brighter skin or sand, raise **Green** and **Yellow** for l
 
 - **AI Denoise:** cleans sensor noise with the RawNIND model. It works on raw files (including
   Fujifilm X-Trans) and on phone DNGs; switching it on or off opens the photo again, which takes
-  a moment (progress shows in the inspector). On Windows it runs on the graphics card through
+  a moment (progress shows in the panel). On Windows it runs on the graphics card through
   DirectML; on a Mac, on the processor (Bayer raws) or the graphics card (other files). It changes the
   noise, not the color.
   - **Amount** (100 by default, shown while AI Denoise is on): lower keeps some of the grain. The photo
@@ -1098,13 +1133,10 @@ pointed camera would have.
 Masks are sliders that change only part of the photo: you paint or draw where they apply. Darken a bright
 sky, lift a face in shadow, warm the sand, add clarity to a rock, all without touching the rest.
 
-- Click **Brush** (or press **K**) and paint on the photo. The first stroke starts **Mask 1**.
+- Click **Masks** (or press **K**) and paint on the photo with the **Brush**. The first stroke starts **Mask 1**.
   Click again (or press **Esc**) when you are done.
-- While you paint, the top of the Inspector says **Editing: Mask 1** (the mask's name) with a
-  **Done** button, the mask's sliders come right below, and the sliders for the whole photo are
-  folded under **Whole photo** (click it to open them).
-
-  ![The Masks panel while a gradient is edited: Editing: Mask 1, with Done](images/mask-editing.png)
+- While you paint, the mask's own sliders are in the panel. **Done** goes back to **Adjust**, the sliders for
+  the whole photo.
 - **Gradient:** click it, then drag across the photo, from where the change should be strongest to
   where it should end. Good for a sky or a foreground. **Shift** keeps it straight.
 - **Round:** click it, then drag from the middle of the area outwards. Good for a face. **Shift**
@@ -1150,7 +1182,7 @@ Masks are kept with the photo's other edits, in versions, and in Undo; they are 
 
 ### Heal
 
-Remove dust spots, blemishes and small distractions. Click **Heal Spots** (or press **Q**):
+Remove dust spots, blemishes and small distractions. Click **Heal** (or press **Q**):
 
 - **Click** a spot to remove it with a circle, or **drag** to paint over a longer one (a wire, a
   branch, a scratch). Develop picks a nearby area to copy from.
@@ -1176,7 +1208,7 @@ many are long painted ones; the panel says when there is no room for more.
 Take a whole thing out of a photo: a pole, a sign, somebody in the background. Heal copies from a place nearby;
 Remove fills the place with what could be behind it.
 
-1. Click **Paint to Remove** and paint over all of it, with as many strokes as it takes. **Size** sets
+1. Click **Remove** at the right (or press **E**) and paint over all of it, with as many strokes as it takes. **Size** sets
    the brush. Where you painted too far, choose **Erase** (or hold **Alt**) and paint there.
 2. Press **Remove** (or **Enter**). Develop fills the place, usually within seconds.
 3. Not happy with it? Each thing you removed is in the list. **Try another** fills the place in
@@ -1195,9 +1227,9 @@ other photos leaves removals out.
 ## 6. Undo, reset, copy and paste
 
 - **Undo** and **Redo**: **Ctrl+Z**, and **Ctrl+Shift+Z** or **Ctrl+Y** (Cmd on a Mac), or the
-  buttons at the top of the inspector. Each photo has its own history while Develop is open; one
+  buttons under the photo. Each photo has its own history while Develop is open; one
   slider drag is one step.
-- **Reset All:** the whole edit back to Develop's defaults: every slider, the profile, white balance (as
+- **Reset** (under the photo): the whole edit back to Develop's defaults: every slider, the profile, white balance (as
   shot), crop and angle, perspective (Transform), tone curve, color mixer, black and white,
   sharpening, lens correction, masks and retouching. Undo brings it back. Versions and the rating are kept.
 - **Copy and paste settings:** **Ctrl+C** copies the open photo's settings (also from the
@@ -1209,7 +1241,7 @@ other photos leaves removals out.
 
 ## 7. Exporting
 
-Click **Export…** at the bottom of the inspector, press **Ctrl+E**, or right-click photos and
+Click **Export…** at the top right of Edit or under the photos in Choose, press **Ctrl+E**, or right-click photos and
 choose **Export…**. Set the options below, then click the orange **Export…** button at the bottom
 of the dialog and choose where to save. With several photos selected, each is exported with its
 own settings into a folder you choose, with a progress bar. When it is finished, Develop says so;
@@ -1290,8 +1322,8 @@ Other photos' thumbnails show the camera's preview until you open them again.
 
 **An edit file Develop can't read is never lost.** A `.dvlp` file can be damaged, or come from a newer
 version of Develop. The photo then opens without its edit. If you edit it anyway, Develop first gives the old file
-another name beside the photo (`DSC01234.ARW.dvlp.unreadable`), saves your edit in a new one, and tells you so in the
-Inspector. Through Develop server, a phone is told that the edit file can't be read, and an edit it already saved for
+another name beside the photo (`DSC01234.ARW.dvlp.unreadable`), saves your edit in a new one, and tells you so over the
+photo. Through Develop server, a phone is told that the edit file can't be read, and an edit it already saved for
 that photo waits on the computer until the file can be read again.
 
 **What Remove filled in** is a small file of its own for each place. For a photo in your
@@ -1321,7 +1353,7 @@ on a Mac.
 | `groups-sorted.txt` | Notes that the unnamed groups have been sorted, so it is done only once |
 | `photo-settings.tsv` | Edits for photos in folders that cannot be written to |
 | `update-skip.txt` | A version you chose to skip |
-| `layout.tsv` | Panel sizes, the left panel's tab, the grid view and its thumbnail size |
+| `layout.tsv` | Panel sizes, the room, which panels show, and the thumbnail size in Choose |
 | `sections.tsv` | Which sections you closed (the others are open) |
 | `library.txt` | The library's folders |
 | `library.db` | What Develop knows about each library photo, for searching (up to 0.6.5: `library-index.tsv`) |
@@ -1377,6 +1409,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 
 | Key | Action |
 |---|---|
+| G | Choose / Edit |
 | Ctrl+O | Open a file |
 | ← / → | Previous / next photo in the filmstrip |
 | 1-5, 0 | Rate the selected photos (0 removes the rating) |
@@ -1385,23 +1418,27 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |
 | Ctrl+E | Export |
+| Space | In Choose: one photo, large / all of them |
 | R | Crop and straighten on / off |
 | Enter | Finish cropping |
 | W | White balance eyedropper (Esc cancels) |
 | F | Show / hide the faces on the photo, to name them |
 | Q | Heal (spot removal) on / off |
-| K | Mask brush on / off |
+| E | Remove on / off |
+| K | Masks on / off |
+| L | Looks on / off |
+| V | Versions on / off |
 | I | Show / hide the photo info in the top bar |
 | Ctrl+, | Settings |
 | O | With the mask brush: show / hide the red overlay |
 | Alt (held) | With the mask brush: paint with the other mode (erase while adding) |
-| [ / ] | Show / hide the folder panel / inspector; in Heal, Remove or with the mask brush, brush smaller / bigger |
+| [ / ] | In Choose: show / hide the list / the details. In Edit, ]: show / hide the panel. In Heal, Remove or with the mask brush, brush smaller / bigger |
 | Enter | In Remove: fill what is painted |
 | Shift+[ / Shift+] | In Heal or with the mask brush: feather harder / softer |
 | Delete, Backspace | In Heal: remove the selected spot. In Remove: take back the last stroke. In Masks: remove the selected gradient or round area |
 | H | In Heal: hide / show the outlines |
 | Space+drag | In Heal or with the mask brush: pan |
-| Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in the People view: back to the photo |
+| Esc | In Heal: deselect, then leave the tool; with the mask brush or Guided: leave it; in Looks and Versions: back to Adjust; in the People view: back |
 | Delete | Move the selected photos (or the open one) to the Recycle Bin / Trash, after asking; in the People view: take the picked photos out of the set |
 
 | Mouse | Action |
@@ -1413,8 +1450,8 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Double-click a slider's name | Back to its default |
 | Right-click a photo | Export, Convert to DNG, Copy / Paste settings, Quick rating, Rating, Delete, Show in File Explorer / Finder |
 | Right-click a folder | Add to / Remove from Library, Move to… |
-| Ctrl-click / Shift-click in the filmstrip, grid or People view | Add to the selection / select a range |
-| Double-click a photo in the grid or People view | Open it |
+| Ctrl-click / Shift-click in Choose, the filmstrip or the People view | Add to the selection / select a range |
+| Double-click a photo in Choose or the People view | Open it in Edit |
 | Drag photos from the People view onto a face under People | Move them to that person |
 | Drag panel edges, the filmstrip's top edge | Resize them |
 
@@ -1491,7 +1528,7 @@ Other `--name value` options set sliders for testing.
   network shares Develop is not told about changes and checks every few seconds instead; wait a
   moment, or open the folder again.
 - **The People list is empty, or library search finds nothing.** Add folders to the library
-  (Faces & Metadata, **+ Add**) and wait for **Finding faces** to finish.
+  (in Choose, **+ Add**) and wait for **Finding faces** to finish.
 - **No suggested keywords, or search finds nothing by description.** The image understanding
   model files were not found; reinstall Develop.
 - **The same person is split into two groups.** Give both the same name, or drag the photos onto

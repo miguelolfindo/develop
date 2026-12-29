@@ -446,11 +446,16 @@ pub enum Icon {
     ChevronRight,
     Ascending,
     Descending,
-    Grid,
     Gear,
     Computer,
     Server,
     Phone,
+    Sliders,
+    Plaster,
+    Eraser,
+    HalfCircle,
+    Sparkle,
+    Stack,
 }
 
 /// Points along an arc; angles in radians, clockwise from the positive x axis (screen y down).
@@ -521,14 +526,47 @@ pub fn draw_icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32
             painter.rect_stroke(one, 1.5, Stroke::new(1.1_f32, color));
             painter.circle_filled(egui::pos2(c.x, one.bottom() - rect.height() * 0.2), 0.8, color);
         }
-        Icon::Grid => {
-            // Four small squares.
-            let g = rect.width() * 0.14;
-            let s = (rect.width() - g) * 0.5;
-            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                let min = rect.min + egui::vec2(dx * (s + g), dy * (s + g));
-                painter.rect_stroke(Rect::from_min_size(min, Vec2::splat(s)), 1.0, stroke);
+        Icon::Sliders => {
+            for (row, knob) in [(-0.62_f32, 0.35_f32), (0.0, -0.35), (0.62, 0.1)] {
+                let y = c.y + row * r;
+                painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+                painter.circle_filled(egui::pos2(c.x + knob * r, y), 2.3, color);
             }
+        }
+        Icon::Plaster => {
+            // A sticking plaster, lying at an angle, with its pad.
+            let (along, across) = (egui::vec2(0.707, 0.707), egui::vec2(-0.707, 0.707));
+            let (long, half) = (r * 0.62, r * 0.42);
+            let turn = std::f32::consts::FRAC_PI_4;
+            let mut outline = arc(c + along * long, half, turn - tau * 0.25, turn + tau * 0.25);
+            outline.extend(arc(c - along * long, half, turn + tau * 0.25, turn + tau * 0.75));
+            painter.add(Shape::closed_line(outline, stroke));
+            for side in [-0.32_f32, 0.32] {
+                painter.line_segment([c + along * r * side - across * half, c + along * r * side + across * half], Stroke::new(1.0_f32, color));
+            }
+        }
+        Icon::Eraser => {
+            let at = |x: f32, y: f32| c + egui::vec2(x, y) * r;
+            painter.add(Shape::closed_line(vec![at(-0.9, 0.25), at(0.2, -0.85), at(0.9, -0.15), at(-0.1, 0.85), at(-0.35, 0.85)], stroke));
+            painter.line_segment([at(-0.35, -0.3), at(0.35, 0.4)], stroke);
+            painter.line_segment([at(-0.35, 0.85), at(0.95, 0.85)], stroke);
+        }
+        Icon::HalfCircle => {
+            painter.circle_stroke(c, r * 0.88, stroke);
+            painter.add(Shape::convex_polygon(arc(c, r * 0.88, -tau * 0.25, tau * 0.25), color, Stroke::NONE));
+        }
+        Icon::Sparkle => {
+            let points = (0..8).map(|k| {
+                let a = k as f32 / 8.0 * tau;
+                c + egui::vec2(a.cos(), a.sin()) * r * if k % 2 == 0 { 1.0 } else { 0.32 }
+            });
+            painter.add(Shape::closed_line(points.collect(), stroke));
+        }
+        Icon::Stack => {
+            let one = Rect::from_min_size(egui::pos2(rect.left(), rect.top() + r * 0.55), Vec2::splat(r * 1.4));
+            painter.rect_stroke(one, 1.5, stroke);
+            let (l, t) = (rect.left() + r * 0.55, rect.top() + r * 0.02);
+            painter.add(Shape::line(vec![egui::pos2(l, t + r * 0.25), egui::pos2(l, t), egui::pos2(rect.right(), t), egui::pos2(rect.right(), t + r * 1.4), egui::pos2(rect.right() - r * 0.28, t + r * 1.4)], stroke));
         }
         Icon::Crop => {
             let (l, t, rt, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
@@ -569,27 +607,6 @@ pub fn pill<R>(ui: &mut Ui, fill: Color32, border: Stroke, rounding: f32, margin
 /// Dim text for secondary information.
 pub fn dim(text: impl Into<String>, size: f32) -> egui::RichText {
     egui::RichText::new(text).font(theme::font(size)).color(FADED)
-}
-
-/// One item of the canvas HUD: text (optionally after a coloured dot) that highlights in
-/// teal when `active`.
-pub fn hud_item(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, active: bool, dot_color: Option<Color32>) -> Response {
-    let color = if active { TEXT_BRIGHT } else { color };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let dot_room = if dot_color.is_some() { 11.0 } else { 0.0 };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + dot_room + 16.0, 22.0), Sense::click());
-    if active {
-        ui.painter().rect(rect, 4.0, theme::SELECTED, Stroke::new(1.0_f32, theme::tint(TEAL, 0.45)));
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, ELEVATED);
-    }
-    let mut x = rect.left() + 8.0;
-    if let Some(dot_color) = dot_color {
-        dot(ui.painter(), egui::pos2(x + 3.0, rect.center().y), dot_color);
-        x += dot_room;
-    }
-    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y * 0.5), galley, color);
-    response
 }
 
 /// A thin vertical divider between inline items.

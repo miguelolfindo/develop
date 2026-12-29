@@ -21,16 +21,14 @@ const THUMB_PX: u32 = 200;
 /// Side of the square thumbnail cards, and the room for the file name under each.
 const CARD: f32 = 96.0;
 const LABEL_HEIGHT: f32 = 20.0;
-const HEADER_HEIGHT: f32 = 28.0;
 /// Height of the whole panel: header line, thumbnails, names, scroll bar.
-pub const PANEL_HEIGHT: f32 = HEADER_HEIGHT + 1.0 + 8.0 + CARD + LABEL_HEIGHT + 8.0;
+pub const PANEL_HEIGHT: f32 = 1.0 + 8.0 + CARD + LABEL_HEIGHT + 8.0;
 /// The filmstrip's height can be dragged between these; the thumbnails follow it.
-pub const MIN_HEIGHT: f32 = HEADER_HEIGHT + 1.0 + 8.0 + 56.0 + LABEL_HEIGHT + 8.0;
-pub const MAX_HEIGHT: f32 = HEADER_HEIGHT + 1.0 + 8.0 + 320.0 + LABEL_HEIGHT + 8.0;
+pub const MIN_HEIGHT: f32 = 1.0 + 8.0 + 56.0 + LABEL_HEIGHT + 8.0;
+pub const MAX_HEIGHT: f32 = 1.0 + 8.0 + 320.0 + LABEL_HEIGHT + 8.0;
 /// Thumbnail sizes in the grid view.
 pub const GRID_MIN: f32 = 80.0;
 pub const GRID_MAX: f32 = 320.0;
-const FOOTER_HEIGHT: f32 = 30.0;
 /// Room left above or below a grid card scrolled just into view.
 const GRID_MARGIN: f32 = 6.0;
 
@@ -357,8 +355,12 @@ pub struct Filmstrip {
     /// than centring it: centring moved the card from under the pointer, so the second click of
     /// a double-click landed on another photo.
     clicked: Option<PathBuf>,
+    /// The folders inside a folder that has no photos of its own, to go on to (read once).
+    inside: Option<Vec<PathBuf>>,
     /// Bring the open photo's card just into view, not to the middle (see `clicked`).
     scroll_reveal: bool,
+    /// Pick every photo shown, the next time they are drawn.
+    want_all: bool,
     small: Small,
 }
 
@@ -373,6 +375,7 @@ impl Filmstrip {
         (self.search_focused || self.popup_rect.is_some()).then_some(self.search.as_str()).filter(|s| !s.trim().is_empty())
     }
 
+    /// Thumbnails in the main window (true), or in a strip under the photo.
     pub fn set_grid(&mut self, on: bool) {
         if self.grid != on {
             self.grid = on;
@@ -437,7 +440,8 @@ impl Filmstrip {
                 }
             });
         }
-        Self { dir: None, items: Vec::new(), automatic: Default::default(), automatic_of: None, generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), editing: None, grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, clicked: None, scroll_reveal: false, dates_job: None, dates_wanted: false, gate, small: Small::new(ctx) }
+        Self { dir: None, items: Vec::new(), automatic: Default::default(), automatic_of: None, generation, jobs, done, frame: 0, asked: Default::default(), shown_current: None, selected: Default::default(), min_stars: 0, search: String::new(), suggestions: Vec::new(), suggest_index: None, search_focused: false, popup_rect: None, library_scope: false, query_sent: None, results: false, results_serial: 0, busy: None, results_label: String::new(), sort: Sort::CaptureDate, ascending: true, version_thumbs: Default::default(), editing: None, grid: false, grid_card: 160.0, scroll_want: None, scroll_goal: None, clicked: None, inside: None, scroll_reveal: false,
+            want_all: false, dates_job: None, dates_wanted: false, gate, small: Small::new(ctx) }
     }
 
     /// Start with this search (`--search` on the command line).
@@ -518,6 +522,11 @@ impl Filmstrip {
         self.results
     }
 
+    /// Whether `photo` can be seen: one of the photos here, and not hidden by the filter or search.
+    pub fn in_sight(&self, photo: &Path, store: &Store) -> bool {
+        self.items.iter().position(|i| i.path == photo).is_some_and(|i| self.passes(i, store))
+    }
+
     /// Whether `photo` is one of the photos showing.
     pub fn shows(&self, photo: &Path) -> bool {
         self.items.iter().any(|i| i.path == photo)
@@ -587,6 +596,7 @@ impl Filmstrip {
 
     /// Read the folder again (new or deleted files).
     fn rescan(&mut self) {
+        self.inside = None;
         let Some(dir) = &self.dir else { return };
         let t = std::time::Instant::now();
         // One listing: the system returns each file's type, size and time with it, so there is
@@ -967,39 +977,155 @@ impl Filmstrip {
         }
     }
 
-    /// Draw the strip and report what the user asked for.
-    /// `can_paste` says whether there are copied settings to paste.
-    pub fn show(&mut self, ui: &mut egui::Ui, current: Option<&Path>, store: &Store, can_paste: bool) -> Option<Action> {
+    /// The search box and where it searches, for the top bar.
+    pub fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
         use crate::theme;
-        use crate::ui::{self, Icon, Look};
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let Some(dir) = self.dir.clone() else {
-            ui.centered_and_justified(|ui| ui.label(ui::dim("The photos of the folder you choose will appear here.", 12.5)));
-            return None;
-        };
-        let current_index = self.position(current);
-        let current_name = current.and_then(|p| p.file_name()).map(|n| n.to_os_string());
-        let scroll_to_current = current_name != self.shown_current;
-        if scroll_to_current {
-            // Opened by a click on its card in the grid: the card is where the pointer is.
-            self.scroll_reveal = self.grid && self.clicked.as_deref().is_some_and(|p| Some(p) == current);
-            self.clicked = None;
+        use crate::ui::{self, Look};
+        // A fixed id: the × beside it appears with the first letter typed, and an id counted
+        // from the widgets before it would change then, dropping the typing focus.
+        let search_id = egui::Id::new("filmstrip_search");
+        let focused = ui.memory(|m| m.has_focus(search_id));
+        let mut picked = None;
+        if focused && !self.suggestions.is_empty() {
+            // Arrow keys move through the suggestions; Enter or Tab takes the one marked
+            // (before the box sees the key).
+            let count = self.suggestions.len();
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    self.suggest_index = Some(self.suggest_index.map_or(0, |n| (n + 1) % count));
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    self.suggest_index = Some(self.suggest_index.map_or(count - 1, |n| (n + count - 1) % count));
+                }
+                if let Some(n) = self.suggest_index.filter(|&n| n < count) {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
+                        picked = Some(n);
+                    }
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                    self.suggestions.clear();
+                }
+            });
         }
-        self.shown_current = current_name;
-        // Moving to another photo (arrow keys, Open) makes it the selection, so rating keys
-        // and paste act on the photo being looked at, not on one clicked earlier.
-        if scroll_to_current {
-            if let Some(index) = current_index.filter(|i| !self.selected.contains(i)) {
-                self.selected = std::iter::once(index).collect();
+        let before = self.search.clone();
+        let field = ui
+            .add(egui::TextEdit::singleline(&mut self.search).id(search_id).hint_text("Search keywords, people, file names").desired_width(width))
+            .on_hover_text("Shows the photos whose keywords, people or file name contain every word you type. Pick a name from the list to search for exactly that person or keyword.");
+        if self.search != before {
+            self.suggest_index = None;
+        }
+        self.search_focused = field.has_focus();
+        // The list opens under the box in the grid (the box is at the top), above it in
+        // the strip at the bottom of the window.
+        let upward = field.rect.center().y > ui.ctx().screen_rect().center().y;
+        let (pivot, at) = if upward {
+            (egui::Align2::LEFT_BOTTOM, egui::pos2(field.rect.left(), field.rect.top() - 2.0))
+        } else {
+            (egui::Align2::LEFT_TOP, egui::pos2(field.rect.left(), field.rect.bottom() + 2.0))
+        };
+        if !self.suggestions.is_empty() && (self.search_focused || picked.is_some() || self.popup_rect.is_some()) {
+            let area = egui::Area::new(search_id.with("suggestions")).order(egui::Order::Foreground).pivot(pivot).fixed_pos(at).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(field.rect.width().max(220.0));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (n, s) in self.suggestions.iter().enumerate() {
+                        let marked = self.suggest_index == Some(n);
+                        let row = ui
+                            .horizontal(|ui| {
+                                let name = egui::RichText::new(&s.tag.text).font(theme::font(12.5));
+                                let clicked = ui.selectable_label(marked, if s.tag.person { name.strong() } else { name }).clicked();
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let what = if s.tag.person { "person" } else { "keyword" };
+                                    ui.label(egui::RichText::new(format!("{}  ·  {what}", s.tag.photos)).font(theme::font(11.0)).color(theme::FADED));
+                                });
+                                clicked
+                            })
+                            .inner;
+                        if row {
+                            picked = Some(n);
+                        }
+                    }
+                });
+            });
+            let over_popup = ui.ctx().pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p));
+            self.popup_rect = over_popup.then_some(area.response.rect);
+        } else {
+            self.popup_rect = None;
+        }
+        if let Some(s) = picked.and_then(|n| self.suggestions.get(n)) {
+            self.search = crate::library::pick(&self.search, s);
+            self.suggest_index = None;
+            self.popup_rect = None;
+            self.suggestions.clear();
+            ui.memory_mut(|m| m.request_focus(search_id));
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+                let end = egui::text::CCursor::new(self.search.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), search_id);
             }
         }
+        if !self.search.is_empty() && ui::button(ui, "×", egui::vec2(22.0, 22.0), Look::ghost(), theme::font(13.0), None).on_hover_text("Clear the search").clicked() {
+            self.search.clear();
+        }
+        let scope = if self.library_scope { "Library" } else { "This folder" };
+        if ui::button(ui, scope, egui::vec2(0.0, 22.0), if self.library_scope { Look::teal() } else { Look::bordered() }, theme::font(11.5), None)
+            .on_hover_text("Search this folder, or every folder in the library (add folders to the library in the left panel)")
+            .clicked()
+        {
+            self.library_scope = !self.library_scope;
+            self.query_sent = None;
+        }
+    }
+
+    /// Where the open photo is among those shown, and how many are shown.
+    pub fn place(&self, current: Option<&Path>, store: &Store) -> (Option<usize>, usize) {
+        let current = self.position(current);
+        let (mut at, mut count) = (None, 0);
+        for i in (0..self.items.len()).filter(|&i| self.passes(i, store)) {
+            count += 1;
+            if Some(i) == current {
+                at = Some(count);
+            }
+        }
+        (at, count)
+    }
+
+    /// In place of the photos of a folder that has none: the folders inside it. Returns one clicked.
+    fn folders_inside(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+        use crate::{theme, ui};
+        let dir = self.dir.clone()?;
+        let inside = self.inside.get_or_insert_with(|| crate::explorer::subfolders(&dir));
+        ui.label(ui::dim(if inside.is_empty() { "There are no photos in this folder." } else { "There are no photos in this folder itself. The folders inside it:" }, 12.5));
+        ui.add_space(8.0);
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for folder in inside {
+                let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+                if ui::button(ui, &name, egui::vec2(0.0, 30.0), ui::Look::bordered(), theme::font(12.5), Some(ui::Icon::Folder)).on_hover_text(folder.display().to_string()).clicked() {
+                    clicked = Some(folder.clone());
+                }
+            }
+        });
+        clicked
+    }
+
+    /// Pick only the open photo again.
+    pub fn clear_picked(&mut self, current: Option<&Path>) {
+        self.selected = self.position(current).into_iter().collect();
+    }
+
+    /// The bar above the photos: which photos these are on the left; sorting, the filter and the
+    /// thumbnails' size on the right. `list`, `details` and `one` are the panels at the sides
+    /// and the large photo, which it switches on and off.
+    pub fn header(&mut self, ui: &mut egui::Ui, current: Option<&Path>, store: &Store, list: &mut bool, details: &mut bool, one: &mut bool) {
+        use crate::theme;
+        use crate::ui::{self, Icon, Look};
         self.read_automatic();
         let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i, store)).collect();
-        let mut select_all = !shown.is_empty() && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
-
-        // Header: where we are on the left, sort / filter / refresh on the right.
-        ui.horizontal(|ui| {
-            ui.set_height(HEADER_HEIGHT);
+        let current_index = self.position(current);
+        let wide = ui.available_width();
+        ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.spacing_mut().interact_size.y = 24.0;
             let count = shown.len();
@@ -1011,14 +1137,31 @@ impl Filmstrip {
                 place.push_str(&format!(" (of {})", self.items.len()));
             }
             if self.selected.len() > 1 {
-                place.push_str(&format!("  •  {} selected", self.selected.len()));
+                place.push_str(&format!("  •  {} picked", self.selected.len()));
             }
             if self.dates_job.is_some() && self.sort == Sort::CaptureDate {
                 place.push_str("  •  reading dates…");
             }
+            let look = |on: bool| if on { Look::teal() } else { Look::bordered() };
+            if ui::icon_button(ui, Icon::Folder, 24.0, look(*list)).on_hover_text("The library, people and folders on the left  ([)").clicked() {
+                *list = !*list;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::button(ui, "Details", egui::vec2(0.0, 24.0), look(*details), theme::font(11.5), None).on_hover_text("How the photo was taken, its keywords and the people in it  (])").clicked() {
+                    *details = !*details;
+                }
+                if ui::button(ui, "One photo", egui::vec2(0.0, 24.0), look(*one), theme::font(11.5), None).on_hover_text("Look at one photo at a time, large, and go on with the arrow keys  (Space)").clicked() {
+                    *one = !*one;
+                }
                 if ui::icon_button(ui, Icon::Refresh, 22.0, Look::ghost()).on_hover_text("Read the folder again").clicked() {
                     self.rescan();
+                }
+                if !*one && wide > 640.0 {
+                    ui.spacing_mut().slider_width = 90.0;
+                    ui.scope(|ui| {
+                        theme::amber_slider(ui);
+                        ui.add(egui::Slider::new(&mut self.grid_card, GRID_MIN..=GRID_MAX).show_value(false)).on_hover_text("Thumbnail size");
+                    });
                 }
                 let label = match self.min_stars {
                     0 => "Filter: All".to_owned(),
@@ -1054,120 +1197,16 @@ impl Filmstrip {
                 if self.sort != before {
                     self.arrange();
                 }
-                ui.label(egui::RichText::new("Sort").font(theme::font(11.5)).color(theme::FADED));
-                if !self.search.is_empty() && ui::button(ui, "×", egui::vec2(22.0, 22.0), Look::ghost(), theme::font(13.0), None).on_hover_text("Clear the search").clicked() {
-                    self.search.clear();
-                }
-                // A fixed id: the × above appears with the first letter typed, and an id counted
-                // from the widgets before it would change then, dropping the typing focus.
-                let search_id = egui::Id::new("filmstrip_search");
-                let focused = ui.memory(|m| m.has_focus(search_id));
-                let mut picked = None;
-                if focused && !self.suggestions.is_empty() {
-                    // Arrow keys move through the suggestions; Enter or Tab takes the one marked
-                    // (before the box sees the key).
-                    let count = self.suggestions.len();
-                    ui.input_mut(|i| {
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                            self.suggest_index = Some(self.suggest_index.map_or(0, |n| (n + 1) % count));
-                        }
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                            self.suggest_index = Some(self.suggest_index.map_or(count - 1, |n| (n + count - 1) % count));
-                        }
-                        if let Some(n) = self.suggest_index.filter(|&n| n < count) {
-                            if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
-                                picked = Some(n);
-                            }
-                        }
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                            self.suggestions.clear();
-                        }
-                    });
-                }
-                let before = self.search.clone();
-                let field = ui
-                    .add(egui::TextEdit::singleline(&mut self.search).id(search_id).hint_text("Search keywords, people, file names").desired_width(190.0))
-                    .on_hover_text("Shows the photos whose keywords, people or file name contain every word you type. Pick a name from the list to search for exactly that person or keyword.");
-                if self.search != before {
-                    self.suggest_index = None;
-                }
-                self.search_focused = field.has_focus();
-                // The list opens under the box in the grid (the box is at the top), above it in
-                // the strip at the bottom of the window.
-                let upward = field.rect.center().y > ui.ctx().screen_rect().center().y;
-                let (pivot, at) = if upward {
-                    (egui::Align2::LEFT_BOTTOM, egui::pos2(field.rect.left(), field.rect.top() - 2.0))
-                } else {
-                    (egui::Align2::LEFT_TOP, egui::pos2(field.rect.left(), field.rect.bottom() + 2.0))
-                };
-                if !self.suggestions.is_empty() && (self.search_focused || picked.is_some() || self.popup_rect.is_some()) {
-                    let area = egui::Area::new(search_id.with("suggestions")).order(egui::Order::Foreground).pivot(pivot).fixed_pos(at).show(ui.ctx(), |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.set_min_width(field.rect.width().max(220.0));
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            for (n, s) in self.suggestions.iter().enumerate() {
-                                let marked = self.suggest_index == Some(n);
-                                let row = ui
-                                    .horizontal(|ui| {
-                                        let name = egui::RichText::new(&s.tag.text).font(theme::font(12.5));
-                                        let clicked = ui.selectable_label(marked, if s.tag.person { name.strong() } else { name }).clicked();
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let what = if s.tag.person { "person" } else { "keyword" };
-                                            ui.label(egui::RichText::new(format!("{}  ·  {what}", s.tag.photos)).font(theme::font(11.0)).color(theme::FADED));
-                                        });
-                                        clicked
-                                    })
-                                    .inner;
-                                if row {
-                                    picked = Some(n);
-                                }
-                            }
-                        });
-                    });
-                    let over_popup = ui.ctx().pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p));
-                    self.popup_rect = over_popup.then_some(area.response.rect);
-                } else {
-                    self.popup_rect = None;
-                }
-                if let Some(s) = picked.and_then(|n| self.suggestions.get(n)) {
-                    self.search = crate::library::pick(&self.search, s);
-                    self.suggest_index = None;
-                    self.popup_rect = None;
-                    self.suggestions.clear();
-                    ui.memory_mut(|m| m.request_focus(search_id));
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id) {
-                        let end = egui::text::CCursor::new(self.search.chars().count());
-                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-                        state.store(ui.ctx(), search_id);
-                    }
-                }
-                let scope = if self.library_scope { "Library" } else { "This folder" };
-                if ui::button(ui, scope, egui::vec2(0.0, 22.0), if self.library_scope { Look::teal() } else { Look::bordered() }, theme::font(11.5), None)
-                    .on_hover_text("Search this folder, or every folder in the library (add folders to the library in the left panel)")
-                    .clicked()
-                {
-                    self.library_scope = !self.library_scope;
-                    self.query_sent = None;
-                }
-                // Whatever room is left goes to the path, cut at the left edge of the controls.
+                // Whatever room is left goes to the name, cut at the left edge of the controls.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let (look, tip) = if self.grid {
-                        (Look::teal(), "Back to the photo, with the filmstrip under it (or double-click a thumbnail)")
-                    } else {
-                        (Look::bordered(), "Show the thumbnails full screen, in a grid")
-                    };
-                    if ui::button(ui, "Grid", egui::vec2(0.0, 22.0), look, theme::font(11.5), Some(Icon::Grid)).on_hover_text(tip).clicked() {
-                        let on = !self.grid;
-                        self.set_grid(on);
-                    }
-                    if shown.len() > 1 {
+                    if shown.len() > 1 && wide > 760.0 {
                         let all = self.selected.len() == shown.len() && shown.iter().all(|i| self.selected.contains(i));
-                        let (label, tip) = if all { ("Clear selection", "Select only the open photo") } else { ("Select all", "Select every photo shown here (Ctrl+A)") };
+                        let (label, tip) = if all { ("Clear selection", "Pick only the open photo") } else { ("Select all", "Pick every photo shown here (Ctrl+A)") };
                         if ui::button(ui, label, egui::vec2(0.0, 22.0), Look::ghost(), theme::font(11.5), None).on_hover_text(tip).clicked() {
                             if all {
                                 self.selected = current_index.into_iter().collect();
                             } else {
-                                select_all = true;
+                                self.want_all = true;
                             }
                         }
                     }
@@ -1178,14 +1217,46 @@ impl Filmstrip {
                         ui.label(egui::RichText::new(busy).font(theme::font(12.0)).color(theme::TEAL));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
-                    let text = match self.results {
-                        true => format!("{}  •  {place}", self.results_label),
-                        false => format!("{}  •  {place}", dir.display()),
-                    };
-                    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::font(12.0)).color(theme::TEXT_HEADER)).truncate(true));
+                    let Some(dir) = &self.dir else { return };
+                    let name = if self.results { self.results_label.clone() } else { dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned()) };
+                    let mut job = egui::text::LayoutJob::default();
+                    let part = |font, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+                    job.append(&name, 0.0, part(theme::bold(13.5), theme::TEXT_BRIGHT));
+                    job.append(&place, 10.0, part(theme::font(12.0), theme::TEXT_HEADER));
+                    ui.add(egui::Label::new(job).truncate(true)).on_hover_text(dir.display().to_string());
                 });
             });
         });
+    }
+
+    /// Draw the strip and report what the user asked for.
+    /// `can_paste` says whether there are copied settings to paste.
+    pub fn show(&mut self, ui: &mut egui::Ui, current: Option<&Path>, store: &Store, can_paste: bool) -> Option<Action> {
+        use crate::ui;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if self.dir.is_none() {
+            ui.centered_and_justified(|ui| ui.label(ui::dim("The photos of the folder you choose will appear here.", 12.5)));
+            return None;
+        }
+        let current_index = self.position(current);
+        let current_name = current.and_then(|p| p.file_name()).map(|n| n.to_os_string());
+        let scroll_to_current = current_name != self.shown_current;
+        if scroll_to_current {
+            // Opened by a click on its card in the grid: the card is where the pointer is.
+            self.scroll_reveal = self.grid && self.clicked.as_deref().is_some_and(|p| Some(p) == current);
+            self.clicked = None;
+        }
+        self.shown_current = current_name;
+        // Moving to another photo (arrow keys, Open) makes it the selection, so rating keys
+        // and paste act on the photo being looked at, not on one clicked earlier.
+        if scroll_to_current {
+            if let Some(index) = current_index.filter(|i| !self.selected.contains(i)) {
+                self.selected = std::iter::once(index).collect();
+            }
+        }
+        self.read_automatic();
+        let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes(i, store)).collect();
+        let select_all = std::mem::take(&mut self.want_all) || !shown.is_empty() && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
         if select_all {
             self.selected = shown.iter().copied().collect();
         }
@@ -1194,15 +1265,22 @@ impl Filmstrip {
         let mut kept = std::mem::take(&mut self.selected);
         kept.retain(|&i| i < self.items.len() && self.passes(i, store));
         self.selected = kept;
-        ui::hairline(ui);
+        // (In the grid the open photo counts as picked when no other is: it shows its check mark.)
+        if self.grid && self.selected.is_empty() {
+            self.selected.extend(current_index.filter(|i| shown.contains(i)));
+        }
+        if !self.grid {
+            ui::hairline(ui);
+        }
         ui.add_space(8.0);
 
         let mut action = None;
+        let mut go_on = None;
         let generation = self.generation.load(Ordering::Relaxed);
         let selection_paths = self.selected_paths();
         if self.grid {
-            // Grid: rows of thumbnails filling the window, the size slider at the bottom right.
-            let room = egui::vec2(ui.available_width(), (ui.available_height() - FOOTER_HEIGHT).max(0.0));
+            // Grid: rows of thumbnails filling the window.
+            let room = ui.available_size();
             ui.allocate_ui(room, |ui| {
                 let mut area = egui::ScrollArea::vertical().id_source("grid").auto_shrink([false, false]);
                 if let Some(y) = self.scroll_goal.take() {
@@ -1225,6 +1303,10 @@ impl Filmstrip {
                         wish
                     };
                     let d = Draw { current_index, scroll_to_current, generation, selection_paths: &selection_paths, shown: &shown, can_paste, card, grid: true };
+                    if self.items.is_empty() && !self.results {
+                        go_on = self.folders_inside(ui);
+                        return origin;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(GAP, 12.0);
                         if shown.is_empty() {
@@ -1249,21 +1331,7 @@ impl Filmstrip {
                     ui.ctx().request_repaint();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.set_height(FOOTER_HEIGHT);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().slider_width = 160.0;
-                    ui.scope(|ui| {
-                        theme::amber_slider(ui);
-                        ui.add(egui::Slider::new(&mut self.grid_card, GRID_MIN..=GRID_MAX).show_value(false)).on_hover_text("Thumbnail size");
-                    });
-                    ui.label(egui::RichText::new("Size").font(theme::font(11.5)).color(theme::FADED));
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(ui::dim("Double-click a photo to open it", 11.5));
-                    });
-                });
-            });
-            return action;
+            return go_on.map(Action::Folder).or(action);
         }
         // Strip: one row, as tall as the panel allows.
         let card = (ui.available_height() - LABEL_HEIGHT - 8.0).clamp(48.0, 400.0);
@@ -1320,6 +1388,9 @@ impl Filmstrip {
         let is_current = d.current_index == Some(index);
         let is_selected = self.selected.contains(&index);
         let is_edited = store.contains(&item.path);
+        // In the grid each card has a check mark at its bottom right, to pick several photos with.
+        let check = egui::Rect::from_center_size(card.right_bottom() + egui::vec2(-14.0, -14.0), egui::vec2(18.0, 18.0));
+        let on_check = d.grid && response.hover_pos().or(response.interact_pointer_pos()).is_some_and(|p| check.expand(4.0).contains(p));
         if is_current && d.scroll_to_current {
             self.scroll_want = Some(rect);
         }
@@ -1415,11 +1486,21 @@ impl Filmstrip {
                     painter.circle_filled(egui::pos2(c.x + knob, y), 1.7, theme::ACCENT);
                 }
             }
+            if d.grid && (is_selected || response.hovered()) {
+                let border = if on_check { theme::TEXT_BRIGHT } else { egui::Color32::from_white_alpha(130) };
+                if is_selected {
+                    painter.rect(check, 4.0, theme::SELECTED, egui::Stroke::new(1.2_f32, if on_check { border } else { theme::TEAL }));
+                    let c = check.center();
+                    painter.add(egui::Shape::line(vec![c + egui::vec2(-4.0, 0.3), c + egui::vec2(-1.2, 3.2), c + egui::vec2(4.2, -3.2)], egui::Stroke::new(1.8_f32, theme::TEXT_BRIGHT)));
+                } else {
+                    painter.rect(check, 4.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.2_f32, border));
+                }
+            }
             if !versions.is_empty() {
                 // Versions mark, bottom right: two stacked frames and the count.
                 let galley = painter.layout_no_wrap(format!("{}", versions.len() + 1), theme::bold(9.5), theme::TEAL);
                 let size = egui::vec2(galley.size().x + 20.0, galley.size().y + 4.0);
-                let back = egui::Rect::from_min_size(card.right_bottom() - size - egui::vec2(5.0, 5.0), size);
+                let back = egui::Rect::from_min_size(card.right_bottom() - size - egui::vec2(if d.grid { 28.0 } else { 5.0 }, 5.0), size);
                 painter.rect(back, 3.0, egui::Color32::from_rgba_unmultiplied(0x11, 0x13, 0x17, 0xE0), egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.5)));
                 let icon = egui::Rect::from_min_size(back.min + egui::vec2(4.0, 3.5), egui::vec2(8.0, 6.0));
                 painter.rect_stroke(icon.translate(egui::vec2(2.5, -1.5)), 1.0, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.6)));
@@ -1451,7 +1532,7 @@ impl Filmstrip {
         // selects everything from the open photo to here.
         if response.clicked() {
             let modifiers = ui.input(|i| i.modifiers);
-            if modifiers.command {
+            if modifiers.command || on_check {
                 if self.selected.is_empty() {
                     self.selected.extend(d.current_index);
                 }
@@ -1475,12 +1556,8 @@ impl Filmstrip {
                 }
             }
         }
-        if d.grid && response.double_clicked() {
-            let on_version = self.editing.as_ref().is_some_and(|(p, _)| *p == self.items[index].path);
-            if !is_current || on_version {
-                *action = Some(Action::Open(self.items[index].path.clone()));
-            }
-            self.set_grid(false);
+        if d.grid && response.double_clicked() && !on_check && !ui.input(|i| i.modifiers.any()) {
+            *action = Some(Action::Edit(self.items[index].path.clone()));
         }
         let path = &self.items[index].path;
         let mut hover = match versions.len() {
@@ -1501,7 +1578,7 @@ impl Filmstrip {
         }
         response.on_hover_text(hover).context_menu(|ui| {
             let targets = if is_selected && d.selection_paths.len() > 1 { d.selection_paths.to_vec() } else { vec![path.clone()] };
-            if let Some(picked) = edit_menu(ui, path, &targets, is_current || is_edited, d.can_paste, targets.iter().any(|t| store.checks(t).stars > 0)) {
+            if let Some(picked) = edit_menu(ui, path, &targets, d.grid, is_current || is_edited, d.can_paste, targets.iter().any(|t| store.checks(t).stars > 0)) {
                 *action = Some(picked);
             }
         });
@@ -1597,7 +1674,11 @@ impl Filmstrip {
 
 /// What the user asked for in the filmstrip or in a right-click menu.
 pub enum Action {
+    /// Show another folder.
+    Folder(PathBuf),
     Open(PathBuf),
+    /// Open this photo in the Edit room.
+    Edit(PathBuf),
     /// Copy this photo's settings.
     Copy(PathBuf),
     /// Paste the copied settings onto these photos.
@@ -1679,63 +1760,22 @@ pub fn version_menu(ui: &mut egui::Ui, photo: &Path, n: usize, can_paste: bool) 
     action
 }
 
-pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy: bool, can_paste: bool, has_quick: bool) -> Option<Action> {
+/// The short list: what is done to one photo most often. Everything else is under More, which
+/// the bar for picked photos also has.
+pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], choosing: bool, can_copy: bool, can_paste: bool, has_quick: bool) -> Option<Action> {
     let mut action = None;
-    if ui.button(REVEAL).on_hover_text(photo.display().to_string()).clicked() {
-        crate::reveal_in_folder(photo);
-        ui.close_menu();
+    if choosing {
+        if ui.button("Edit").on_hover_text("Open it in the Edit room (or double-click it)").clicked() {
+            action = Some(Action::Edit(photo.to_path_buf()));
+            ui.close_menu();
+        }
+        ui.separator();
     }
+    copy_paste(ui, photo, targets, can_copy, can_paste, &mut action);
     ui.separator();
     let export = if targets.len() > 1 { format!("Export {} photos…", targets.len()) } else { "Export…".to_owned() };
     if ui.button(export).clicked() {
         action = Some(Action::Export(targets.to_vec()));
-        ui.close_menu();
-    }
-    if crate::uploads::available() {
-        let send = if targets.len() > 1 { format!("Send {} photos to the server…", targets.len()) } else { "Send to the server…".to_owned() };
-        if ui.button(send).on_hover_text("Copy into the upload folder on Develop server, filed as set in the Library panel").clicked() {
-            action = Some(Action::Send(targets.to_vec()));
-            ui.close_menu();
-        }
-    }
-    let any_raw = targets.iter().any(|p| is_raw(p) && extension_of(p) != "dng");
-    let to_dng = if targets.len() > 1 { format!("Convert {} photos to DNG…", targets.len()) } else { "Convert to DNG…".to_owned() };
-    if ui
-        .add_enabled(any_raw, egui::Button::new(to_dng))
-        .on_hover_text("The original raw data in the open DNG format, losslessly compressed. Develop's edits come along in a .dvlp file beside it.")
-        .on_disabled_hover_text("Only camera raw files can be converted")
-        .clicked()
-    {
-        action = Some(Action::ToDng(targets.to_vec(), false));
-        ui.close_menu();
-    }
-    if ui
-        .add_enabled(any_raw, egui::Button::new("Convert to DNG, embedding the original…"))
-        .on_hover_text("As Convert to DNG, with the original raw file stored inside the DNG so it can be extracted again (larger files)")
-        .on_disabled_hover_text("Only camera raw files can be converted")
-        .clicked()
-    {
-        action = Some(Action::ToDng(targets.to_vec(), true));
-        ui.close_menu();
-    }
-    ui.separator();
-    if ui.add_enabled(can_copy, egui::Button::new("Copy settings")).on_disabled_hover_text("This photo has no edits to copy").clicked() {
-        action = Some(Action::Copy(photo.to_path_buf()));
-        ui.close_menu();
-    }
-    let paste = if targets.len() > 1 { format!("Paste settings to {} photos", targets.len()) } else { "Paste settings".to_owned() };
-    if ui.add_enabled(can_paste, egui::Button::new(paste)).on_disabled_hover_text("Copy a photo's settings first").clicked() {
-        action = Some(Action::Paste(targets.to_vec()));
-        ui.close_menu();
-    }
-    ui.separator();
-    let quick = if targets.len() > 1 { format!("Quick rating for {} photos…", targets.len()) } else { "Quick rating…".to_owned() };
-    if ui.button(quick).on_hover_text("Add a star to photos that pass the checks you choose (sharp, well exposed…), on top of their stars").clicked() {
-        action = Some(Action::QuickRate(targets.to_vec()));
-        ui.close_menu();
-    }
-    if has_quick && ui.button("Remove Quick rating stars").on_hover_text("Take off only the stars Quick rating added (shown in teal)").clicked() {
-        action = Some(Action::RemoveQuick(targets.to_vec()));
         ui.close_menu();
     }
     let rate = if targets.len() > 1 { format!("Rate {} photos", targets.len()) } else { "Rating".to_owned() };
@@ -1748,13 +1788,73 @@ pub fn edit_menu(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy:
             }
         }
     });
+    ui.menu_button("More", |ui| {
+        quick_item(ui, targets, &mut action);
+        send_item(ui, targets, &mut action);
+        more_items(ui, targets, has_quick, &mut action);
+    });
     ui.separator();
-    let delete = if targets.len() > 1 { format!("Delete {} photos…", targets.len()) } else { "Delete…".to_owned() };
-    if ui.button(delete).on_hover_text(format!("Move to the {} with their edits (asked first); they can be put back from there. Key: Delete", crate::trash::BIN)).clicked() {
-        action = Some(Action::Delete(targets.to_vec()));
+    show_and_delete(ui, photo, targets, &mut action);
+    action
+}
+
+pub fn copy_paste(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], can_copy: bool, can_paste: bool, action: &mut Option<Action>) {
+    if ui.add_enabled(can_copy, egui::Button::new("Copy settings")).on_disabled_hover_text("This photo has no edits to copy").clicked() {
+        *action = Some(Action::Copy(photo.to_path_buf()));
         ui.close_menu();
     }
-    action
+    let paste = if targets.len() > 1 { format!("Paste settings to {} photos", targets.len()) } else { "Paste settings".to_owned() };
+    if ui.add_enabled(can_paste, egui::Button::new(paste)).on_disabled_hover_text("Copy a photo's settings first").clicked() {
+        *action = Some(Action::Paste(targets.to_vec()));
+        ui.close_menu();
+    }
+}
+
+pub const QUICK_HINT: &str = "Add a star to photos that pass the checks you choose (sharp, well exposed…), on top of their stars";
+pub const SEND_HINT: &str = "Copy into the upload folder on Develop server, filed as set under Library";
+
+pub fn quick_item(ui: &mut egui::Ui, targets: &[PathBuf], action: &mut Option<Action>) {
+    if ui.button("Quick rating…").on_hover_text(QUICK_HINT).clicked() {
+        *action = Some(Action::QuickRate(targets.to_vec()));
+        ui.close_menu();
+    }
+}
+
+pub fn send_item(ui: &mut egui::Ui, targets: &[PathBuf], action: &mut Option<Action>) {
+    if crate::uploads::available() && ui.button("Send to the server…").on_hover_text(SEND_HINT).clicked() {
+        *action = Some(Action::Send(targets.to_vec()));
+        ui.close_menu();
+    }
+}
+
+/// What is needed now and then: DNG copies, and taking off Quick rating's stars.
+pub fn more_items(ui: &mut egui::Ui, targets: &[PathBuf], has_quick: bool, action: &mut Option<Action>) {
+    if has_quick && ui.button("Remove Quick rating stars").on_hover_text("Take off only the stars Quick rating added (shown in teal)").clicked() {
+        *action = Some(Action::RemoveQuick(targets.to_vec()));
+        ui.close_menu();
+    }
+    let any_raw = targets.iter().any(|p| is_raw(p) && extension_of(p) != "dng");
+    for (text, hint, embed) in [
+        ("Convert to DNG…", "The original raw data in the open DNG format, losslessly compressed. Develop's edits come along in a .dvlp file beside it.", false),
+        ("Convert to DNG, embedding the original…", "As Convert to DNG, with the original raw file stored inside the DNG so it can be extracted again (larger files)", true),
+    ] {
+        if ui.add_enabled(any_raw, egui::Button::new(text)).on_hover_text(hint).on_disabled_hover_text("Only camera raw files can be converted").clicked() {
+            *action = Some(Action::ToDng(targets.to_vec(), embed));
+            ui.close_menu();
+        }
+    }
+}
+
+pub fn show_and_delete(ui: &mut egui::Ui, photo: &Path, targets: &[PathBuf], action: &mut Option<Action>) {
+    if ui.button(REVEAL).on_hover_text(photo.display().to_string()).clicked() {
+        crate::reveal_in_folder(photo);
+        ui.close_menu();
+    }
+    let delete = if targets.len() > 1 { format!("Delete {} photos…", targets.len()) } else { "Delete…".to_owned() };
+    if ui.button(delete).on_hover_text(format!("Move to the {} with their edits (asked first); they can be put back from there. Key: Delete", crate::trash::BIN)).clicked() {
+        *action = Some(Action::Delete(targets.to_vec()));
+        ui.close_menu();
+    }
 }
 
 /// A thumbnail saved earlier for an edited photo.

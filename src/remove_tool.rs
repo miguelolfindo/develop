@@ -64,7 +64,6 @@ pub struct RemoveTool {
     /// To have the window drawn again when something is ready.
     pub window: Option<egui::Context>,
     note: Option<String>,
-    pub reveal: bool,
     /// The one the pointer is over in the list.
     pointed: Option<usize>,
     /// The painted area as a picture, and what it was made from.
@@ -88,7 +87,6 @@ impl Default for RemoveTool {
             coming: None,
             window: None,
             note: None,
-            reveal: false,
             pointed: None,
             red: None,
             camera: ([[0.0; 3]; 3], [1.0; 3]),
@@ -213,10 +211,7 @@ impl RemoveTool {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         let hint = if self.busy() { "Remove  ·  Filling the place…" } else { "Remove  ·  Paint over what should go  ·  Alt erases  ·  Enter removes it  ·  Space+drag pans  ·  [ ] size  ·  Esc done" };
-        let galley = painter.layout_no_wrap(hint.to_owned(), theme::font(11.5), theme::TEXT);
-        let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
-        painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
-        painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
+        App::hint_over(&painter, rect, hint.to_owned());
     }
 }
 
@@ -264,7 +259,6 @@ impl App {
             self.wb_pick = false;
             self.guide_tool = false;
             self.crop_mode = false;
-            self.remove.reveal = true;
         }
         self.remove.on = on;
         self.remove.painting = false;
@@ -579,27 +573,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.remove.pointed = None;
         ui.add_enabled_ui(self.loaded.is_some(), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let clear_width = 58.0;
-                let (text, look) = if self.remove.on { ("Done", ui::Look::teal()) } else { ("Paint to Remove", ui::Look::raised()) };
-                let width = ui.available_width() - clear_width - 6.0;
-                if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), None)
-                    .on_hover_text("Paint over something you want gone, with as many strokes as it takes, then press Remove. Develop fills the place with what could be behind it.")
-                    .clicked()
-                {
-                    self.set_remove_tool(!self.remove.on);
-                }
-                let some = !self.remove.painted.is_empty() && !self.remove.busy();
-                if ui
-                    .add_enabled_ui(some, |ui| ui::button(ui, "Clear", egui::vec2(clear_width, 28.0), ui::Look::secondary(), theme::font(12.0), None))
-                    .inner
-                    .on_hover_text("Clear what is painted and not removed yet")
-                    .clicked()
-                {
-                    self.remove.painted.clear();
-                }
-            });
+            ui.label(ui::dim("Paint over something you want gone, with as many strokes as it takes, then press Remove. Develop fills the place with what could be behind it.", 11.5));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Brush").color(theme::TEXT));
@@ -622,6 +596,10 @@ impl App {
                     self.remove_painted(&ctx);
                 }
             });
+            let some = !self.remove.painted.is_empty() && !self.remove.busy();
+            if some && ui::button(ui, "Clear what is painted", egui::vec2(ui.available_width(), 24.0), ui::Look::secondary(), theme::font(11.5), None).on_hover_text("Start painting again  (Esc)").clicked() {
+                self.remove.painted.clear();
+            }
             if let Some(note) = &self.remove.note {
                 ui.label(egui::RichText::new(note).color(theme::ACCENT).size(11.5));
             }

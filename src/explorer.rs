@@ -49,6 +49,8 @@ pub struct Explorer {
     open: HashSet<String>,
     /// The selection the tree was last opened up to.
     revealed: Option<PathBuf>,
+    /// The folder now shown was chosen outside the tree: open the tree to it, but don't scroll there.
+    pub stay: bool,
     /// Network reads still running, and the ones that failed.
     pending: HashMap<PathBuf, Receiver<Loaded>>,
     errors: HashMap<PathBuf, String>,
@@ -123,7 +125,7 @@ fn is_clutter(entry: &std::fs::DirEntry, name: &str) -> bool {
 }
 
 /// Visible sub-folders of `dir`, sorted by name.
-fn subfolders(dir: &Path) -> Vec<PathBuf> {
+pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -182,6 +184,7 @@ impl Explorer {
             labels: labels.into_iter().collect(),
             open: HashSet::new(),
             revealed: None,
+            stay: false,
             pending: HashMap::new(),
             errors: HashMap::new(),
             mounted: HashMap::new(),
@@ -291,7 +294,7 @@ impl Explorer {
         let mut clicked = self.poll(ui.ctx());
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let galley = ui.painter().layout_no_wrap("FOLDERS".to_owned(), theme::bold(11.5), theme::TEXT_HEADER);
+            let galley = ui.painter().layout_no_wrap("OTHER FOLDERS".to_owned(), theme::bold(11.5), theme::TEXT_HEADER);
             let (rect, _) = ui.allocate_exact_size(galley.size() + egui::vec2(4.0, 0.0), egui::Sense::hover());
             ui.painter().galley(rect.min + egui::vec2(4.0, 0.0), galley, theme::TEXT_HEADER);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -310,6 +313,7 @@ impl Explorer {
         // When the selection changes (a folder clicked, a file opened elsewhere, or the last
         // session restored), open the tree down to it and scroll it into view.
         let reveal = selected != self.revealed.as_deref();
+        let scroll = !std::mem::take(&mut self.stay) && reveal;
         if reveal {
             if let Some(selected) = selected {
                 for ancestor in selected.ancestors().skip(1) {
@@ -320,10 +324,10 @@ impl Explorer {
             self.revealed = selected.map(Path::to_path_buf);
         }
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             for root in self.roots.clone() {
-                self.node(ui, &root, 0, selected, reveal, &mut clicked);
+                self.node(ui, &root, 0, selected, scroll, &mut clicked);
             }
         });
         clicked
@@ -440,7 +444,7 @@ impl Explorer {
                         ui.close_menu();
                     }
                     let (text, add) = if in_library { ("Remove from Library", false) } else { ("Add to Library", true) };
-                    if ui.button(text).on_hover_text("The library is the folders searched together, with their faces and keywords (Faces & Metadata)").clicked() {
+                    if ui.button(text).on_hover_text("The library is the folders searched together, with their faces and keywords").clicked() {
                         change = Some((f.clone(), add));
                         ui.close_menu();
                     }

@@ -59,9 +59,9 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   X-Trans), ORF, ORI, PEF, SRW, IIQ, 3FR, FFF, DCR, DCS, KDC, MEF, MOS, MRW, ERF, X3F, ARI,
   QTK, RAW and DNG, plus JPEG, PNG, TIFF and HEIC. See [Cameras](#cameras) for which ones
   are tested most.
-- **Edit panel,** in the order most photos are worked on:
+- **Editing tools,** in the Edit room:
   - **Presets:** save the current look as a preset (optionally with its white balance), and
-    apply a preset to the open photo or to every selected photo with one click. A preset
+    apply a preset to the open photo or to every picked photo with one click. A preset
     carries tone, presence, color, curve, mixer, detail and profile settings; crop,
     rotation, lens correction, perspective, masks and retouching stay as they are on each photo.
   - **Versions:** save named versions of a photo's edit, switch between them (Undo goes
@@ -130,10 +130,12 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   general correction for the others. **Shadow Fade** sets how much color dark tones lose, which
   keeps lifted shadows clean. Develop also uses the camera profiles (`.dcp`) installed on the
   computer when there are any.
-- **Layout:** tabs for **Folders**, **Faces & Metadata** and the **Inspector**; drag the panels
-  and the filmstrip to the size you like; a **grid view** fills the window with thumbnails.
-- **EXIF:** when, camera, lens, shutter speed, aperture, ISO, location and more, for the open or
-  selected photo, at the top of Faces & Metadata.
+- **Two rooms:** **Choose** has your library, people and folders, the photos, and what can be done
+  to the picked ones; **Edit** has one photo, large, with one tool open at a time. **G** goes from one
+  to the other, and a double-click opens a photo in Edit. Drag the panels and the filmstrip to the
+  size you like.
+- **Camera details:** when, camera, lens, shutter speed, aperture, ISO, location and more, for the open or
+  picked photo, at the right of Choose.
 - **Keywords and search:** add keywords (Develop suggests them from what is in the photo; you
   click to accept), and search a folder or your whole library by keyword, person, file name or a
   description such as "people eating noodles".

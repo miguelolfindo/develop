@@ -83,7 +83,7 @@ Versions the AI saves itself with `save_version` are always named **`AI · ...`*
 No tool can change or delete an existing version: the only version an assistant's edits ever
 update is the one its current request made. Versions you made, and earlier requests' versions,
 are never overwritten.
-In Develop, AI versions appear in the Versions section and in the filmstrip (V1, V2...) under
+In Develop, AI versions appear under Versions in Edit and in the filmstrip (V1, V2...) under
 their labels: click one to look at it, switch back to yours, or delete the ones you do not want.
 
 If a request has a mistake in it (an unknown setting, say), no photo is changed and no version

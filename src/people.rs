@@ -1810,11 +1810,6 @@ impl People {
         self.summary().generation
     }
 
-    /// Whether anyone is in the People list.
-    pub fn list_is_empty(&self) -> bool {
-        self.summary().list.is_empty()
-    }
-
     /// The photos a person is in, by capture order of their paths.
     pub fn photos_of(&self, id: u32) -> Vec<PathBuf> {
         let mut photos: Vec<PathBuf> = self.faces.iter().filter(|f| f.person == id).map(|f| f.photo.clone()).collect();

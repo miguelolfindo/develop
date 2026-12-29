@@ -32,7 +32,6 @@ mod mcp;
 mod mover;
 use develop_engine::measure;
 mod network;
-mod pane;
 mod people;
 mod store;
 mod pictures;
@@ -65,8 +64,10 @@ mod theme;
 use develop_engine::tone;
 use develop_engine::transform;
 mod todng;
+mod tools_column;
 mod trash;
 mod remove_tool;
+mod rooms;
 mod ui;
 mod update;
 mod watch;
@@ -1124,13 +1125,6 @@ fn person_card(ui: &mut egui::Ui, pictures: &mut pictures::Pictures, photo: &Pat
     (response, b.clicked())
 }
 
-/// What the left panel shows.
-#[derive(Clone, Copy, PartialEq)]
-enum LeftTab {
-    Folders = 0,
-    FacesMetadata = 1,
-}
-
 /// Open the system file browser at `path`: the file selected, or the folder itself.
 fn reveal_in_folder(path: &Path) {
     let result = if cfg!(windows) {
@@ -1338,8 +1332,6 @@ struct App {
     outside: std::collections::HashSet<PathBuf>,
     /// When the open photo was last changed by another program, for the note under its name.
     outside_note: Option<(PathBuf, Instant)>,
-    /// How the edit panel's top gives way in a short window.
-    pane: pane::Pane,
     /// The settings the open photo's filmstrip thumbnail currently shows.
     thumb_shows: Option<settings::Saved>,
     /// Settings copied with "Copy settings", in the form they are stored.
@@ -1370,9 +1362,17 @@ struct App {
     /// (0..1 across the canvas), the clipping warning, and the small app icon in the top bar.
     show_left: bool,
     show_right: bool,
-    /// What the left panel shows (Folders or Faces & Metadata), and the window layout saved
-    /// between runs.
-    left_tab: LeftTab,
+    /// The room that shows (see rooms.rs); in Choose, everyone found or one photo large in place
+    /// of the thumbnails, and the details in a narrow window.
+    room: rooms::Room,
+    people_page: bool,
+    one_photo: bool,
+    details_narrow: bool,
+    /// The edit panel's page when no tool on the photo is open (see tools_column.rs).
+    side_page: tools_column::Page,
+    /// The zoom the photo was last drawn at.
+    shown_zoom: f32,
+    /// The window layout saved between runs.
     layout: settings::Layout,
     /// The name box of a person being named should take the keyboard (once, when it opens).
     rename_focus: bool,
@@ -1550,8 +1550,6 @@ struct App {
     /// Scroll the edit panel to the Tone Curve and Color Mixer on the next frame (`--show-curve`,
     /// for testing).
     curve_reveal: bool,
-    /// Open the Presets and Versions sections on the next frame (`--open-sections`, testing).
-    sections_reveal: bool,
     /// Command-line runs: apply the photo's saved settings (`--with-settings 1`, used by the
     /// MCP server's previews and exports) without remembering anything.
     with_settings: bool,
@@ -1647,8 +1645,6 @@ struct App {
     remove: remove_tool::RemoveTool,
     spot_brush: spots::Spot,
     spot_preview: spots::Preview,
-    /// Open the Heal section on the next frame (the tool was just switched on).
-    spot_reveal: bool,
     /// Masks: the open photo's masks, the brush switched on (K), the mask selected, the
     /// brush for new strokes (size, feather, flow, erase, Auto Mask; its points hold a stroke
     /// built from the command line), the stroke being painted, the red overlay (O), and
@@ -1665,9 +1661,6 @@ struct App {
     mask_overlay: bool,
     /// The same for Dodge and Burn, where the red would hide what is being judged.
     mask_overlay_gentle: bool,
-    mask_reveal: bool,
-    /// The panel is in its selection mode (it goes to its top when that begins).
-    mask_panel_on: bool,
     /// The masks' pictures as drawn and sent to the GPU (see `sync_masks`).
     mask_state: std::cell::RefCell<masks::Drawn>,
     /// Faces on the photo (F): shown or not, the face being named (which face, and the name
@@ -1769,7 +1762,6 @@ impl App {
             folder_watch: None,
             outside: Default::default(),
             outside_note: None,
-            pane: pane::Pane::default(),
             thumb_shows: None,
             clipboard: None,
             menu_action: None,
@@ -1789,7 +1781,12 @@ impl App {
             maker_baseline: 0.0,
             show_left: true,
             show_right: true,
-            left_tab: LeftTab::Folders,
+            room: rooms::Room::Edit,
+            people_page: false,
+            one_photo: false,
+            details_narrow: false,
+            side_page: tools_column::Page::Adjust,
+            shown_zoom: 1.0,
             layout: settings::Layout::load(),
             rename_focus: false,
             ab_split: false,
@@ -1882,7 +1879,6 @@ impl App {
                 args.iter().position(|a| a == "--auto-wb").and_then(|i| args.get(i + 1)).map(PathBuf::from)
             },
             curve_reveal: false,
-            sections_reveal: false,
             with_settings: false,
             lens: lens::LensSettings::default(),
             lens_db: lens::Database::load(),
@@ -1955,7 +1951,6 @@ impl App {
             remove: Default::default(),
             spot_brush: spots::Spot::brush(),
             spot_preview: spots::Preview::default(),
-            spot_reveal: false,
             masks: Vec::new(),
             mask_tool: false,
             mask_selected: None,
@@ -1965,8 +1960,6 @@ impl App {
             mask_brush_usual: None,
             mask_overlay: true,
             mask_overlay_gentle: false,
-            mask_reveal: false,
-            mask_panel_on: false,
             mask_state: Default::default(),
             transform: transform::DEFAULT,
             fitted_for: None,
@@ -2033,12 +2026,11 @@ impl App {
         }
         if app.remember {
             // The layout of the last run.
-            app.left_tab = if app.layout.left_tab == 1 { LeftTab::FacesMetadata } else { LeftTab::Folders };
+            app.room = if app.layout.grid { rooms::Room::Choose } else { rooms::Room::Edit };
             app.filmstrip.grid_card = app.layout.grid_card.clamp(filmstrip::GRID_MIN, filmstrip::GRID_MAX);
-            app.filmstrip.set_grid(app.layout.grid);
         }
         if let Some(path) = initial {
-            app.filmstrip.set_grid(false);
+            app.room = rooms::Room::Edit;
             // DEVELOP_VERSION=<n>: open the photo editing its version n (1 = V1; screenshots).
             if let Some(n) = std::env::var("DEVELOP_VERSION").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0) {
                 app.pending_version = Some((path.clone(), n - 1));
@@ -2252,6 +2244,7 @@ impl App {
             .add_filter("All files", &["*"])
             .pick_file();
         if let Some(path) = picked {
+            self.go_to(rooms::Room::Edit);
             self.start_loading(path, ctx);
         }
     }
@@ -2773,7 +2766,7 @@ impl App {
                                 self.mono_mix[i] = value.clamp(-100.0, 100.0);
                             }
                         }
-                        "--open-sections" => self.sections_reveal = value > 0.5,
+                        "--open-sections" if value > 0.5 => self.side_page = tools_column::Page::Looks,
                         "--with-settings" => self.with_settings = value > 0.5,
                         // `--wb-x 0.3 --wb-y 0.6`: what a click there with the eyedropper sets
                         // (texture coordinates), for testing.
@@ -2990,7 +2983,7 @@ impl App {
         // Looks on several photos are kept with each photo, so edits have to be saved.
         let several = self.remember && targets.len() > 1;
         if several {
-            ui.label(ui::dim(format!("For the {} selected photos", targets.len()), 11.5));
+            ui.label(ui::dim(format!("For the {} picked photos", targets.len()), 11.5));
             ui.add_space(4.0);
         }
         let mut picked = None;
@@ -3158,9 +3151,19 @@ impl App {
         use filmstrip::Action;
         let open = self.loaded.as_ref().map(|l| l.path.clone());
         match action {
+            Action::Folder(folder) => {
+                self.explorer.stay = true;
+                self.filmstrip.set_folder(Some(&folder));
+            }
             // The open photo's own card while a version is edited: back to its main edit.
             Action::Open(path) if open.as_ref() == Some(&path) && self.editing_version.is_some() => self.edit_main(),
             Action::Open(path) => self.start_loading(path, ctx),
+            Action::Edit(path) => {
+                self.go_to(rooms::Room::Edit);
+                if open.as_ref() != Some(&path) || self.loading.is_some() {
+                    self.start_loading(path, ctx);
+                }
+            }
             Action::ToDng(targets, embed) => self.start_dng(targets, embed, ctx),
             Action::Export(targets) => {
                 if targets.len() == 1 && open.as_ref() == Some(&targets[0]) {
@@ -3675,10 +3678,7 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         let hint = format!("Guided  ·  Drag along something that should be upright or level ({} of 4 drawn)  ·  Right-click a line to remove it  ·  Esc done", self.guides.len());
-        let galley = painter.layout_no_wrap(hint, theme::font(11.5), theme::TEXT);
-        let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
-        painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
-        painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
+        Self::hint_over(&painter, rect, hint);
     }
 
     /// Even lines over the shown photo, to judge what is straight.
@@ -3744,19 +3744,19 @@ impl App {
         ui.add_enabled_ui(has, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let reset_width = 58.0;
-                let (text, look) = if self.crop_mode { ("Done Cropping", ui::Look::teal()) } else { ("Crop & Straighten", ui::Look::raised()) };
-                let width = ui.available_width() - reset_width - 6.0;
-                let hint = "R. Drag the frame or its edges to crop; drag outside the frame to rotate. Enter or double-click to finish.";
-                if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), Some(ui::Icon::Crop)).on_hover_text(hint).clicked() {
-                    self.crop_mode = !self.crop_mode;
-                    self.crop_wish = self.crop;
-                    self.zoom = None;
+                for (icon, turns, hint) in [(ui::Icon::RotateCcw, 3, "Turn the photo to the left"), (ui::Icon::RotateCw, 1, "Turn the photo to the right")] {
+                    if ui::icon_button(ui, icon, 26.0, ui::Look::bordered()).on_hover_text(hint).clicked() {
+                        self.quarter_turns = (self.quarter_turns + turns) % 4;
+                        self.zoom = None;
+                    }
                 }
-                if ui::button(ui, "Reset", egui::vec2(reset_width, 28.0), ui::Look::secondary(), theme::font(12.0), None).on_hover_text("Clear the crop and the angle").clicked() {
-                    self.reset_crop();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::button(ui, "Reset", egui::vec2(58.0, 26.0), ui::Look::secondary(), theme::font(12.0), None).on_hover_text("Clear the crop and the angle").clicked() {
+                        self.reset_crop();
+                    }
+                });
             });
+            ui.label(ui::dim("Drag the frame or its edges to crop, outside it to straighten. Enter or double-click finishes.", 11.5));
         });
         ui.add_space(6.0);
 
@@ -5233,9 +5233,6 @@ impl App {
             self.spot_paint = None;
             self.spot_selected = None;
             self.crop_mode = false;
-            self.mask_reveal = true;
-            ui::set_section_open("Whole photo", false);
-            ui::set_section_open("Masks", true);
             if self.mask_selected.filter(|&i| i < self.masks.len()).is_none() {
                 self.mask_selected = self.masks.len().checked_sub(1);
                 self.mask_chosen();
@@ -5375,9 +5372,9 @@ impl App {
         Self::hint_over(&painter, rect, hint);
     }
 
-    /// A line of help at the top of the picture.
+    /// A line of help at the top of the picture, on more lines where it has no room.
     fn hint_over(painter: &egui::Painter, rect: egui::Rect, hint: String) {
-        let galley = painter.layout_no_wrap(hint, theme::font(11.5), theme::TEXT);
+        let galley = painter.layout(hint, theme::font(11.5), theme::TEXT, (rect.width() - 36.0).max(120.0));
         let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
         painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
         painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
@@ -5652,7 +5649,6 @@ impl App {
         if on {
             self.crop_mode = false;
             self.spot_hide = false;
-            self.spot_reveal = true;
         } else {
             self.spot_selected = None;
         }
@@ -5761,10 +5757,7 @@ impl App {
             "{}  ·  Click or paint over a spot  ·  Drag an outline to move it  ·  Space+drag pans  ·  [ ] size  ·  Shift+[ ] feather  ·  H hide  ·  Esc done",
             if self.spot_target_ref().clone { "Clone" } else { "Heal" }
         );
-        let galley = painter.layout_no_wrap(hint, theme::font(11.5), theme::TEXT);
-        let back = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0 + galley.size().y * 0.5 + 4.0), galley.size() + egui::vec2(16.0, 8.0));
-        painter.rect_filled(back, 5.0, egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xD8));
-        painter.galley(back.min + egui::vec2(8.0, 4.0), galley, theme::TEXT);
+        Self::hint_over(&painter, rect, hint);
     }
 
     /// A spot's outline on screen as line pieces: a circle, or the edge of a painted stroke
@@ -5802,25 +5795,7 @@ impl App {
     fn spot_panel(&mut self, ui: &mut egui::Ui) {
         let amber = theme::ACCENT;
         ui.add_enabled_ui(self.loaded.is_some(), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let clear_width = 58.0;
-                let (text, look) = if self.spot_tool { ("Done", ui::Look::teal()) } else { ("Heal Spots", ui::Look::raised()) };
-                let width = ui.available_width() - clear_width - 6.0;
-                let hint = "Q. Click a spot, or paint over a longer one, to remove it; Develop picks a nearby area to copy from. Drag either outline to move it. Later spots see earlier Clone spots, so you can clone an edge first and heal over it.";
-                if ui::button(ui, text, egui::vec2(width, 28.0), look, theme::font(12.5), None).on_hover_text(hint).clicked() {
-                    self.set_spot_tool(!self.spot_tool);
-                }
-                if ui
-                    .add_enabled_ui(!self.spots.is_empty(), |ui| ui::button(ui, "Clear", egui::vec2(clear_width, 28.0), ui::Look::secondary(), theme::font(12.0), None))
-                    .inner
-                    .on_hover_text("Remove all spots")
-                    .clicked()
-                {
-                    self.spots.clear();
-                    self.spot_selected = None;
-                }
-            });
+            ui.label(ui::dim("Click a spot, or paint over a longer one. Develop picks a nearby area to copy from; drag either outline to move it.", 11.5));
             ui.add_space(6.0);
             let selected = self.spot_selected.filter(|&i| i < self.spots.len());
             let mut clone = self.spot_target().clone;
@@ -5849,7 +5824,15 @@ impl App {
                 (n, None) => format!("{n} spot{}  ·  the sliders set new spots", if n == 1 { "" } else { "s" }),
             };
             ui.add_space(4.0);
-            ui.label(ui::dim(&status, 11.5));
+            ui.horizontal(|ui| {
+                ui.label(ui::dim(&status, 11.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.spots.is_empty() && ui::button(ui, "Clear", egui::vec2(0.0, 22.0), ui::Look::secondary(), theme::font(11.5), None).on_hover_text("Remove all spots").clicked() {
+                        self.spots.clear();
+                        self.spot_selected = None;
+                    }
+                });
+            });
             if let Some(line) = spots::full_line(&self.spots, true) {
                 ui.label(ui::dim(&line, 11.5));
             }
@@ -6047,7 +6030,7 @@ impl App {
         if self.develop_presets.list.is_empty() {
             ui.label(ui::dim("No presets yet. Save the current look below.", 11.5));
         }
-        let hint = if targets.len() > 1 { format!("Apply to the {} selected photos", targets.len()) } else { "Apply to this photo".to_owned() };
+        let hint = if targets.len() > 1 { format!("Apply to the {} picked photos", targets.len()) } else { "Apply to this photo".to_owned() };
         for preset in &self.develop_presets.list {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6199,7 +6182,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let default_name = format!("Version {}", versions.len() + 1);
-                if ui::button(ui, "+ New", egui::vec2(60.0, 22.0), ui::Look::teal(), theme::font(11.5), None).on_hover_text("Copy the current edit as a new version, and edit it").clicked() {
+                if ui::button(ui, "+ New", egui::vec2(60.0, 22.0), ui::Look::bordered(), theme::font(11.5), None).on_hover_text("Copy the current edit as a new version, and edit it").clicked() {
                     let mut name = settings::clean_name(&self.version_name);
                     if name.is_empty() {
                         name = default_name.clone();
@@ -6257,296 +6240,6 @@ impl App {
         self.upright_note = None;
         self.lens = lens::LensSettings::default();
         self.reset_crop();
-    }
-
-    /// The bar across the top of the window: panel toggle, app name, what is open, and
-    /// which graphics backend is in use.
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        freeze::step("top bar");
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(icon) = &self.icon {
-                ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(18.0, 18.0)));
-            }
-            ui.label(egui::RichText::new("Develop").font(theme::bold(13.5)).color(theme::TEXT_BRIGHT));
-
-            // Telemetry pill: the open file in one line (Settings, Show photo info; key I).
-            let info = prefs::flag("photo_info", true);
-            if let Some(loaded) = self.loaded.as_ref().filter(|_| info) {
-                let megapixels = loaded.full_size.0 as f32 * loaded.full_size.1 as f32 / 1.0e6;
-                let kind = match self.input_mode {
-                    0 => format!("{}-bit RAW", loaded.bits),
-                    1 => format!("{}-bit Linear RAW", loaded.bits),
-                    _ => format!("{}-bit {}", loaded.bits, loaded.ext.to_uppercase()),
-                };
-                let summary = format!(
-                    "{} • {} • {megapixels:.1} MP ({}×{}) • {kind} • Decode {:.2}s",
-                    loaded.name, loaded.camera, loaded.full_size.0, loaded.full_size.1, loaded.seconds
-                );
-                ui::pill(ui, theme::WELL, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(18)), 999.0, egui::Margin::symmetric(10.0, 3.0), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
-                        ui::dot(ui.painter(), dot.center(), theme::TEAL);
-                        ui.label(egui::RichText::new(summary).font(theme::mono(11.5)).color(theme::TEXT));
-                    });
-                });
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Settings (Ctrl+, or Cmd+,).
-                let shortcut = if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," };
-                if ui::icon_button(ui, ui::Icon::Gear, 24.0, ui::Look::ghost()).on_hover_text(format!("Settings ({shortcut})")).clicked() {
-                    self.toggle_settings();
-                }
-                // Which graphics API the picture is being drawn with.
-                let backend = match self.render_state.adapter.get_info().backend {
-                    wgpu::Backend::Metal => "Metal",
-                    wgpu::Backend::Dx12 => "DX12",
-                    wgpu::Backend::Vulkan => "Vulkan",
-                    wgpu::Backend::Gl => "OpenGL",
-                    wgpu::Backend::BrowserWebGpu => "WebGPU",
-                    _ => "GPU",
-                };
-                if info {
-                    ui::pill(ui, theme::SELECTED, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
-                            ui::dot(ui.painter(), dot.center(), theme::TEAL);
-                            ui.label(egui::RichText::new(format!("{backend} Active")).font(theme::mono(11.5)).color(theme::TEAL));
-                        });
-                    });
-                }
-                // Sharing in the background: click for the details.
-                if let Some((text, _)) = self.sharing_text() {
-                    let color = theme::TEAL;
-                    let mut open = false;
-                    ui::pill(ui, theme::tint(color, 0.10), egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.add(egui::Spinner::new().size(11.0).color(color));
-                            ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(color));
-                            if ui.add(egui::Button::new(egui::RichText::new("Details").font(theme::bold(11.5)).color(color)).frame(false)).on_hover_text("What sharing does, and how far it has got").clicked() {
-                                open = true;
-                            }
-                        });
-                    });
-                    if open {
-                        self.sharing_open = true;
-                    }
-                }
-                // Quick rating folded into the top bar while it looks: click to see it again.
-                if let Some((text, finished)) = self.quick.as_ref().and_then(|q| q.top_bar()) {
-                    let color = if finished { theme::ACCENT } else { theme::TEAL };
-                    let mut open = false;
-                    ui::pill(ui, theme::tint(color, 0.10), egui::Stroke::new(1.0_f32, theme::tint(color, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if !finished {
-                                ui.add(egui::Spinner::new().size(11.0).color(color));
-                            }
-                            ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(color));
-                            let word = if finished { "Show" } else { "Open" };
-                            if ui.add(egui::Button::new(egui::RichText::new(word).font(theme::bold(11.5)).color(color)).frame(false)).on_hover_text("Show the Quick rating window: the checks, the counts, Add the stars or Cancel").clicked() {
-                                open = true;
-                            }
-                        });
-                    });
-                    if open {
-                        if let Some(q) = &mut self.quick {
-                            q.folded = false;
-                        }
-                    }
-                }
-                // Faces being read in the background: visible from any tab; click to see them.
-                if let Some((read, total, _)) = self.library.reading() {
-                    let moving = library::PAUSED.load(std::sync::atomic::Ordering::Relaxed);
-                    let paused = library::user_paused();
-                    let text = if paused {
-                        format!("Finding faces paused  {read} of {total}")
-                    } else if moving {
-                        format!("Finding faces paused while moving  {read} of {total}")
-                    } else {
-                        format!("Finding faces  {read} of {total}")
-                    };
-                    let mut toggle = false;
-                    ui::pill(ui, theme::tint(theme::ACCENT, 0.10), egui::Stroke::new(1.0_f32, theme::tint(theme::ACCENT, 0.45)), 5.0, egui::Margin::symmetric(8.0, 2.0), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if !paused && !moving {
-                                ui.add(egui::Spinner::new().size(11.0).color(theme::ACCENT));
-                            }
-                            ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(theme::ACCENT));
-                            let (word, tip) = if paused {
-                                ("Resume", "Carry on finding faces and reading what is in the photos")
-                            } else {
-                                ("Pause", "Stop finding faces for now; what is done is kept. Stays paused until you resume it, also after closing Develop.")
-                            };
-                            if ui.add(egui::Button::new(egui::RichText::new(word).font(theme::bold(11.5)).color(theme::ACCENT)).frame(false)).on_hover_text(tip).clicked() {
-                                toggle = true;
-                            }
-                        });
-                    });
-                    if toggle {
-                        library::set_user_paused(!paused);
-                    }
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                } else if info && prefs::hint_wanted() && ui.available_width() > 330.0 {
-                    ui.label(ui::dim("Double-click label to reset • Drag canvas to pan", 11.5));
-                }
-            });
-        });
-    }
-
-    /// Right pane, pinned at the top: what is open, Reset All, then View and the scopes.
-    fn pane_top(&mut self, ui: &mut egui::Ui) {
-        freeze::step("pane top");
-        ui.spacing_mut().item_spacing.y = 3.0;
-        let fold = self.pane.fold;
-        // In a very short window the lines about the photo make room for the sliders.
-        let info = fold < pane::Fold::Moved;
-        // The file name, with the whole width of the pane.
-        ui.horizontal(|ui| {
-            ui.set_height(24.0);
-            if let Some((name, _)) = &self.loading {
-                ui.spinner();
-                let text = match denoise::progress() {
-                    Some((done, total)) => format!("Denoising {name}… {done} of {total}"),
-                    None => format!("Opening {name}…"),
-                };
-                ui.add(egui::Label::new(egui::RichText::new(text).color(theme::TEXT)).truncate(true));
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            } else if let Some(loaded) = &self.loaded {
-                let room = (ui.available_width() - 44.0).max(40.0);
-                ui.allocate_ui_with_layout(egui::vec2(room, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&loaded.name).font(theme::bold(14.0)).color(theme::TEXT_BRIGHT)).truncate(true))
-                        .on_hover_text(loaded.path.display().to_string());
-                });
-                ui::badge(ui, &loaded.ext, theme::ACCENT);
-            } else {
-                ui.label(egui::RichText::new("No file open").color(theme::FADED));
-            }
-        });
-        if self.loading.is_none() && info {
-            if let Some(loaded) = &self.loaded {
-                if let Some(taken) = &loaded.taken {
-                    ui.add(egui::Label::new(egui::RichText::new(format!("Taken {taken}")).font(theme::font(12.0)).color(theme::TEXT)).truncate(true))
-                        .on_hover_text("When the photo was taken, from the camera");
-                }
-                // The camera's temperature only when the file states it.
-                let kelvin = if loaded.color.kelvin_stated { format!(" • {:.0} K", loaded.color.as_shot_kelvin) } else { String::new() };
-                let line = format!("{} • {}×{}{kelvin}", loaded.camera, loaded.full_size.0, loaded.full_size.1);
-                ui.add(egui::Label::new(egui::RichText::new(line).font(theme::font(11.5)).color(theme::TEXT_HEADER)).truncate(true))
-                    .on_hover_text(&loaded.info);
-            }
-        }
-        // Undo and Redo on the left, Reset All on the right.
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.set_height(24.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (redo_key, undo_key) = if cfg!(target_os = "macos") { ("Shift+Cmd+Z", "Cmd+Z") } else { ("Ctrl+Shift+Z or Ctrl+Y", "Ctrl+Z") };
-            let can_undo = self.can_undo();
-            if ui.add_enabled_ui(can_undo, |ui| ui::button(ui, "Undo", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(12.0), None)).inner
-                .on_hover_text(format!("Undo the last change on this photo ({undo_key})"))
-                .clicked()
-            {
-                self.step_history(true);
-            }
-            let can_redo = self.can_redo();
-            if ui.add_enabled_ui(can_redo, |ui| ui::button(ui, "Redo", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(12.0), None)).inner
-                .on_hover_text(format!("Redo the last change undone on this photo ({redo_key})"))
-                .clicked()
-            {
-                self.step_history(false);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui::button(ui, "Reset All", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(12.0), None)
-                    .on_hover_text("All sliders, crop and sharpening back to their defaults")
-                    .clicked()
-                {
-                    self.reset_all();
-                }
-            });
-        });
-        if let (Some((photo, at)), Some(loaded)) = (&self.outside_note, &self.loaded) {
-            if *photo == loaded.path && at.elapsed() < OUTSIDE_NOTE_TIME {
-                ui.add(egui::Label::new(egui::RichText::new("Edited by another program. Undo reverts.").font(theme::font(11.5)).color(theme::TEAL)).truncate(true))
-                    .on_hover_text("Another program saved new settings for this photo: an AI assistant using Develop's tools, or another copy of Develop.");
-            }
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        ui.add_space(5.0);
-        ui::hairline(ui);
-
-        // In a short window the vectorscope folds first, then View; in a very short one both
-        // are at the end of the scrolling part instead (see pane.rs).
-        if fold < pane::Fold::Moved {
-            self.view_section(ui, fold >= pane::Fold::View);
-        }
-        let height = self.pane.histogram;
-        ui::section(ui, "Histogram", true, "Red, green and blue; white where all three overlap, the mixed color where two do", |ui| {
-            self.scope(ui, scopes::Kind::Histogram, height);
-        });
-        if fold < pane::Fold::Moved {
-            self.vectorscope_section(ui, fold >= pane::Fold::Vectorscope);
-        }
-    }
-
-    /// The "View" section: zoom and rotation. With `folded`, closed for want of height until
-    /// it is clicked, which changes nothing in what is remembered.
-    fn view_section(&mut self, ui: &mut egui::Ui, folded: bool) {
-        let open = if folded { self.pane.opened[0] } else { ui::section_open("View") };
-        if ui::section_header(ui, "View", open, "Scroll to zoom, drag to pan, double-click for 100% / fit", |ui| self.view_buttons(ui)) {
-            if folded {
-                self.pane.opened[0] = !open;
-            } else {
-                ui::set_section_open("View", !open);
-            }
-        }
-    }
-
-    /// The "Vectorscope" section, folded as in `view_section`.
-    fn vectorscope_section(&mut self, ui: &mut egui::Ui, folded: bool) {
-        let open = if folded { self.pane.opened[1] } else { ui::section_open("Vectorscope") };
-        let hint = "Color by hue (angle) and strength (distance from the center); the amber line is skin tone";
-        if ui::section_header(ui, "Vectorscope", open, hint, |ui| self.scope(ui, scopes::Kind::Vectorscope, 116.0)) {
-            if folded {
-                self.pane.opened[1] = !open;
-            } else {
-                ui::set_section_open("Vectorscope", !open);
-            }
-        }
-    }
-
-    fn view_buttons(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            for (label, mode) in [("Fit", None), ("100%", Some(1.0_f32)), ("200%", Some(2.0_f32))] {
-                let active = match (self.zoom, mode) {
-                    (None, None) => true,
-                    (Some(zoom), Some(mode)) => (zoom - mode).abs() < 0.005,
-                    _ => false,
-                };
-                let look = if active { ui::Look::teal() } else { ui::Look::bordered() };
-                if ui::button(ui, label, egui::vec2(50.0, 26.0), look, theme::font(12.0), None).clicked() {
-                    self.zoom = mode;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui::icon_button(ui, ui::Icon::RotateCw, 26.0, ui::Look::bordered()).on_hover_text("Rotate right").clicked() {
-                    self.quarter_turns = (self.quarter_turns + 1) % 4;
-                    self.zoom = None;
-                }
-                if ui::icon_button(ui, ui::Icon::RotateCcw, 26.0, ui::Look::bordered()).on_hover_text("Rotate left").clicked() {
-                    self.quarter_turns = (self.quarter_turns + 3) % 4;
-                    self.zoom = None;
-                }
-            });
-        });
     }
 
     /// One of the scopes: a dark well drawn into by the GPU from the counted bins.
@@ -6631,7 +6324,7 @@ impl App {
                                     ui::button(ui, "Shared \u{2713}", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), None)
                                         .on_hover_text("Shared with the other computers that have this folder in their library. Right-click the name to stop sharing.");
                                 } else if !stopped_here {
-                                    share_clicked = ui::button(ui, "Share", egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(11.0), None)
+                                    share_clicked = ui::button(ui, "Share", egui::vec2(0.0, 22.0), ui::Look::bordered(), theme::font(11.0), None)
                                         .on_hover_text("Use the same people, names, keywords and search on your other computers")
                                         .clicked();
                                 }
@@ -6689,7 +6382,7 @@ impl App {
         let (indexing, seen, found, count) = self.library.status();
         if indexing {
             let text = match self.library.reading() {
-                Some(_) => "Reading new photos (progress above)".to_owned(),
+                Some(_) => "Reading new photos (see the jobs at the top right)".to_owned(),
                 None => format!("Checking the library… {seen} of {found}"),
             };
             ui.label(ui::dim(&text, 11.0));
@@ -7015,96 +6708,6 @@ impl App {
         }
     }
 
-    /// The Faces & Metadata panel: the open photo's keywords, people and suggestions; the people
-    /// found across the library; the library's folders. Returns a library folder clicked.
-    fn faces_metadata_panel(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
-        freeze::step("faces metadata panel");
-        if self.sharing.is_some() {
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new("Sharing the library").font(theme::bold(13.0)).color(theme::TEXT_BRIGHT));
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Keywords, people and faces come back here when sharing is done. You can keep editing photos meanwhile.").font(theme::font(12.0)).color(theme::TEXT));
-            if let Some((text, Some(f))) = self.sharing_text() {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(theme::TEAL));
-                ui.add(egui::ProgressBar::new(f));
-            }
-            return None;
-        }
-        let open = None;
-        egui::ScrollArea::vertical().id_source("faces_metadata").auto_shrink([false, false]).show(ui, |ui| {
-            // Which photo the EXIF and Keywords below are for.
-            let targets = self.keyword_targets();
-            if !targets.is_empty() {
-                let which = match targets.len() {
-                    1 => targets[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    n => format!("{n} photos picked"),
-                };
-                ui.label(egui::RichText::new(which).font(theme::bold(12.5)).color(theme::ACCENT));
-                ui.add_space(6.0);
-            }
-            // Each part collapses and expands by clicking its title, as in the Inspector.
-            ui::section(ui, "EXIF", true, "How the photo was taken, as the camera recorded it", |ui| self.exif_panel(ui));
-            ui::section(ui, "Keywords", true, "Words to find photos by: type and press Enter to add (commas for several), click × to remove one. With several photos selected, changes apply to all of them.", |ui| self.keywords_panel(ui));
-            ui.add_space(6.0);
-            if let Some((read, total, left)) = self.library.reading() {
-                let paused = library::user_paused();
-                ui.horizontal(|ui| {
-                    let title = if paused { "Finding faces: paused" } else { "Finding faces and reading content" };
-                    ui.label(egui::RichText::new(title).font(theme::font(12.0)).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let word = if paused { "Resume" } else { "Pause" };
-                        if ui::button(ui, word, egui::vec2(64.0, 20.0), ui::Look::bordered(), theme::font(11.5), None)
-                            .on_hover_text("Finding faces can take a long time on a big library. Paused, it stays paused (also after closing Develop) until you resume it; what is done is kept.")
-                            .clicked()
-                        {
-                            library::set_user_paused(!paused);
-                        }
-                    });
-                });
-                ui.add_space(3.0);
-                ui.add(egui::ProgressBar::new(read as f32 / total.max(1) as f32).desired_height(8.0).fill(if paused { theme::FADED } else { theme::TEAL }));
-                ui.add_space(2.0);
-                let note = if paused { format!("{read} of {total} new photos  •  paused") } else { format!("{read} of {total} new photos  •  {} left", time_left(left)) };
-                ui.label(ui::dim(&note, 11.0));
-                ui.add_space(8.0);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-            }
-            if let Some((made, edits, problem)) = self.phone_helper.as_ref().and_then(|h| h.status.lock().ok().filter(|st| st.server).map(|st| (st.made, st.phone_edits, st.problem.clone()))) {
-                let paused = phone_helper::user_paused();
-                ui.horizontal(|ui| {
-                    let title = if paused { "Phone copies: paused" } else { "Helping make phone copies" };
-                    ui.label(egui::RichText::new(title).font(theme::font(12.0)).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let word = if paused { "Resume" } else { "Pause" };
-                        if ui::button(ui, word, egui::vec2(64.0, 20.0), ui::Look::bordered(), theme::font(11.5), None)
-                            .on_hover_text("Your file server runs Develop server, which makes copies of your raws for Develop on your phone. While you are not busy in Develop, this computer helps it, which is much faster. Paused, it stays paused (also after closing Develop) until you resume it.")
-                            .clicked()
-                        {
-                            phone_helper::set_user_paused(!paused);
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-                let edits = if edits > 0 { format!("  •  {edits} phone edits received") } else { String::new() };
-                let note = match problem {
-                    Some(p) if !paused => format!("{made} made this session{edits}  •  {p}"),
-                    _ => format!("{made} made this session{edits}"),
-                };
-                ui.label(ui::dim(&note, 11.0));
-                ui.add_space(8.0);
-            }
-            ui::section(ui, "People", true, "Faces found across the library, grouped into people: click one to see and name them", |ui| {
-                if freeze::lock(&self.library.people, "the people data").map(|p| p.list_is_empty()).unwrap_or(true) {
-                    ui.label(ui::dim("Faces found in the library's photos are grouped here, for you to name.", 11.5));
-                } else {
-                    self.people_list(ui);
-                }
-            });
-        });
-        open
-    }
-
     /// The EXIF section: the camera's record of how the photo was taken, for the photo the
     /// Keywords section is showing.
     fn exif_panel(&mut self, ui: &mut egui::Ui) {
@@ -7209,83 +6812,6 @@ impl App {
                     ui.output_mut(|o| o.copied_text = format!("{lat:.6}, {lon:.6}"));
                 }
             });
-        }
-    }
-
-    /// The bar above the panels: Folders and Faces & Metadata choose the left panel (clicking
-    /// the one showing hides it), Inspector shows or hides the right panel.
-    fn view_bar(&mut self, ui: &mut egui::Ui) {
-        freeze::step("view bar");
-        // The whole bar, margins included, for the line along its bottom.
-        let bar = ui.max_rect().expand2(egui::vec2(8.0, 0.0));
-        // Where the active tabs are: the line breaks under them, so each joins the panel below.
-        let gaps = std::cell::RefCell::new(Vec::<egui::Rangef>::new());
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let tab = |ui: &mut egui::Ui, text: &str, on: bool, tip: &str| -> bool {
-                let font = if on { theme::bold(12.5) } else { theme::font(12.5) };
-                let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT);
-                // Full height of the bar, so the tab sits on the panels below it.
-                let height = ui.available_height();
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + 32.0, height), egui::Sense::click());
-                let tab = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 4.0), rect.max);
-                let top_only = egui::Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 };
-                let painter = ui.painter();
-                let hovered = response.hovered();
-                if on {
-                    painter.rect_filled(tab, top_only, theme::PANEL);
-                    gaps.borrow_mut().push(tab.x_range());
-                } else if hovered {
-                    painter.rect_filled(tab, top_only, egui::Color32::from_rgb(0x13, 0x15, 0x18));
-                }
-                let color = if on { theme::TEXT_BRIGHT } else if hovered { theme::TEXT } else { theme::TEXT_HEADER };
-                painter.text(tab.center(), egui::Align2::CENTER_CENTER, text, font, color);
-                response.on_hover_text(tip).clicked()
-            };
-            let folders = self.show_left && self.left_tab == LeftTab::Folders;
-            let faces = self.show_left && self.left_tab == LeftTab::FacesMetadata;
-            if tab(ui, "Folders", folders, "The folders on this computer  [") {
-                self.show_left = !folders;
-                self.left_tab = LeftTab::Folders;
-            }
-            if tab(ui, "Faces & Metadata", faces, "Keywords, people and the library, for culling and finding photos") {
-                self.show_left = !faces;
-                self.left_tab = LeftTab::FacesMetadata;
-            }
-            // A photo opened from a person's page: the way back to it (where it was scrolled to).
-            if self.person_view.is_some() || self.person_return.as_ref().is_some_and(|(.., serial)| *serial != self.filmstrip.results_serial()) {
-                self.person_return = None;
-            }
-            if let Some((id, name, _)) = self.person_return.clone() {
-                ui.add_space(12.0);
-                let first = name.split_whitespace().next().unwrap_or("them").to_owned();
-                let back = ui::button(ui, &format!("\u{2190} Back to {first}'s photos"), egui::vec2(0.0, 22.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text(format!("Back to {name}'s page, where you were")).clicked();
-                if back {
-                    self.person_view = Some(id);
-                    self.person_return = None;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let inspector = self.show_right;
-                if tab(ui, "Inspector", inspector, "The editing controls  ]") {
-                    self.show_right = !inspector;
-                }
-            });
-        });
-        let mut gaps = gaps.into_inner();
-        gaps.sort_by(|a, b| a.min.total_cmp(&b.min));
-        // Lighter than the other dividers: the bar is already the dark tone, so a dark line
-        // would vanish.
-        let (y, stroke) = (bar.bottom() - 0.5, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(30)));
-        let mut x = bar.left();
-        for g in gaps {
-            if g.min > x {
-                ui.painter().hline(x..=g.min, y, stroke);
-            }
-            x = x.max(g.max);
-        }
-        if bar.right() > x {
-            ui.painter().hline(x..=bar.right(), y, stroke);
         }
     }
 
@@ -8061,6 +7587,7 @@ impl App {
             self.maybe_anchor = None;
         }
         self.person_view = Some(id);
+        self.room = rooms::Room::Choose;
         self.person_rename = None;
     }
 
@@ -8182,7 +7709,8 @@ impl App {
         let who = name.clone().unwrap_or_else(|| "this person".to_owned());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui::button(ui, "Back to the photo", egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Esc").clicked() {
+            let back_to = if self.people_page { "\u{2039} Everyone found" } else { "\u{2039} Photos" };
+            if ui::button(ui, back_to, egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Esc").clicked() {
                 back = true;
             }
             ui.add_space(6.0);
@@ -8209,7 +7737,7 @@ impl App {
             let picked = self.person_selected.len();
             if picked > 1 {
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new(format!("{picked} selected")).font(theme::font(12.0)).color(theme::ACCENT));
+                ui.label(egui::RichText::new(format!("{picked} picked")).font(theme::font(12.0)).color(theme::ACCENT));
                 if ui::button(ui, &format!("Take {picked} out of this set"), egui::vec2(0.0, 24.0), ui::Look::bordered(), theme::font(12.0), None).on_hover_text("Not this person (Delete)").clicked() {
                     remove = self.person_selected.iter().cloned().collect();
                 }
@@ -8686,6 +8214,7 @@ impl App {
             self.filmstrip.show_results(photos, format!("People: {label}"));
             self.person_return = Some((id, label, self.filmstrip.results_serial()));
             self.person_view = None;
+            self.go_to(rooms::Room::Edit);
             self.start_loading(photo, &ctx);
         }
     }
@@ -8935,7 +8464,7 @@ impl App {
             }
         }
         ui.add_space(4.0);
-        let hint = if targets.len() > 1 { format!("Add to the {} selected photos", targets.len()) } else { "Add a keyword".to_owned() };
+        let hint = if targets.len() > 1 { format!("Add to the {} picked photos", targets.len()) } else { "Add a keyword".to_owned() };
         let add_people = targets.len() == 1;
         let response = ui.add(egui::TextEdit::singleline(&mut self.keyword_draft).id_source("keyword_draft").hint_text(hint).desired_width(f32::INFINITY));
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -9102,82 +8631,11 @@ impl App {
         ]
     }
 
-    fn pane_middle(&mut self, ui: &mut egui::Ui) {
-        freeze::step("pane middle");
+    /// The adjustments for the whole photo, in five groups in the order most photos are worked
+    /// on; one open at a time, a dot on each group with edits.
+    fn pane_adjustments(&mut self, ui: &mut egui::Ui) {
         // Teal while a version is edited, so it is clear which edit the sliders change.
         let amber = if self.editing_version.is_some() { theme::TEAL } else { theme::ACCENT };
-        // In the order most photos are worked on: profile, crop, white balance, tone, presence,
-        // detail, lens. Retouching comes last, after the darkroom adjustments.
-        if std::mem::take(&mut self.sections_reveal) {
-            ui::set_section_open("Presets", true);
-            ui::set_section_open("Versions", true);
-        }
-        // Editing a version: say so at the top, with the way back to the photo's main edit.
-        if let Some((_, name)) = self.editing_version.clone() {
-            let mut back = false;
-            egui::Frame::none()
-                .fill(theme::SELECTED)
-                .stroke(egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.55)))
-                .rounding(6.0)
-                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(format!("Editing {name}")).font(theme::bold(12.0)).color(theme::TEAL));
-                            ui.label(egui::RichText::new("Changes save to this version").font(theme::font(11.0)).color(theme::TEXT));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            back = ui::button(ui, "Main edit", egui::vec2(78.0, 24.0), ui::Look::bordered(), theme::font(11.5), None)
-                                .on_hover_text("Back to the photo's own edit (or click the photo's card in the filmstrip)")
-                                .clicked();
-                        });
-                    });
-                });
-            if back {
-                self.edit_main();
-            }
-            ui.add_space(6.0);
-        }
-        // Selection mode: while a mask is being painted, its name and Done at the top, its
-        // sliders next, and the adjustments for the whole photo folded underneath.
-        let selected = self.mask_selected.filter(|&i| self.mask_tool && i < self.masks.len());
-        if selected.is_some() && !self.mask_panel_on {
-            ui.scroll_to_cursor(Some(egui::Align::Min));
-        }
-        self.mask_panel_on = selected.is_some();
-        if let Some(i) = selected {
-            let name = self.masks[i].name.clone();
-            let mut done = false;
-            ui::pill(ui, theme::SELECTED, egui::Stroke::new(1.0_f32, theme::tint(theme::TEAL, 0.45)), 6.0, egui::Margin::symmetric(10.0, 6.0), |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Editing: {name}")).font(theme::bold(13.0)).color(theme::TEAL));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui::button(ui, "Done", egui::vec2(64.0, 24.0), ui::Look::teal(), theme::font(12.0), None).on_hover_text("K. Back to editing the whole photo").clicked() {
-                            done = true;
-                        }
-                    });
-                });
-            });
-            ui.add_space(6.0);
-            if done {
-                self.set_mask_tool(false);
-            }
-            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you paint or draw  (K)", |ui| self.mask_panel(ui));
-            ui::section(ui, "Whole photo", false, "The adjustments that change the whole photo, folded while you work on a mask", |ui| self.pane_adjustments(ui, amber, true));
-        } else {
-            self.pane_adjustments(ui, amber, false);
-        }
-    }
-
-    /// The edit panel's adjustments for the whole photo (see pane_middle). With `selection`,
-    /// a mask is being worked on and its section is shown above instead.
-    fn pane_adjustments(&mut self, ui: &mut egui::Ui, amber: egui::Color32, selection: bool) {
-        ui::section(ui, "Versions", false, "Versions of this photo's edit: click one to edit it, saved as you go", |ui| self.versions_panel(ui));
-        ui::section(ui, "Presets", false, "Save the current look as a preset, and apply presets to the open or selected photos", |ui| self.presets_panel(ui));
-        ui::section(ui, "Auto", true, "One-click looks, worked out for each photo", |ui| self.auto_panel(ui));
-        // The adjustments, in five groups in the order most photos are worked on; one open
-        // at a time, a dot on each group with edits.
         let edited = self.group_edits();
         if self.curve_reveal || self.transform_reveal {
             ui::open_group(if self.curve_reveal { "Light" } else { "Optics" });
@@ -9409,39 +8867,6 @@ impl App {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
         });
-        ui::section(ui, "Crop", false, "Crop, straighten and aspect ratio  (R)", |ui| self.crop_panel(ui));
-
-        // Switching the brush on opens this section and scrolls it into view.
-        let reveal = std::mem::take(&mut self.mask_reveal);
-        if reveal {
-            ui::set_section_open("Masks", true);
-        }
-        if !selection {
-            ui::section(ui, "Masks", false, "Sliders that change only the parts of the photo you paint or draw  (K)", |ui| self.mask_panel(ui));
-            if reveal {
-                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-            }
-        }
-
-        // Switching the spot tool on opens this section and scrolls it into view.
-        let reveal = std::mem::take(&mut self.spot_reveal);
-        if reveal {
-            ui::set_section_open("Heal", true);
-        }
-        ui::section(ui, "Heal", false, "Remove dust spots and blemishes by healing or cloning  (Q)", |ui| self.spot_panel(ui));
-        if reveal {
-            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-        }
-        if !selection {
-            let reveal = std::mem::take(&mut self.remove.reveal);
-            if reveal {
-                ui::set_section_open("Remove", true);
-            }
-            ui::section(ui, "Remove", false, "Paint over something to take it out of the photo; the place is filled in", |ui| self.remove_panel(ui));
-            if reveal {
-                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-            }
-        }
     }
 
     /// True when this lens's distortion is corrected even with profile corrections
@@ -9639,63 +9064,6 @@ impl App {
 
 
 
-    /// Right pane, pinned at the bottom: Export.
-    fn pane_bottom(&mut self, ui: &mut egui::Ui) {
-        freeze::step("pane bottom");
-        let count = self.export_targets().len();
-        let label = if count > 1 { format!("Export {count} photos…") } else { "Export…".to_owned() };
-        let width = ui.available_width();
-        let clicked = ui
-            .add_enabled_ui(self.loaded.is_some(), |ui| ui::button(ui, &label, egui::vec2(width, 32.0), ui::Look::primary(), theme::bold(13.5), None))
-            .inner
-            .on_hover_text("Ctrl+E")
-            .clicked();
-        if clicked {
-            self.export_open = true;
-        }
-    }
-
-    /// The floating strip at the bottom-left of the canvas: zoom, before/after, clipping.
-    fn canvas_hud(&mut self, ui: &mut egui::Ui, outer: egui::Rect, zoom: f32) {
-        freeze::step("canvas hud");
-        let at = egui::Rect::from_min_size(outer.left_bottom() + egui::vec2(16.0, -46.0), egui::vec2(430.0, 30.0));
-        let fill = egui::Color32::from_rgba_unmultiplied(0x18, 0x1A, 0x1E, 0xE6);
-        let border = egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(20));
-        ui.allocate_ui_at_rect(at, |ui| {
-            ui::pill(ui, fill, border, 6.0, egui::Margin::symmetric(4.0, 3.0), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let label = if self.zoom.is_none() { format!("Fit ({:.0}%)", zoom * 100.0) } else { format!("{:.0}%", zoom * 100.0) };
-                    if ui::hud_item(ui, &label, theme::mono(11.5), theme::TEAL, false, None).on_hover_text("Switch between fit and 100%").clicked() {
-                        self.zoom = if self.zoom.is_some() { None } else { Some(1.0) };
-                    }
-                    ui::vdivider(ui);
-                    if ui::hud_item(ui, "A/B Split", theme::font(12.0), theme::TEXT, self.ab_split, None)
-                        .on_hover_text("Before on the left, after on the right; drag the divider")
-                        .clicked()
-                    {
-                        self.ab_split = !self.ab_split;
-                    }
-                    ui::vdivider(ui);
-                    if ui::hud_item(ui, "Clipping", theme::font(12.0), theme::TEXT, self.clipping, Some(theme::ACCENT))
-                        .on_hover_text("Mark blown highlights in red (all channels) or amber (some), and crushed blacks in blue")
-                        .clicked()
-                    {
-                        self.clipping = !self.clipping;
-                    }
-                    ui::vdivider(ui);
-                    if ui::hud_item(ui, "Faces", theme::font(12.0), theme::TEXT, self.show_faces, Some(theme::TEAL))
-                        .on_hover_text("F. Show the faces found in this photo; click a face to name it")
-                        .clicked()
-                    {
-                        self.show_faces = !self.show_faces;
-                        self.face_naming = None;
-                    }
-                });
-            });
-        });
-    }
-
     fn viewport(&mut self, ui: &mut egui::Ui) {
         freeze::step("viewport");
         let (outer, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -9706,14 +9074,14 @@ impl App {
             let targets = self.filmstrip.targets_for(&path);
             let can_paste = self.clipboard.is_some();
             response.context_menu(|ui| {
-                if let Some(action) = filmstrip::edit_menu(ui, &path, &targets, true, can_paste, targets.iter().any(|t| self.store.checks(t).stars > 0)) {
+                if let Some(action) = filmstrip::edit_menu(ui, &path, &targets, self.choosing(), true, can_paste, targets.iter().any(|t| self.store.checks(t).stars > 0)) {
                     self.menu_action = Some(action);
                 }
             });
         }
         let overlay = *self.overlay_on();
         let Some(loaded) = &self.loaded else {
-            let text = if self.loading.is_some() { "Opening…" } else { "Choose a folder on the left, or drop a photo here" };
+            let text = if self.loading.is_some() { "Opening…" } else { if self.choosing() { "Choose a folder on the left, or drop a photo here" } else { "Choose a photo first (G), or drop one here" } };
             ui.painter().text(outer.center(), egui::Align2::CENTER_CENTER, text, theme::font(15.0), theme::FADED);
             return;
         };
@@ -9816,7 +9184,10 @@ impl App {
         if factor != 1.0 {
             target = Some(zoom * factor);
         }
-        if response.double_clicked() && !self.remove.on && !self.spot_tool && !self.mask_tool && !self.guide_tool && !self.wb_pick {
+        if response.double_clicked() && self.choosing() {
+            // Where photos are chosen, a double-click opens the photo to edit it.
+            self.menu_action = Some(filmstrip::Action::Edit(loaded.path.clone()));
+        } else if response.double_clicked() && !self.remove.on && !self.spot_tool && !self.mask_tool && !self.guide_tool && !self.wb_pick {
             target = Some(if self.zoom.is_some() { fit } else { 1.0_f32.max(fit * 2.0) });
         }
         if let Some(target) = target {
@@ -9955,7 +9326,7 @@ impl App {
             let map = self.spot_map(loaded, rect, scale, cropped);
             self.face_overlay(ui, &map, rect);
         }
-        self.canvas_hud(ui, outer, zoom);
+        self.shown_zoom = zoom;
     }
 }
 
@@ -10247,7 +9618,7 @@ impl App {
             ui.add_space(6.0);
             ui.label("Develop is moving the people, faces and search data of the shared folders into those folders, so other computers can use them. A backup was made first.");
             ui.add_space(4.0);
-            ui.label("You can keep editing meanwhile. Faces & Metadata waits until it is done. Sharing slows down while you drag a slider, load or export.");
+            ui.label("You can keep editing meanwhile. Keywords and people wait until it is done. Sharing slows down while you drag a slider, load or export.");
             ui.add_space(4.0);
             ui.label("If you close Develop, sharing continues next time from where it got to.");
         });
@@ -10393,6 +9764,7 @@ impl App {
 
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if let Some(path) = dropped {
+            self.go_to(rooms::Room::Edit);
             self.start_loading(path, ctx);
         }
         let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
@@ -10507,10 +9879,10 @@ impl App {
         self.filmstrip.poll(ctx);
         let current = self.loading_path.clone().or_else(|| self.loaded.as_ref().map(|l| l.path.clone()));
         let mut pick = self.menu_action.take();
-        let can_paste = self.clipboard.is_some();
         // Command-line test runs (`app file.ARW --highlights -100 ...`) show the picture and
         // sliders only, so their captures keep the same layout.
         let browsing = self.remember;
+        self.room_keys(ctx);
         // [ and ] show or hide the side panels; with the spot tool on they size the brush
         // (and the selected spot), and with Shift change its feather.
         if !ctx.wants_keyboard_input() {
@@ -10527,44 +9899,20 @@ impl App {
                 if left || right {
                     self.mask_keys(right, shift);
                 }
-            } else {
-                self.show_left ^= left;
+            } else if !self.choosing() {
                 self.show_right ^= right;
             }
         }
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(34.0)
-            .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10.0, 0.0)))
+            .exact_height(rooms::TOP)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12.0, 0.0)))
             .show(ctx, |ui| self.top_bar(ui));
-        if browsing {
-            egui::TopBottomPanel::top("view_bar")
-                .exact_height(32.0)
-                .show_separator_line(false)
-                .frame(egui::Frame::none().fill(theme::CANVAS).inner_margin(egui::Margin::symmetric(8.0, 0.0)))
-                .show(ctx, |ui| self.view_bar(ui));
-        }
-        let people_view = browsing && self.person_view.is_some();
-        let grid = browsing && (self.filmstrip.grid() || people_view);
-        let strip_height = if self.layout.strip_height > 0.0 { self.layout.strip_height } else { filmstrip::PANEL_HEIGHT };
+        self.notes(ctx);
         // Names and keywords for what is being typed in the search box.
         let typing = self.filmstrip.search_typing().map(str::to_owned);
         self.filmstrip.suggestions = typing.map(|q| self.library.suggest(&q, ctx)).unwrap_or_default();
         freeze::step("filmstrip");
-        let strip = egui::TopBottomPanel::bottom("filmstrip")
-            .resizable(true)
-            .default_height(strip_height.clamp(filmstrip::MIN_HEIGHT, filmstrip::MAX_HEIGHT))
-            .height_range(filmstrip::MIN_HEIGHT..=filmstrip::MAX_HEIGHT)
-            .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10.0, 0.0)))
-            .show_animated(ctx, browsing && !grid, |ui| {
-            if let Some(action) = self.filmstrip.show(ui, current.as_deref(), &self.store, can_paste) {
-                pick = Some(action);
-            }
-        });
-        // Remember the sizes the user dragged the panels to (not while they slide in or out).
-        let settled = |id: &str, shown: bool| ctx.animate_bool(egui::Id::new(id).with("animation"), shown) >= 1.0;
-        if let Some(r) = strip.filter(|_| browsing && settled("filmstrip", browsing && !grid)) {
-            self.layout.strip_height = r.response.rect.height().round();
-        }
         if pick.is_none() && self.loading.is_none() && !self.export_open && ctx.memory(|m| m.focused().is_none()) {
             let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) as isize - i.key_pressed(egui::Key::ArrowLeft) as isize);
             if step != 0 {
@@ -10575,13 +9923,17 @@ impl App {
         // one), 0 removes the rating; Ctrl+C / Ctrl+V copy and paste settings.
         if pick.is_none() && !ctx.wants_keyboard_input() {
             let open = self.loaded.as_ref().map(|l| l.path.clone());
-            let targets = self.filmstrip.targets(open.as_deref());
+            let mut targets = self.filmstrip.targets(open.as_deref());
+            // In Choose, only what can be seen: not the open photo behind a search or a person's page.
+            if self.choosing() && (self.person_view.is_some() || self.people_page || !targets.iter().all(|t| self.filmstrip.in_sight(t, &self.store))) {
+                targets.clear();
+            }
             // Delete is for the heal spot or the mask area selected, when there is one.
             let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some()) || self.remove.on;
             pick = ctx.input(|i| {
                 let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
                 if !i.modifiers.any() {
-                    if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)) {
+                    if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)).filter(|_| !targets.is_empty()) {
                         return Some(filmstrip::Action::Rate(targets.clone(), stars as u8));
                     }
                     if i.key_pressed(egui::Key::Delete) && !targets.is_empty() && !selected_on_photo {
@@ -10592,7 +9944,7 @@ impl App {
                 let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
                 match (&open, copy, paste) {
                     (Some(path), true, _) => Some(filmstrip::Action::Copy(path.clone())),
-                    (Some(_), _, true) => Some(filmstrip::Action::Paste(targets.clone())),
+                    (Some(_), _, true) if !targets.is_empty() => Some(filmstrip::Action::Paste(targets.clone())),
                     _ => None,
                 }
             });
@@ -10604,143 +9956,12 @@ impl App {
             self.apply_action(action, ctx);
         }
 
-        // Folder tree: clicking a folder shows its photos in the filmstrip.
+        self.draw_room(ctx, current.as_deref());
         if browsing {
-            let mut folder = None;
-            let mut library_open = None;
-            let left = egui::SidePanel::left("explorer")
-                .resizable(true)
-                .default_width(self.layout.left_width.clamp(180.0, 560.0))
-                .width_range(180.0..=560.0)
-                .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8.0, 6.0)))
-                .show_animated(ctx, self.show_left, |ui| match self.left_tab {
-                    LeftTab::Folders => {
-                        // The library first, where photos are browsed: its folders, each with
-                        // its sharing.
-                        ui::section(ui, "Library", true, "The folders searched together, whose faces Develop recognizes", |ui| library_open = self.library_panel(ui));
-                        ui.add_space(4.0);
-                        self.explorer.library = self.library.folders().to_vec();
-                        folder = self.explorer.show(ui, self.filmstrip.dir());
-                        if let Some(folder) = self.explorer.move_request.take() {
-                            self.ask_move(folder);
-                        }
-                        if let Some(top) = self.explorer.share_request.take() {
-                            self.share_ask = Some(top);
-                        }
-                        if let Some(dir) = self.explorer.quick_request.take() {
-                            let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && develop_engine::files::is_supported(p)).collect();
-                            photos.sort();
-                            if photos.is_empty() {
-                                self.share_result = Some(("There are no photos in that folder (its subfolders are rated one at a time).".to_owned(), false));
-                            } else if self.quick.is_none() {
-                                self.quick = Some(quick::Window::open(photos, ui.ctx()));
-                            }
-                        }
-                        if let Some(dir) = self.explorer.send_request.take() {
-                            let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && develop_engine::files::is_supported(p)).collect();
-                            photos.sort();
-                            if photos.is_empty() {
-                                self.share_result = Some(("There are no photos in that folder (its subfolders are sent one at a time).".to_owned(), false));
-                            } else {
-                                uploads::refresh_rules();
-                                self.send_ask = Some((photos, String::new()));
-                            }
-                        }
-                        if let Some((f, add)) = self.explorer.library_change.take() {
-                            if add {
-                                self.library.add_folder(f, ui.ctx());
-                            } else {
-                                self.library.remove_folder(&f, ui.ctx());
-                            }
-                        }
-                    }
-                    LeftTab::FacesMetadata => library_open = self.faces_metadata_panel(ui),
-                });
-            if let Some(r) = left.filter(|_| settled("explorer", self.show_left)) {
-                self.layout.left_width = r.response.rect.width().round();
-            }
-            if library_open.is_some() {
-                folder = library_open;
-            }
-            if let Some(folder) = folder {
-                self.filmstrip.set_folder(Some(&folder));
-                self.person_view = None;
-            }
             self.session.remember(self.filmstrip.dir(), self.loaded.as_ref().map(|l| l.path.as_path()));
         }
-
-        // Right pane: View and the scopes pinned at the top, Export pinned at the bottom,
-        // the editing sections scrolling between them.
-        let right = egui::SidePanel::right("controls")
-            .resizable(true)
-            .default_width(if browsing { self.layout.right_width.clamp(260.0, 600.0) } else { 300.0 })
-            .width_range(260.0..=600.0)
-            .frame(egui::Frame::none().fill(theme::PANEL))
-            .show_animated(ctx, self.show_right, |ui| {
-            let side = egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 0.0 });
-            let footer = egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::same(12.0));
-            // The fixed part (name, View, scopes) ends in a dark band right across the pane, so
-            // it is clear where the scrolling sections start.
-            const BAND: f32 = 7.0;
-            let top_frame = side.inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: BAND + 2.0 });
-            let most = self.pane.settle(ui.available_height(), ui::section_open("View"), ui::section_open("Histogram"), ui::section_open("Vectorscope"));
-            let panel = egui::TopBottomPanel::top("pane_top").frame(top_frame).show_separator_line(false);
-            // Never higher than leaves room for the sliders and Export: what doesn't fit scrolls.
-            let top = if self.pane.top > most {
-                panel.exact_height(most).show_inside(ui, |ui| {
-                    let out = egui::ScrollArea::vertical().id_source("pane_top_scroll").auto_shrink([false, false]).show(ui, |ui| self.pane_top(ui));
-                    self.pane.top = out.content_size.y + pane::EDGES;
-                })
-            } else {
-                panel.show_inside(ui, |ui| {
-                    self.pane_top(ui);
-                    self.pane.top = ui.min_rect().height() + pane::EDGES;
-                })
-            };
-            let r = top.response.rect;
-            let band = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - BAND), r.right_bottom());
-            egui::TopBottomPanel::bottom("pane_bottom").frame(footer).show_inside(ui, |ui| self.pane_bottom(ui));
-            egui::CentralPanel::default().frame(side.inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 })).show_inside(ui, |ui| {
-                // The sections stay inside the scrolling area, never drawn over the band.
-                ui.visuals_mut().clip_rect_margin = 0.0;
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    self.pane_middle(ui);
-                    if self.pane.fold == pane::Fold::Moved {
-                        self.view_section(ui, false);
-                        self.vectorscope_section(ui, false);
-                    }
-                });
-            });
-            // Painted last, so nothing scrolling can cover it: one thick line in the main pane's
-            // dark tone.
-            ui.painter().with_clip_rect(band).rect_filled(band, 0.0, theme::CANVAS);
-        });
-        if let Some(r) = right.filter(|_| browsing && settled("controls", self.show_right)) {
-            self.layout.right_width = r.response.rect.width().round();
-        }
-        self.sync_profile();
-        self.feed_scopes();
-        if people_view {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(theme::CANVAS).inner_margin(egui::Margin::symmetric(16.0, 0.0)))
-                .show(ctx, |ui| self.person_view_ui(ui));
-        } else if grid {
-            // Grid view: the thumbnails take the main window.
-            let mut grid_pick = None;
-            egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(theme::CANVAS).inner_margin(egui::Margin::symmetric(12.0, 0.0)))
-                .show(ctx, |ui| grid_pick = self.filmstrip.show(ui, current.as_deref(), &self.store, can_paste));
-            if let Some(action) = grid_pick {
-                self.apply_action(action, ctx);
-            }
-        } else {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(theme::CANVAS))
-                .show(ctx, |ui| self.viewport(ui));
-        }
         if browsing {
-            self.layout.left_tab = self.left_tab as u8;
-            self.layout.grid = self.filmstrip.grid();
+            self.layout.grid = self.room == rooms::Room::Choose;
             self.layout.grid_card = self.filmstrip.grid_card.round();
             if !ctx.input(|i| i.pointer.any_down()) {
                 self.layout.save_if_changed();
@@ -10766,15 +9987,17 @@ impl App {
                 self.settings_win = Some(win);
             }
         }
-        // R switches crop mode on and off.
-        if self.loaded.is_some() && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::R) && !i.modifiers.any()) {
-            self.crop_mode = !self.crop_mode;
-            self.crop_wish = self.crop;
-            self.zoom = None;
-        }
-        // Spot removal: Q switches the tool on and off, Esc deselects then leaves it, Delete
-        // removes the selected spot, H hides the circles.
-        if self.loaded.is_some() && !ctx.wants_keyboard_input() {
+        // The tools' keys, in the Edit room.
+        if self.loaded.is_some() && !self.choosing() && !ctx.wants_keyboard_input() {
+            use tools_column::Page;
+            let was = self.page();
+            for (key, page) in [(egui::Key::R, Page::Crop), (egui::Key::E, Page::Remove), (egui::Key::K, Page::Masks), (egui::Key::L, Page::Looks), (egui::Key::V, Page::Versions)] {
+                if ctx.input(|i| !i.modifiers.any() && i.key_pressed(key)) {
+                    self.toggle_page(page);
+                }
+            }
+            // Heal: Q switches the tool on and off, Esc deselects then leaves it, Delete removes
+            // the selected spot, H hides the circles.
             let (q, esc, delete, h) = ctx.input(|i| {
                 let plain = !i.modifiers.any();
                 (
@@ -10785,11 +10008,15 @@ impl App {
                 )
             });
             if q {
-                self.set_spot_tool(!self.spot_tool);
+                self.toggle_page(Page::Heal);
+            }
+            if esc && matches!(was, Page::Crop | Page::Looks | Page::Versions) && self.page() == was {
+                self.set_page(Page::Adjust);
             }
             // W: white balance eyedropper; Esc cancels it.
             let w = ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::W));
             if w {
+                self.set_page(Page::Adjust);
                 self.set_wb_pick(!self.wb_pick);
             } else if esc && self.wb_pick {
                 self.wb_pick = false;
@@ -10803,11 +10030,9 @@ impl App {
                 self.show_faces = !self.show_faces;
                 self.face_naming = None;
             }
-            // Masks: K switches the brush on and off, O shows the overlay, Esc leaves.
-            let (k, o) = ctx.input(|i| (!i.modifiers.any() && i.key_pressed(egui::Key::K), !i.modifiers.any() && i.key_pressed(egui::Key::O)));
-            if k {
-                self.set_mask_tool(!self.mask_tool);
-            } else if self.mask_tool {
+            // Masks: O shows the overlay, Esc leaves.
+            let o = ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::O));
+            if self.mask_tool {
                 if esc {
                     self.set_mask_tool(false);
                 }

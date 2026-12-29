@@ -746,7 +746,7 @@ impl Server {
                     None => {
                         let library = crate::library::Library::load();
                         if library.folders().is_empty() {
-                            return Err("The library has no folders yet. The user adds them in Develop (Faces & Metadata tab, Library, + Add; or right-click a folder, Add to Library); or pass folder to search one folder.".into());
+                            return Err("The library has no folders yet. The user adds them in Develop (Choose, Library, + Add; or right-click a folder, Add to Library); or pass folder to search one folder.".into());
                         }
                         library.refresh_tags();
                         let (found, by_words) = library.search(&query, min_rating);

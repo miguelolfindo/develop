@@ -1054,17 +1054,20 @@ impl Session {
         let _ = std::fs::write(file, format!("folder\t{}\nphoto\t{}\n", show(&self.folder), show(&self.photo)));
     }
 }
-/// How the window was laid out: which left panel, the panels' widths, the filmstrip's height,
-/// the grid view and its thumbnail size. Kept in `layout.tsv`.
+/// How the window was laid out: the room, the panels and their widths, the filmstrip's height
+/// and the thumbnail size. Kept in `layout.tsv`.
 pub struct Layout {
     file: Option<PathBuf>,
-    /// 0: Folders, 1: Faces & Metadata.
-    pub left_tab: u8,
     pub left_width: f32,
     pub right_width: f32,
     pub strip_height: f32,
+    /// The Choose room (the grid view, up to 0.6.8), else Edit.
     pub grid: bool,
     pub grid_card: f32,
+    /// The filmstrip in Edit, and the details in Choose.
+    pub strip: bool,
+    pub details: bool,
+    pub details_width: f32,
     written: String,
 }
 
@@ -1074,12 +1077,15 @@ impl Layout {
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let value = |key: &str, default: f32| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('\t')?.trim().parse::<f32>().ok()).unwrap_or(default);
         let mut l = Self {
-            left_tab: value("left_tab", 0.0) as u8,
             left_width: value("left_width", 240.0),
             right_width: value("right_width", 300.0),
             strip_height: value("strip_height", 0.0),
-            grid: value("grid", 0.0) > 0.5,
+            // (Nothing remembered yet: photos are chosen first.)
+            grid: value("grid", 1.0) > 0.5,
             grid_card: value("grid_card", 160.0),
+            strip: value("strip", 1.0) > 0.5,
+            details: value("details", 1.0) > 0.5,
+            details_width: value("details_width", 262.0),
             written: String::new(),
             file,
         };
@@ -1089,8 +1095,8 @@ impl Layout {
 
     fn text(&self) -> String {
         format!(
-            "left_tab\t{}\nleft_width\t{:.0}\nright_width\t{:.0}\nstrip_height\t{:.0}\ngrid\t{}\ngrid_card\t{:.0}\n",
-            self.left_tab, self.left_width, self.right_width, self.strip_height, self.grid as u8, self.grid_card
+            "left_width\t{:.0}\nright_width\t{:.0}\nstrip_height\t{:.0}\ngrid\t{}\ngrid_card\t{:.0}\nstrip\t{}\ndetails\t{}\ndetails_width\t{:.0}\n",
+            self.left_width, self.right_width, self.strip_height, self.grid as u8, self.grid_card, self.strip as u8, self.details as u8, self.details_width
         )
     }
 
