@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 const GAP: f32 = 10.0;
 const ROW: f32 = 26.0;
+/// The least width of a column of words.
+const COLUMN: f32 = 170.0;
 
 #[derive(Default)]
 pub struct Words {
@@ -20,6 +22,8 @@ pub struct Words {
     /// The words picked, and the one whose photos show.
     chosen: BTreeSet<String>,
     open: Option<String>,
+    /// Bring the word just opened into sight: the list has become lower.
+    reveal: bool,
     photos: Vec<PathBuf>,
     /// What `photos` are for.
     photos_for: Option<(Place, Option<String>, u64)>,
@@ -49,6 +53,11 @@ impl Words {
         fitting_words(if place == Place::Automatic { &counts.automatic } else { &counts.own }, &self.find, self.by_name)
     }
 
+    /// How many words a place has.
+    fn all(&self, place: Place) -> usize {
+        self.counts.as_ref().map_or(0, |(_, c)| if place == Place::Automatic { c.automatic.len() } else { c.own.len() })
+    }
+
     /// Show another place's words.
     pub fn leave(&mut self) {
         self.chosen.clear();
@@ -58,7 +67,16 @@ impl Words {
         self.anchor = None;
     }
 
+    /// Close the word shown, and see all the words again.
+    fn close(&mut self) {
+        self.chosen.clear();
+        self.open = None;
+        self.picked.clear();
+        self.anchor = None;
+    }
+
     fn choose(&mut self, word: &str, add: bool) {
+        self.reveal |= self.open.is_none();
         if !add {
             self.chosen.clear();
         } else if self.chosen.len() > 1 && self.chosen.remove(word) {
@@ -71,6 +89,11 @@ impl Words {
         self.picked.clear();
         self.anchor = None;
     }
+}
+
+/// How many columns of words fit in a width.
+fn columns(width: f32) -> usize {
+    (((width - 4.0 + GAP) / (COLUMN + GAP)).floor() as usize).max(1)
 }
 
 fn fitting_words(all: &[(String, usize)], find: &str, by_name: bool) -> Vec<(String, usize)> {
@@ -221,24 +244,36 @@ impl App {
     pub fn words_page(&mut self, ui: &mut egui::Ui) {
         let place = self.tag.place;
         let mut open = None;
-        if place != Place::Without {
-            egui::SidePanel::left("tag_words").resizable(true).default_width(220.0).width_range(150.0..=400.0).frame(egui::Frame::none().inner_margin(egui::Margin { right: 10.0, ..Default::default() })).show_inside(ui, |ui| self.word_list(ui));
+        // The words fill the page. With one open they are above its photos, as high as you like.
+        if place != Place::Without && self.tag.words.open.is_some() {
+            let high = ui.available_height();
+            // (No higher than all its words need; the same while some are looked for.)
+            let rows = self.tag.words.all(place).div_ceil(columns(ui.available_width()));
+            let least = ROW * 3.0 + 40.0;
+            let most = (high * 0.7).min(rows as f32 * ROW + 50.0).max(least + 1.0);
+            let frame = egui::Frame::none().inner_margin(egui::Margin { bottom: 8.0, ..Default::default() });
+            egui::TopBottomPanel::top("tag_words").resizable(true).default_height(high * 0.35).height_range(least..=most).frame(frame).show_inside(ui, |ui| self.word_list(ui));
         }
         let title = match place {
             Place::Without => "Photos without keywords".to_owned(),
             _ => self.tag.words.open.clone().unwrap_or_default(),
         };
         if title.is_empty() {
-            ui.add_space(20.0);
             let text = match (self.tag.words.counts.as_ref().map(|c| &c.1), place) {
                 (None, _) => "Counting the keywords\u{2026}",
                 (Some(c), Place::Words) if c.own.is_empty() => "No photo has a keyword of yours yet. Pick photos in Choose and type words under Details, or start with Photos without any.",
                 (Some(c), Place::Automatic) if c.automatic.is_empty() => "No words were found by looking at the photos. The guide says how automatic keywords are set up.",
-                _ => "Click a word to see its photos. Ctrl-click several to join them into one.",
+                _ => return self.word_list(ui),
             };
-            let text = if cfg!(target_os = "macos") { text.replace("Ctrl", "Cmd") } else { text.to_owned() };
+            ui.add_space(20.0);
             ui.add(egui::Label::new(ui::dim(text, 13.0)).wrap(true));
             return;
+        }
+        if !ui.ctx().wants_keyboard_input() && self.tag.question.is_none() && !self.export_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.tag.words.picked.is_empty() {
+                self.tag.words.close();
+            }
+            self.tag.words.picked.clear();
         }
         self.word_head(ui, &title);
         let looking = self.tag.words.photos_job.is_some();
@@ -250,9 +285,6 @@ impl App {
         if !ui.ctx().wants_keyboard_input() && self.tag.question.is_none() && !self.export_open {
             if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
                 self.tag.words.picked = self.tag.words.photos.iter().cloned().collect();
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.tag.words.picked.clear();
             }
         }
         let mut click = None;
@@ -317,11 +349,24 @@ impl App {
         ui.add_space(9.0);
         ui.horizontal(|ui| {
             let words = &mut self.tag.words;
-            let wide = (ui.available_width() - 62.0).max(60.0);
-            ui.add(egui::TextEdit::singleline(&mut words.find).id_source("tag_find_word").hint_text("Find a word").desired_width(wide));
+            let wide = (ui.available_width() - 62.0).clamp(60.0, 300.0);
+            ui::search_bar(ui, "tag_find_word", &mut words.find, "Type to find a word", wide);
             let (text, hint) = if words.by_name { ("A \u{2013} Z", "By name. Click for those on the most photos first.") } else { ("Most", "On the most photos first. Click for A to Z.") };
             if ui::button(ui, text, egui::vec2(46.0, 24.0), ui::Look::ghost(), theme::font(11.5), None).on_hover_text(hint).clicked() {
                 words.by_name = !words.by_name;
+            }
+            if !words.find.trim().is_empty() {
+                let all = words.all(place);
+                ui.add_space(8.0);
+                ui.label(ui::dim(format!("{} of {}", thousands(words.list(place).len()), many(all, "word")), 12.0));
+            } else if words.open.is_none() && ui.available_width() > 420.0 {
+                let text = match place {
+                    Place::Words if cfg!(target_os = "macos") => "Click a word to see its photos. Cmd-click several to join them into one.",
+                    Place::Words => "Click a word to see its photos. Ctrl-click several to join them into one.",
+                    _ => "Click a word to see its photos.",
+                };
+                ui.add_space(8.0);
+                ui.label(ui::dim(text, 12.0));
             }
         });
         ui.add_space(6.0);
@@ -329,16 +374,44 @@ impl App {
         if list.is_empty() && !self.tag.words.find.trim().is_empty() {
             ui.label(ui::dim("No such word.", 12.0));
         }
-        egui::ScrollArea::vertical().id_source(("tag_word_list", place == Place::Automatic)).auto_shrink([false, false]).show_rows(ui, ROW - ui.spacing().item_spacing.y, list.len(), |ui, rows| {
-            for (word, count) in &list[rows] {
-                let on = self.tag.words.chosen.contains(word);
-                if rooms::list_row(ui, word, &thousands(*count), on).clicked() {
-                    // (Only your own words are joined.)
-                    let add = place == Place::Words && ui.input(|i| i.modifiers.command);
-                    self.tag.words.choose(word, add);
+        let across = columns(ui.available_width());
+        let mut area = egui::ScrollArea::vertical().id_source(("tag_word_list", place == Place::Automatic)).auto_shrink([false, false]);
+        if std::mem::take(&mut self.tag.words.reveal) {
+            let at = self.tag.words.open.as_ref().and_then(|w| list.iter().position(|(x, _)| x == w)).unwrap_or(0);
+            area = area.vertical_scroll_offset(((at / across) as f32 - 1.0).max(0.0) * ROW);
+        }
+        area.show_rows(ui, ROW - ui.spacing().item_spacing.y, list.len().div_ceil(across), |ui, rows| {
+            let wide = (ui.available_width() - 4.0 + GAP) / across as f32 - GAP;
+            for row in rows {
+                let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW - ui.spacing().item_spacing.y), egui::Sense::hover());
+                for (column, (word, count)) in list.iter().skip(row * across).take(across).enumerate() {
+                    let rect = egui::Rect::from_min_size(line.min + egui::vec2(column as f32 * (wide + GAP), 0.0), egui::vec2(wide, line.height()));
+                    if self.word_cell(ui, rect, word, *count).clicked() {
+                        // (Only your own words are joined.)
+                        let add = place == Place::Words && ui.input(|i| i.modifiers.command);
+                        self.tag.words.choose(word, add);
+                    }
                 }
             }
         });
+    }
+
+    /// One word in the list, with its number right after it: the columns stand close together.
+    fn word_cell(&self, ui: &mut egui::Ui, rect: egui::Rect, word: &str, count: usize) -> egui::Response {
+        let response = ui.interact(rect, ui.id().with(("tag-word", word)), egui::Sense::click());
+        let on = self.tag.words.chosen.contains(word);
+        if on || response.hovered() {
+            ui.painter().rect_filled(rect, 4.0, if on { theme::SELECTED } else { theme::ELEVATED });
+        }
+        let count = ui.painter().layout_no_wrap(thousands(count), theme::font(11.5), theme::TEXT_HEADER);
+        let color = if on { theme::TEXT_BRIGHT } else { theme::TEXT };
+        let mut job = egui::text::LayoutJob::simple_singleline(word.to_owned(), theme::font(12.5), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - count.size().x - 23.0);
+        let text = ui.fonts(|f| f.layout_job(job));
+        let (cut, end) = (text.elided, rect.left() + 8.0 + text.size().x);
+        ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0), text, color);
+        ui.painter().galley(egui::pos2(end + 7.0, rect.center().y - count.size().y / 2.0), count, theme::TEXT_HEADER);
+        if cut { response.on_hover_text(word) } else { response }
     }
 
     /// The word shown, and what can be done with it everywhere.
@@ -347,11 +420,14 @@ impl App {
         let chosen: Vec<String> = self.tag.words.chosen.iter().cloned().collect();
         let several = chosen.len() > 1;
         let free = self.tag.words.job.is_none() && self.tag.words.take_off.is_none();
-        let mut ask = None;
+        let (mut ask, mut close) = (None, false);
         ui.add_space(9.0);
         ui.horizontal_wrapped(|ui| {
             ui.set_row_height(26.0);
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 5.0);
+            if place != Place::Without && ui::button(ui, "\u{2039} All words", egui::vec2(0.0, 26.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Close this word (Esc)").clicked() {
+                close = true;
+            }
             let heading = if several { format!("{} words", chosen.len()) } else { title.to_owned() };
             ui.label(egui::RichText::new(heading).font(theme::bold(16.0)).color(theme::TEXT_BRIGHT)).on_hover_text(chosen.join(", "));
             let photos = many(self.tag.words.photos.len(), "photo");
@@ -393,6 +469,9 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        if close {
+            self.tag.words.close();
+        }
         if let Some(ask) = ask {
             self.tag_do(ask, ui.ctx());
         }
@@ -453,6 +532,11 @@ mod tests {
         assert_eq!(names("", false), ["snow", "Xmas", "beach"]);
         assert_eq!(names("", true), ["beach", "snow", "Xmas"], "capitals make no difference");
         assert_eq!(names("XM", false), ["Xmas"]);
+    }
+
+    #[test]
+    fn words_stand_in_as_many_columns_as_fit() {
+        assert_eq!([90.0, 183.0, 354.0, 1080.0].map(columns), [1, 1, 2, 6]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ covers everything the app does, in the order you would use it.
 2. [The window](#2-the-window)
    - [When Develop server helps](#when-develop-server-helps) · [Your phone without a file server](#your-phone-without-a-file-server)
 3. [Finding and organizing photos](#3-finding-and-organizing-photos)
-   - [The photos in Choose](#the-photos-in-choose) · [Picked photos](#picked-photos) · [Search](#search) · [Camera details](#camera-details) · [Keywords](#keywords)
+   - [The photos in Choose](#the-photos-in-choose) · [Picked photos](#picked-photos) · [Search](#search) · [Camera details](#camera-details) · [Keywords](#keywords) · [Keywords everywhere](#keywords-everywhere)
      · [The library](#the-library) · [Sharing a library](#sharing-a-library) · [People](#people)
      · [Moving a folder](#moving-a-folder)
 4. [Looking at a photo](#4-looking-at-a-photo)
@@ -518,9 +518,11 @@ Develop server and the phone app must all be up to date.
 
 In the **Tag** room, under **Keywords** at the left, are all the words in your library with how many photos have them:
 
-- **Your words:** click one to see its photos. **Rename…** changes the word on every photo that has it; if you
-  already use the new word, the two become one. **Ctrl-click** several and **Join into one word…** to make them one. **Remove
-  everywhere…** takes a word off all photos.
+- **Your words** fill the window in columns, those on the most photos first; click **Most** for A to Z. Type in the
+  search bar above them, and only the words with those letters are left; **×** brings the others back. Click a
+  word to see its photos below; drag the line between them to make room for either, and **‹ All words** (or Esc) goes back.
+  **Rename…** changes the word on every photo that has it; if you already use the new word, the two become one.
+  **Ctrl-click** several and **Join into one word…** to make them one. **Remove everywhere…** takes a word off all photos.
 - **Found automatically:** the [automatic keywords](#automatic-keywords). **Make it mine** puts the word on those
   photos as your own keyword. **Take off everywhere…** takes a wrong one off all of them for good; this can't be undone.
 - **Photos without any:** photos you gave no keyword to.
@@ -758,7 +760,7 @@ Opening someone fills the middle of Tag with that person:
 - **To check (N):** Develop compares each of the person's faces with their photos from other
   days and with everyone else you have named, and lists the doubtful ones, most doubtful first:
   faces that look about as much like someone else (a brother or sister, a cousin), or not much
-  like this person at all. Each card says who else it looks like ("Erin Cruz?"), or "unlike".
+  like this person at all. Each card says who else it looks like ("Anna Reed?"), or "unlike".
   Take the wrong ones out, then click **✓ The rest are Talia** to say the faces left are right
   (with some picked, **✓ These N are Talia** confirms just those). Confirmed faces don't come up
   to check again. The check runs in the background when the page opens ("Checking faces…").
@@ -808,7 +810,7 @@ remove the rating, or use **Rating** in the right-click menu. Ratings are kept i
 ### Quick rating
 
 Quick rating adds a star to photos that pass checks you choose, on top of the stars they already
-have. Right-click a photo (or several selected photos) and choose **Quick rating…**, or right-click
+have. Pick photos in Choose and click **Quick rating…** in the bar under them, or right-click
 a folder under **OTHER FOLDERS** and choose **Quick rating for its photos…**. Choose the checks:
 
 - **Focus**: sharp on the eyes when there is a face, otherwise sharp somewhere in the frame. Bigger
@@ -1309,6 +1311,8 @@ plain wall. In front of people, writing or a busy pattern the result can look wr
 Everything happens on your computer; the photo isn't sent anywhere, and its file is never changed. Copying settings to
 other photos leaves removals out.
 
+Develop 0.6.8 or earlier shows the photo with everything still in it, and keeps your removals when it saves the photo.
+
 ---
 
 ## 6. Undo, reset, copy and paste
@@ -1318,7 +1322,7 @@ other photos leaves removals out.
   slider drag is one step. In Choose, the keys work only while the open photo can be seen.
 - **Reset** (under the photo): the whole edit back to Develop's defaults: every slider, the profile, white balance (as
   shot), crop and angle, perspective (Transform), tone curve, color mixer, black and white,
-  sharpening, lens correction, masks and retouching. Undo brings it back. Versions and the rating are kept.
+  sharpening, lens correction, masks, retouching and what you removed with Remove. Undo brings it back. Versions and the rating are kept.
 - **Copy and paste settings:** **Ctrl+C** copies the open photo's settings (also from the
   right-click menu); **Ctrl+V** pastes them onto the open photo, or onto every selected photo.
   Pasting onto photos that are not open keeps each photo's own crop, rotation and perspective. Copying also

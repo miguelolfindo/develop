@@ -274,7 +274,7 @@ impl App {
             ui.set_row_height(26.0);
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 5.0);
             if people {
-                ui.add(egui::TextEdit::singleline(&mut self.tag.find).id_source("tag_find").hint_text("Find a person").desired_width(170.0));
+                ui::search_bar(ui, "tag_find", &mut self.tag.find, "Find a person", 200.0);
             }
             let now = self.tag.sort_now();
             let mut to = now;

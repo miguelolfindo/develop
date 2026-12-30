@@ -1,3 +1,62 @@
+## Develop 0.7.0
+
+Develop now has three rooms: Choose for finding and picking photos, Edit for working on one, and Tag for the
+people and keywords in them. You can also remove things from a photo. Update both Develop and Develop server.
+
+
+### New
+- **Three rooms.** **Choose** shows your folders and photos, **Edit** one photo with its tools, and **Tag** the
+  people and keywords. Switch at the top left, or press **G** for Choose and Edit and **T** for Tag. Double-click a photo to edit it.
+- **Tag: people and faces.** The people you named are kept apart from the faces without a name. See faces as tiles,
+  as a list or one at a time, and sort them or arrange them by folder, year, look-alikes or whom they are often seen
+  with. Name several at once, or answer "Anna? Yes / No".
+- **Set strangers aside,** one by one or everyone seen only at one event. Nothing is deleted, and you can bring them back.
+- **Check everyone.** Develop looks through all the people you named for faces that may be someone else's.
+- **Keywords on all photos at once.** Rename a keyword, join several into one, or remove one everywhere. You can also see
+  the photos without any, and make a keyword Develop found your own.
+- **Undo in Tag** (Ctrl+Z, Cmd+Z on a Mac) takes back names, strangers set aside, and changes to your own keywords.
+- **Remove,** in Edit: paint over a pole, a sign or somebody in the background, and Develop fills the place. It happens
+  on your computer; the photo isn't sent anywhere and its file is never changed. **Put back** shows what was there again.
+- **One installation for everyone on a Windows computer.** The installer asks who will use Develop: just you, or every
+  account.
+
+
+### Changed
+- **The tools are in one column** at the right of Edit, one open at a time, with the histogram always in view above it.
+- **What you can do with the picked photos** is in a bar under them in Choose: stars, Quick rating, Looks, Export and more.
+- **People have moved** from the list at the left to **Tag**. Long lists of faces no longer push your folders out of reach.
+- **In Choose, keys work only on photos you can see,** and undo only while the open photo is in sight.
+- **American spelling** everywhere, and buttons that are on are easier to read.
+
+
+### Fixed
+- **Develop no longer freezes when you name someone** in a very large library.
+- **No more long freeze with a shared library** when its list of changes starts again. In a very large library it could last up to an hour.
+- **Photos on a drive that is off** keep their dates and keywords in the library until the drive is back.
+- **A shared library folder stays shared when you move it,** and no empty folder is left behind.
+- **In small windows,** Export and the sliders stay in reach.
+- **Quick rating's window stays open** after a quick tap on a touchpad. It could go straight to the top bar.
+
+
+### Good to know
+- **Update Develop on every computer, and Develop server.** An older one keeps working, without the new parts.
+- **Develop 0.6.8 or earlier shows a photo with the things you removed still in it.** It keeps your removals when it saves the photo.
+- **What Remove fills in is made up,** not what was really there. Check it at 100%, above all in front of people, writing or a busy pattern.
+- **Remove keeps its files in a hidden folder,** `.develop-fills`, at the top of your library folder. Move and back it up with your photos.
+- **To change to one installation for everyone,** run the installer from the releases page; the update inside Develop
+  keeps things as they are. An administrator has to approve it, and each update after that.
+
+
+### Installing
+- **Windows:** run `develop_0.7.0_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files. If Develop's icon is by the clock, see
+  "Uninstall" in the user guide before removing Develop.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.7.0_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.7.0/server/docker/SETUP.md).
+
+
 ## Develop 0.6.8
 
 Lighten and darken parts of a photo with the new Dodge and Burn, change a sky with a gradient, and have photos

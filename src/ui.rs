@@ -401,6 +401,37 @@ pub fn button(ui: &mut Ui, text: &str, size: Vec2, look: Look, font: egui::FontI
 }
 
 /// A square button holding one vector icon.
+/// A search bar over a list, which gets shorter with every letter typed: a framed field with a
+/// magnifying glass, and × to empty it.
+pub fn search_bar(ui: &mut Ui, id: &str, text: &mut String, hint: &str, width: f32) -> Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
+    let id = ui.id().with(id);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let line = if focused { theme::TEAL } else { theme::FADED };
+    ui.painter().rect(rect, 5.0, theme::WELL, Stroke::new(1.0_f32, line));
+    let glass = rect.left_center() + Vec2::new(13.0, -1.0);
+    let stroke = Stroke::new(1.5_f32, theme::TEXT_HEADER);
+    ui.painter().circle_stroke(glass, 4.2, stroke);
+    ui.painter().line_segment([glass + Vec2::splat(3.0), glass + Vec2::splat(6.8)], stroke);
+    let mut inner = rect;
+    inner.min.x += 25.0;
+    inner.max.x -= 24.0;
+    let mut field = ui.child_ui(inner, egui::Layout::left_to_right(egui::Align::Center));
+    let hint = egui::RichText::new(hint).color(theme::TEXT_HEADER);
+    let response = field.add(egui::TextEdit::singleline(text).id(id).hint_text(hint).frame(false).desired_width(inner.width()));
+    if !text.is_empty() {
+        let at = Rect::from_center_size(rect.right_center() - Vec2::new(13.0, 0.0), Vec2::splat(20.0));
+        let clear = ui.interact(at, id.with("clear"), Sense::click()).on_hover_text("Show all again");
+        let color = if clear.hovered() { theme::TEXT_BRIGHT } else { theme::TEXT_HEADER };
+        ui.painter().text(at.center(), egui::Align2::CENTER_CENTER, "×", theme::font(15.0), color);
+        if clear.clicked() {
+            text.clear();
+            response.request_focus();
+        }
+    }
+    response
+}
+
 pub fn icon_button(ui: &mut Ui, icon: Icon, side: f32, look: Look) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let fill = if response.hovered() { look.hover_fill } else { look.fill };

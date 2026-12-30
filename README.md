@@ -26,7 +26,7 @@ the original is never changed.
 **What it does well:** fast global editing (every adjustment runs on the GPU), one-click Auto looks, familiar
 Tone, Presence and Color sliders, a tone curve and color mixer, a white balance eyedropper,
 noise reduction for every photo plus AI denoise for raw files, lens corrections, crop and straighten, spot healing and cloning (circles or
-painted strokes), black & white, develop presets, saved versions of an edit, undo and redo,
+painted strokes), removing things from a photo, black & white, develop presets, saved versions of an edit, undo and redo,
 copying settings between photos, ratings and filters, keywords (with suggestions from what is
 in each photo), face recognition, search across a library of folders (including by
 description), a library shared between computers (a PC and a Mac, say), moving folders safely
@@ -43,8 +43,6 @@ photo service. See [more examples](docs/USER-GUIDE.md#when-develop-server-helps)
 - A full catalog: no collections, smart collections, map or import; the library is a list of
   folders, and keywords and names live in each photo's `.dvlp` file.
 - AI subject and sky selection for masks.
-- Content-aware fill and AI object removal: retouching copies from a source you can
-  move (heal or clone), it does not invent content.
 - A color grading panel and per-channel (red, green, blue) curves.
 - HDR and panorama merge, printing, mobile apps and cloud sync.
 
@@ -162,7 +160,7 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
 - **Filmstrip** with ratings, sorting and filtering, a photo's saved versions grouped with it,
   **histogram and scopes**, **before/after split** (against the original or any saved version),
   and clipping warnings.
-- **Quick rating:** right-click photos or a folder, choose the checks that matter (in focus, well
+- **Quick rating:** pick photos (or right-click a folder), choose the checks that matter (in focus, well
   exposed, eyes open, best of the burst, nobody cut off) and how strict, and each check a photo
   passes adds one star on top of your own (5 at most), shown in teal. Each check counts once per
   photo, and Undo or **Remove Quick rating stars** takes off only those stars. It runs in the

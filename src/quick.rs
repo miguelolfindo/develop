@@ -844,6 +844,9 @@ pub struct Window {
     progress: Arc<Mutex<Progress>>,
     /// Folded into the top bar while it looks at the photos (see `top_bar`).
     pub folded: bool,
+    /// Just opened: a quick tap can press and let go in one frame, and that press isn't one
+    /// outside the window.
+    new: bool,
 }
 
 /// Ticks and strictness, kept between runs while Develop is open.
@@ -868,7 +871,7 @@ pub enum Asked {
 impl Window {
     pub fn open(photos: Vec<PathBuf>, ctx: &egui::Context) -> Window {
         let progress = start(photos.clone(), ctx.clone());
-        Window { photos, progress, folded: false }
+        Window { photos, progress, folded: false, new: true }
     }
 
     /// For the top bar while folded: what it says, and whether looking is finished.
@@ -891,6 +894,7 @@ impl Window {
             }
             return None;
         }
+        let new = std::mem::take(&mut self.new);
         let mut asked = None;
         let mut fold = false;
         let title = if self.photos.len() == 1 { "Quick rating".to_owned() } else { format!("Quick rating: {} photos", self.photos.len()) };
@@ -968,7 +972,7 @@ impl Window {
         // A click elsewhere in the app while it looks: out of the way, into the top bar.
         if let Some(rect) = shown.map(|s| s.response.rect) {
             let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));
-            if outside && !p.finished {
+            if outside && !new && !p.finished {
                 fold = true;
             }
         }

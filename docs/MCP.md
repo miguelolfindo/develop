@@ -412,6 +412,7 @@ brought inside it.
 `get_settings` also reports `retouch_spots` (how many heal and clone spots the photo has),
 `masks` (the names of the photo's masks: sliders for parts of the photo, painted or drawn as a
 gradient or round area, Dodge and Burn included) and `ai_denoise`. Those, healing and masks themselves, are changed in the app.
+So is **Remove**, which takes things out of a photo; `get_settings` doesn't report it.
 So are the **Auto** looks (Neutral, Portrait, Punchy, De-log): they set the same tone, white balance,
 color and detail sliders listed here (and AI denoise on a noisy raw), so their values show up in `get_settings`.
 De-log can also add a tone curve, which is changed in the app.
