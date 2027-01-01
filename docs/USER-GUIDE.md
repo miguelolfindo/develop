@@ -8,7 +8,7 @@ covers everything the app does, in the order you would use it.
 
 1. [Installing and updating](#1-installing-and-updating)
 2. [The window](#2-the-window)
-   - [When Develop server helps](#when-develop-server-helps) · [Your phone without a file server](#your-phone-without-a-file-server)
+   - [A large display, or two](#a-large-display-or-two) · [When Develop server helps](#when-develop-server-helps) · [Your phone without a file server](#your-phone-without-a-file-server)
 3. [Finding and organizing photos](#3-finding-and-organizing-photos)
    - [The photos in Choose](#the-photos-in-choose) · [Picked photos](#picked-photos) · [Search](#search) · [Camera details](#camera-details) · [Keywords](#keywords) · [Keywords everywhere](#keywords-everywhere)
      · [The library](#the-library) · [Sharing a library](#sharing-a-library) · [People](#people)
@@ -182,6 +182,39 @@ Develop remembers which are open for next time. In Adjust, one group is open at 
 opening another closes it.
 Double-clicking a slider's name puts it back to its default. The hint line "Double-click label to
 reset • Drag canvas to pan" goes away by itself once you have done both a few times.
+
+### A large display, or two
+
+Click **Displays** at the top right (in a narrow window, its icon with two screens) and choose how the rooms show:
+
+- **One room at a time:** Choose, Edit or Tag fills the window. This is how Develop starts.
+- **Side by side:** your photos at the left and Edit at the right, in one window. Drag the line between them to
+  give either more room.
+- **Two windows:** Choose in a window of its own, and Edit in the other.
+
+With both showing, **click a photo in Choose and it opens in Edit**. **Tag** takes the place of Choose, and Edit
+stays. The photos beside Edit replace its filmstrip and **One photo**.
+
+**What stars, Export and the other keys are for** depends on where you clicked last. In Choose they are for all the
+photos you picked, in Edit only for the photo you're editing.
+
+**Side by side needs a large display.** The window has to fill the display (maximized or full screen), and there
+must be room for both: a display 1920 pixels wide is enough at 100% scaling, not at 125%. Larger buttons and text in
+Settings need more room too. When it can't be used, the menu says why. If you chose it and then make the window
+smaller, one room shows until the window fills the display again.
+
+**Two windows:**
+
+- The first time, the Choose window opens on your other display if you have one. Move either window where you
+  like: both come back there the next time.
+- **If you unplug a display,** Develop goes on in one window on the display that is left. Plug it in again and both
+  windows go back to where they were. To have two windows on the one display meanwhile, click **Two windows** again.
+- **Close the Choose window** to go back to one room at a time. Closing the window with Edit closes Develop.
+- On Windows, minimizing Edit takes Choose along, and bringing it back brings back both. Choose can be minimized by
+  itself.
+- The keys for the tools, such as **R** for Crop, also work from Choose: Edit comes forward with the tool open.
+  They do nothing in Tag.
+- Questions and the Export window open in the window you're using.
 
 ### Settings
 
@@ -940,6 +973,9 @@ While a version is being edited, a line above every tool says which one.
 - **Update:** replaces the version with the current edit.
 - **×:** deletes the version.
 
+Each version has its own AI Denoise setting. When a version's differs from what you see, the photo opens again,
+which takes a moment.
+
 Versions are kept in the photo's `.dvlp` file, so they travel with it, and appear in the
 [filmstrip](#filmstrip), where right-clicking a version's card exports it or copies and pastes its
 settings. When the same photo was given stars in two places, the last change counts. A version edited
@@ -1136,6 +1172,9 @@ raise **Orange** for brighter skin or sand, raise **Green** and **Yellow** for l
   noise, not the color.
   - **Amount** (100 by default, shown while AI Denoise is on): lower keeps some of the grain. The photo
     opens again when you let go of the slider.
+  - The switch stays as you set it. *Applied once the full photo has loaded* means that you are looking at the server's
+    smaller copy while the raw loads. *Not applied: it could not run on this photo* means that the picture is
+    without it, also when you export; point at the line for the reason.
 - **Sharpening:** amount (0-150; 40 by default for raw files).
 - **Radius:** the size of the detail sharpened (0.5-3 pixels).
 - **Detail:** how much fine detail is sharpened (0-100).
@@ -1338,6 +1377,16 @@ of the dialog and choose where to save. With several photos selected, each is ex
 own settings into a folder you choose, with a progress bar. When it is finished, Develop says so;
 **Show in folder** opens that folder, with the exported photo selected.
 
+**If some photos couldn't be exported,** that window lists them, each with the reason; point at one for the details. It stays until
+you close it. **Try these again** exports only those, to the same folder.
+
+**Your photos are safe.** An export never writes over the photo it is made from. If you choose that name and folder, Develop
+says so and makes nothing. A JPEG, PNG or TIFF you exported before is replaced only once the new one is complete, so
+a full disk doesn't spoil it.
+
+**Closing Develop during an export** finishes the export first: a line says *Develop closes when this is done*.
+If something went wrong, Develop stays open and shows what. Close it a second time to stop at once.
+
 **On a person's page**, in Tag, pick photos (click, Ctrl-click, Shift-click or **Select
 all**) and press **Ctrl+E** to export those. Or right-click one of them
 and choose **Export N photos…**, which goes straight to choosing the folder and uses your last
@@ -1416,6 +1465,10 @@ another name beside the photo (`DSC01234.ARW.dvlp.unreadable`), saves your edit 
 photo. Through Develop server, a phone is told that the edit file can't be read, and an edit it already saved for
 that photo waits on the computer until the file can be read again.
 
+**When a drive is out of reach for a moment,** Develop keeps the edits it knows and tries the folder again every few
+seconds. If you give stars or keywords to a photo whose edit file couldn't be read, they are added to what is in the
+file. Edits from a phone wait until the photo's folder is back.
+
 **What Remove filled in** is a small file of its own for each place. For a photo in your
 [library](#the-library) they are in a hidden folder, `.develop-fills`, at the top of the library folder, so your other
 computers and Develop server find them too; for other photos they are in the settings folder. Move or back up that hidden
@@ -1443,7 +1496,7 @@ on a Mac.
 | `groups-sorted.txt` | Notes that the unnamed groups have been sorted, so it is done only once |
 | `photo-settings.tsv` | Edits for photos in folders that cannot be written to |
 | `update-skip.txt` | A version you chose to skip |
-| `layout.tsv` | Panel sizes, the room, which panels show, and the thumbnail size in Choose |
+| `layout.tsv` | Panel sizes, the room, which panels show, what you chose under Displays and where the windows were, and the thumbnail size in Choose |
 | `sections.tsv` | Which sections you closed (the others are open) |
 | `library.txt` | The library's folders |
 | `library.db` | What Develop knows about each library photo, for searching (up to 0.6.5: `library-index.tsv`) |
@@ -1495,11 +1548,12 @@ Setup for each AI app, every tool and setting, good practice and privacy notes a
 
 ## 11. Keyboard and mouse
 
-Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
+Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard. In
+[two windows](#a-large-display-or-two), the keys for the tools also work from Choose, and do nothing in Tag.
 
 | Key | Action |
 |---|---|
-| G | Choose / Edit |
+| G | Choose / Edit (from Tag: Choose). With both showing, the keys go to the other one |
 | T | Tag: who and what is in the photos |
 | Ctrl+O | Open a file |
 | ← / → | Previous / next photo in the filmstrip |
@@ -1509,7 +1563,7 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Ctrl+Z | Undo (in Tag: the last thing done there) |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |
 | Ctrl+E | Export |
-| Space | In Choose: one photo, large / all of them |
+| Space | In Choose: one photo, large / all of them (not with Edit beside it) |
 | R | Crop and straighten on / off |
 | Enter | Finish cropping |
 | W | White balance eyedropper (Esc cancels) |
@@ -1543,6 +1597,8 @@ Ctrl means Cmd on a Mac. Keys work when no text box has the keyboard.
 | Right-click a folder | Add to / Remove from Library, Move to… |
 | Ctrl-click / Shift-click in Choose, the filmstrip or Tag | Add to the selection / select a range |
 | Double-click a photo in Choose or on a person's page | Open it in Edit |
+| Click a photo in Choose, with Edit showing too | Open it in Edit |
+| Drag the line between the photos and Edit (Side by side) | Give either more room |
 | Drag photos from a person's page onto someone at the left | Move them to that person |
 | Drag panel edges, the filmstrip's top edge | Resize them |
 
@@ -1598,6 +1654,8 @@ Other `--name value` options set sliders for testing.
   own way. Try another **Profile**.
 - **AI Denoise is grayed out.** It works on camera raw files and phone DNGs, not on JPEG, PNG,
   TIFF or HEIC. If it says the model files were not found, reinstall Develop.
+- **Side by side is gray under Displays.** Make the window fill the display. If it still is, the display is too
+  narrow for both: see [A large display, or two](#a-large-display-or-two).
 - **Ctrl+V does nothing.** Copy the settings with Ctrl+C in Develop first (that also puts text on
   the clipboard Ctrl+V needs), or use the right-click menu.
 - **Edits did not follow a copied photo.** Copy its `.dvlp` file along with it.

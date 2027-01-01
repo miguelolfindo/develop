@@ -1,3 +1,56 @@
+## Develop 0.7.1
+
+Use Develop on two displays, or see your photos beside the one you're editing on a large display. This version also
+fixes several ways an edit or an export could be lost, so please update.
+
+
+### New
+- **Displays,** a button at the top right of Edit, with three ways to work:
+  - **One room at a time,** as before.
+  - **Side by side:** your photos at the left and Edit at the right, in one window. For a large display: the window
+    has to fill it, and the choice is gray when there isn't enough room.
+  - **Two windows:** Choose or Tag in a window of its own, on your second display. Click a photo there and it opens in
+    Edit on the other one. Both windows come back where you left them. If you unplug a display, Develop goes on in one window
+    until the display is back.
+
+
+### Fixed
+- **A version's settings could replace the photo's main edit.** It could happen when you were editing a saved version and then
+  opened another photo, or switched AI Denoise. **If you use versions, check the main edit of those photos.**
+  This version stops it from happening, but can't bring back a main edit that was replaced.
+- **Exporting several photos could export only the open one.** This happened with raw photos that Develop server had made small copies of.
+- **Photos that couldn't be exported are listed, with the reason,** in a window that stays until you close it.
+  Before, it could be gone before you read it. **Try these again** exports only those.
+- **AI Denoise stays as you set it.** It could switch itself off when you left a photo before it was ready, or when it couldn't
+  run. Develop now says when it couldn't run on a photo.
+- **Each version keeps its own AI Denoise setting.**
+- **An edit file that couldn't be read for a moment,** on a busy network drive for example, could be replaced the next time you gave that photo
+  stars or a keyword, and its edit was lost. Develop now keeps what is in the file, and reads it again by itself.
+- **Edits from your phone wait** while the photo's drive is off or out of reach. Before, they were dropped on that computer.
+- **An export never writes over the photo itself,** also when the names differ only in capital letters.
+- **A full disk is reported** when you export, and an export that fails no longer leaves half a file, or spoils one you made before.
+- **Closing Develop during an export** finishes the export first, then closes.
+- **Shorter pauses** when many edits in the open folder change at once outside Develop.
+
+
+### Good to know
+- **The display layouts haven't been tried on a Mac yet.** If something looks wrong there, choose **One room at a time**.
+- **The window after an export doesn't say when AI Denoise couldn't run on a photo.** You see that in Edit, under
+  **Detail**.
+- **Update Develop on every computer.** Develop server 0.7.1 has nothing new: if yours is 0.7.0, updating it can
+  wait. If it is older, update it for what 0.7.0 brought.
+
+
+### Installing
+- **Windows:** run `develop_0.7.1_x64-setup.exe`, or update from inside Develop. It installs over an
+  earlier version and keeps your settings, library and sidecar files. If Develop's icon is by the clock, see
+  "Uninstall" in the user guide before removing Develop.
+- **macOS (Apple silicon, macOS 13.4 or later):** `Develop_0.7.1_aarch64.dmg`. The first time, follow
+  the macOS steps under 0.6.0 below (the app is unsigned).
+- **Develop server:** see "Updating" in the
+  [setup notes](https://github.com/miguelolfindo/develop/blob/v0.7.1/server/docker/SETUP.md).
+
+
 ## Develop 0.7.0
 
 Develop now has three rooms: Choose for finding and picking photos, Edit for working on one, and Tag for the

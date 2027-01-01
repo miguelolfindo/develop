@@ -30,7 +30,7 @@ painted strokes), removing things from a photo, black & white, develop presets, 
 copying settings between photos, ratings and filters, keywords (with suggestions from what is
 in each photo), face recognition, search across a library of folders (including by
 description), a library shared between computers (a PC and a Mac, say), moving folders safely
-with the library following them, exporting one photo or a whole selection to JPEG, PNG or TIFF, and an MCP server so
+with the library following them, exporting one photo or a whole selection to JPEG, PNG or TIFF, working on two displays, and an MCP server so
 AI assistants can help with your work.
 
 **When you're away from your desk:** your photos are at home, and you often aren't. **Develop
@@ -57,6 +57,8 @@ also connect an AI assistant of your own through the [MCP server](#ai-assistants
   X-Trans), ORF, ORI, PEF, SRW, IIQ, 3FR, FFF, DCR, DCS, KDC, MEF, MOS, MRW, ERF, X3F, ARI,
   QTK, RAW and DNG, plus JPEG, PNG, TIFF and HEIC. See [Cameras](#cameras) for which ones
   are tested most.
+- **One display or two:** one room at a time; your photos and Edit side by side on a large display; or Choose in a
+  window of its own on a second display.
 - **Editing tools,** in the Edit room:
   - **Presets:** save the current look as a preset (optionally with its white balance), and
     apply a preset to the open photo or to every picked photo with one click. A preset
