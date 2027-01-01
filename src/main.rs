@@ -14,6 +14,7 @@ use develop_engine::crop;
 mod cull;
 use develop_engine::dcp;
 use develop_engine::denoise;
+mod displays;
 mod explorer;
 mod export;
 mod faces;
@@ -1404,6 +1405,8 @@ struct App {
     /// The room that shows (see rooms.rs); what the Tag room shows (see tag.rs); in Choose, one
     /// photo large in place of the thumbnails, and the details in a narrow window.
     room: rooms::Room,
+    /// Two rooms at once, side by side or in two windows (see displays.rs).
+    displays: displays::State,
     tag: tag::Tag,
     one_photo: bool,
     details_narrow: bool,
@@ -1825,6 +1828,7 @@ impl App {
             show_left: true,
             show_right: true,
             room: rooms::Room::Edit,
+            displays: displays::State::default(),
             tag: tag::Tag::new(&settings::TAG_FIRST),
             one_photo: false,
             details_narrow: false,
@@ -2192,7 +2196,7 @@ impl App {
                             self.library.save_progress();
                             self.store.flush(true);
                             self.quit_ok = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                         }
                         Err(message) => {
                             self.update_status = Some(message);
@@ -4179,7 +4183,7 @@ impl App {
             self.export_popup = Some(result.into());
         }
         if self.quit_after_export {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
     }
 
@@ -4193,7 +4197,7 @@ impl App {
         match &self.loaded {
             // (In Tag the open photo is out of sight.)
             _ if self.tagging() => Vec::new(),
-            Some(loaded) => self.filmstrip.targets(Some(&loaded.path)),
+            Some(_) => self.at_hand(),
             None => Vec::new(),
         }
     }
@@ -4314,7 +4318,7 @@ impl App {
                         self.error = Some(format!("Auto could not open: {}", batch.failed.iter().map(|(p, _)| name_of(p)).collect::<Vec<_>>().join(", ")));
                     }
                     if batch.quit {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                     } else if let Some(back) = batch.return_to.filter(|p| open.as_ref() != Some(p)) {
                         self.load_photo(back, ctx);
                     } else if open.is_some() && batch.stale == open {
@@ -4335,7 +4339,7 @@ impl App {
                     }
                     self.export_status = Some(if batch.failed.is_empty() { Ok(message) } else { Err(message) });
                     if batch.quit {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                     } else if let Some(back) = batch.return_to.filter(|p| open.as_ref() != Some(p)) {
                         self.load_photo(back, ctx);
                     }
@@ -4346,7 +4350,9 @@ impl App {
             Some(photo) if !batch.exporting => {
                 if open.as_ref() != Some(&photo) || self.stand_in {
                     // It, or its raw, could not be opened.
-                    batch.failed.push((photo, format!("couldn't be opened\n{}", self.error.as_deref().unwrap_or_default())));
+                    // (Said once, in the list at the end.)
+                    let why = self.error.take().unwrap_or_default();
+                    batch.failed.push((photo, format!("couldn't be opened\n{why}")));
                     batch.current = None;
                 } else if self.removals_waiting() {
                     // What was removed is being filled in: in a moment.
@@ -5026,7 +5032,9 @@ impl App {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(message).font(theme::font(12.0)).color(theme::TEXT));
             if !result.failed.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(format!("Not exported: {}", result.failed.len())).font(theme::bold(12.0)).color(theme::TEXT));
+                ui.add_space(2.0);
                 // (About eight lines, so the buttons stay in reach.)
                 egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                     ui.set_min_width(360.0);
@@ -7317,7 +7325,7 @@ impl App {
             // (When something went wrong the window that says so stays.)
             if self.export_popup.as_ref().map_or(true, |r| r.message.is_ok()) {
                 self.export_popup = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
         }
         // Asked to stay when closed (Settings > Phones): only the window goes. What it did for
@@ -7345,7 +7353,7 @@ impl App {
             // Finished while the question was up: nothing left to ask, so close as asked.
             self.quit_asked = false;
             self.quit_ok = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             return;
         };
         let (mut keep, mut quit) = (false, false);
@@ -7379,7 +7387,7 @@ impl App {
             self.store.flush(true);
             self.quit_ok = true;
             self.quit_asked = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
     }
 
@@ -9076,7 +9084,7 @@ impl App {
         let rect = outer.shrink(16.0);
         // Right-click: copy / paste settings and rating, as in the filmstrip.
         if let Some(path) = self.loaded.as_ref().map(|l| l.path.clone()) {
-            let targets = self.filmstrip.targets_for(&path);
+            let targets = if self.split() { vec![path.clone()] } else { self.filmstrip.targets_for(&path) };
             let can_paste = self.clipboard.is_some();
             response.context_menu(|ui| {
                 if let Some(action) = filmstrip::edit_menu(ui, &path, &targets, self.choosing(), true, can_paste, targets.iter().any(|t| self.store.checks(t).stars > 0)) {
@@ -9363,13 +9371,14 @@ impl eframe::App for App {
                     self.library.save_progress();
                     self.store.flush(true);
                     self.quit_ok = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
                 None => {}
             }
         }
         if self.starting.is_some() {
             freeze::step("start-up box");
+            self.displays.put_away();
             self.starting_frame(ctx);
         } else {
             self.frame(ctx);
@@ -9410,7 +9419,7 @@ impl App {
         }
         for h in self.phone_helper.iter().chain(&self.phone_here) {
             h.set_folders(self.library.folders());
-            let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some();
+            let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || self.pressing(ctx) || ctx.dragged_id().is_some();
             h.set_busy(busy);
         }
     }
@@ -9421,7 +9430,7 @@ impl App {
         if !self.remember {
             return;
         }
-        let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || ctx.input(|i| i.pointer.any_down());
+        let busy = self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some() || self.pressing(ctx);
         library::USER_BUSY.store(self.loading.is_some() || self.batch.is_some() || self.export_job.is_some() || self.dng_job.is_some() || self.move_job.is_some(), std::sync::atomic::Ordering::Relaxed);
         if self.sharing.is_some() {
             self.sharing_step(ctx);
@@ -9710,6 +9719,129 @@ impl App {
         });
     }
 
+    /// Keys for the window as a whole, and a photo dropped on it. (Each window has its own.)
+    fn window_keys(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        if let Some(path) = dropped {
+            self.go_to(rooms::Room::Edit);
+            self.start_loading(path, ctx);
+        }
+        let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+        if ctx.input_mut(|i| i.consume_shortcut(&open)) && self.loading.is_none() {
+            self.open_dialog(ctx);
+        }
+        // Undo / redo on the open photo, when it can be seen (text fields keep their own while typing).
+        if !ctx.wants_keyboard_input() && self.loading.is_none() && self.open_photo_in_sight() {
+            let redo_shift = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            let redo_y = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
+            let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
+            if ctx.input_mut(|i| i.consume_shortcut(&redo_shift) || i.consume_shortcut(&redo_y)) {
+                self.step_history(false);
+            } else if ctx.input_mut(|i| i.consume_shortcut(&undo)) {
+                self.step_history(true);
+            }
+        }
+        // Ctrl+, (Cmd+, on a Mac) opens and closes Settings; I shows and hides the photo info.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.toggle_settings();
+        }
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::I) && !i.modifiers.any()) {
+            prefs::set_flag("photo_info", !prefs::flag("photo_info", true));
+        }
+        let export_key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
+        if ctx.input_mut(|i| i.consume_shortcut(&export_key)) && self.loaded.is_some() && (!self.tagging() || !self.export_targets().is_empty()) {
+            self.export_open = true;
+        }
+    }
+
+    /// The keys that open and close Edit's tools. Whether one was pressed.
+    fn tool_openers(&mut self, ctx: &egui::Context) -> bool {
+        use tools_column::Page;
+        let plain = |key| ctx.input(|i| !i.modifiers.any() && i.key_pressed(key));
+        let mut any = false;
+        for (key, page) in [(egui::Key::R, Page::Crop), (egui::Key::E, Page::Remove), (egui::Key::K, Page::Masks), (egui::Key::L, Page::Looks), (egui::Key::V, Page::Versions), (egui::Key::Q, Page::Heal)] {
+            if plain(key) {
+                self.toggle_page(page);
+                any = true;
+            }
+        }
+        // W: white balance eyedropper.
+        if plain(egui::Key::W) {
+            self.set_page(Page::Adjust);
+            self.set_wb_pick(!self.wb_pick);
+            any = true;
+        }
+        any
+    }
+
+    /// Keys for the photos at hand: the arrows, stars, Delete, and copying and pasting settings.
+    fn photo_keys(&mut self, ctx: &egui::Context, current: Option<&Path>) -> Option<filmstrip::Action> {
+        let mut pick = None;
+        if !self.tagging() && pick.is_none() && self.loading.is_none() && !self.export_open && ctx.memory(|m| m.focused().is_none()) {
+            let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) as isize - i.key_pressed(egui::Key::ArrowLeft) as isize);
+            if step != 0 {
+                pick = self.filmstrip.neighbour(current, step, &self.store).map(filmstrip::Action::Open);
+            }
+        }
+        // Keys, when no text box is being typed in: 1-5 rate the selected photos (or the open
+        // one), 0 removes the rating; Ctrl+C / Ctrl+V copy and paste settings.
+        if pick.is_none() && !ctx.wants_keyboard_input() {
+            let open = self.loaded.as_ref().map(|l| l.path.clone());
+            let mut targets = self.at_hand();
+            // In Choose, only what can be seen: not the open photo behind a search. None show in Tag.
+            if self.tagging() || (self.choosing() && !targets.iter().all(|t| self.filmstrip.in_sight(t, &self.store))) {
+                targets.clear();
+            }
+            // Delete is for the heal spot or the mask area selected, when there is one.
+            let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some()) || self.remove.on;
+            pick = ctx.input(|i| {
+                let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
+                if !i.modifiers.any() {
+                    if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)).filter(|_| !targets.is_empty()) {
+                        return Some(filmstrip::Action::Rate(targets.clone(), stars as u8));
+                    }
+                    if i.key_pressed(egui::Key::Delete) && !targets.is_empty() && !selected_on_photo {
+                        return Some(filmstrip::Action::Delete(targets.clone()));
+                    }
+                }
+                let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+                match (&open, copy, paste) {
+                    (Some(path), true, _) => Some(filmstrip::Action::Copy(path.clone())),
+                    (Some(_), _, true) if !targets.is_empty() => Some(filmstrip::Action::Paste(targets.clone())),
+                    _ => None,
+                }
+            });
+        }
+        pick
+    }
+
+    /// Settings, Export and the questions, in the window they belong to.
+    fn small_windows(&mut self, ctx: &egui::Context) {
+        self.update_dialog(ctx);
+        self.export_windows(ctx);
+        if let Some(mut win) = self.settings_win.take() {
+            let backend = match self.render_state.adapter.get_info().backend {
+                wgpu::Backend::Metal => "Metal",
+                wgpu::Backend::Dx12 => "DirectX 12",
+                wgpu::Backend::Vulkan => "Vulkan",
+                wgpu::Backend::Gl => "OpenGL",
+                _ => "the graphics card",
+            };
+            if win.show(ctx, &mut self.ui_size, backend) {
+                self.settings_win = Some(win);
+            }
+        }
+        self.export_window(ctx);
+        self.move_windows(ctx);
+        self.share_windows(ctx);
+        self.upload_windows(ctx);
+        self.quick_windows(ctx);
+        self.sharing_window(ctx);
+        self.delete_window(ctx);
+        self.look_ask_window(ctx);
+    }
+
     fn frame(&mut self, ctx: &egui::Context) {
         freeze::step("frame");
         // DEVELOP_TEST_FREEZE=<seconds>: freeze one frame that long, five seconds in, holding the
@@ -9728,6 +9860,7 @@ impl App {
             }
         }
         self.quit_guard(ctx);
+        self.arrange_displays(ctx);
         self.poll_loader();
         if self.remove.window.is_none() {
             self.remove.window = Some(ctx.clone());
@@ -9749,8 +9882,6 @@ impl App {
         self.sync_removals();
         self.sync_heal();
         self.sync_masks();
-        self.update_dialog(ctx);
-        self.export_windows(ctx);
         // Record finished edits in the open photo's undo history.
         self.track_history(ctx);
         // A version clicked in the filmstrip, once its photo is open and its history has
@@ -9771,26 +9902,7 @@ impl App {
             }
         }
 
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
-        if let Some(path) = dropped {
-            self.go_to(rooms::Room::Edit);
-            self.start_loading(path, ctx);
-        }
-        let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
-        if ctx.input_mut(|i| i.consume_shortcut(&open)) && self.loading.is_none() {
-            self.open_dialog(ctx);
-        }
-        // Undo / redo on the open photo, when it can be seen (text fields keep their own while typing).
-        if !ctx.wants_keyboard_input() && self.loading.is_none() && self.open_photo_in_sight() {
-            let redo_shift = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
-            let redo_y = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
-            let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
-            if ctx.input_mut(|i| i.consume_shortcut(&redo_shift) || i.consume_shortcut(&redo_y)) {
-                self.step_history(false);
-            } else if ctx.input_mut(|i| i.consume_shortcut(&undo)) {
-                self.step_history(true);
-            }
-        }
+        self.window_keys(ctx);
 
         // Filmstrip: the open file's folder. Click a thumbnail, or use the left / right arrow
         // keys (when no slider or text box has the keyboard), to open another photo.
@@ -9926,46 +10038,15 @@ impl App {
             .show_separator_line(false)
             .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12.0, 0.0)))
             .show(ctx, |ui| self.top_bar(ui));
-        self.notes(ctx);
+        if self.windows_here() {
+            self.notes(ctx);
+        }
         // Names and keywords for what is being typed in the search box.
         let typing = self.filmstrip.search_typing().map(str::to_owned);
         self.filmstrip.suggestions = typing.map(|q| self.library.suggest(&q, ctx)).unwrap_or_default();
         freeze::step("filmstrip");
-        if !self.tagging() && pick.is_none() && self.loading.is_none() && !self.export_open && ctx.memory(|m| m.focused().is_none()) {
-            let step = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) as isize - i.key_pressed(egui::Key::ArrowLeft) as isize);
-            if step != 0 {
-                pick = self.filmstrip.neighbour(current.as_deref(), step, &self.store).map(filmstrip::Action::Open);
-            }
-        }
-        // Keys, when no text box is being typed in: 1-5 rate the selected photos (or the open
-        // one), 0 removes the rating; Ctrl+C / Ctrl+V copy and paste settings.
-        if pick.is_none() && !ctx.wants_keyboard_input() {
-            let open = self.loaded.as_ref().map(|l| l.path.clone());
-            let mut targets = self.filmstrip.targets(open.as_deref());
-            // In Choose, only what can be seen: not the open photo behind a search. None show in Tag.
-            if self.tagging() || (self.choosing() && !targets.iter().all(|t| self.filmstrip.in_sight(t, &self.store))) {
-                targets.clear();
-            }
-            // Delete is for the heal spot or the mask area selected, when there is one.
-            let selected_on_photo = (self.spot_tool && self.spot_selected.is_some()) || (self.mask_tool && self.mask_areas.selected.is_some()) || self.remove.on;
-            pick = ctx.input(|i| {
-                let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
-                if !i.modifiers.any() {
-                    if let Some(stars) = digits.iter().position(|&key| i.key_pressed(key)).filter(|_| !targets.is_empty()) {
-                        return Some(filmstrip::Action::Rate(targets.clone(), stars as u8));
-                    }
-                    if i.key_pressed(egui::Key::Delete) && !targets.is_empty() && !selected_on_photo {
-                        return Some(filmstrip::Action::Delete(targets.clone()));
-                    }
-                }
-                let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-                let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
-                match (&open, copy, paste) {
-                    (Some(path), true, _) => Some(filmstrip::Action::Copy(path.clone())),
-                    (Some(_), _, true) if !targets.is_empty() => Some(filmstrip::Action::Paste(targets.clone())),
-                    _ => None,
-                }
-            });
+        if pick.is_none() {
+            pick = self.photo_keys(ctx, current.as_deref());
         }
         if self.batch.is_some() {
             pick = None; // a batch export is switching photos by itself
@@ -9982,62 +10063,31 @@ impl App {
             self.layout.grid = self.room != rooms::Room::Edit;
             self.layout.tag = self.tag.kept();
             self.layout.grid_card = self.filmstrip.grid_card.round();
-            if !ctx.input(|i| i.pointer.any_down()) {
+            if !self.pressing(ctx) {
                 self.layout.save_if_changed();
             }
         }
 
-        // Ctrl+, (Cmd+, on a Mac) opens and closes Settings; I shows and hides the photo info.
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
-            self.toggle_settings();
-        }
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::I) && !i.modifiers.any()) {
-            prefs::set_flag("photo_info", !prefs::flag("photo_info", true));
-        }
-        if let Some(mut win) = self.settings_win.take() {
-            let backend = match self.render_state.adapter.get_info().backend {
-                wgpu::Backend::Metal => "Metal",
-                wgpu::Backend::Dx12 => "DirectX 12",
-                wgpu::Backend::Vulkan => "Vulkan",
-                wgpu::Backend::Gl => "OpenGL",
-                _ => "the graphics card",
-            };
-            if win.show(ctx, &mut self.ui_size, backend) {
-                self.settings_win = Some(win);
-            }
-        }
         // The tools' keys, in the Edit room.
-        if self.loaded.is_some() && self.editing() && !ctx.wants_keyboard_input() {
+        if self.loaded.is_some() && (self.editing() || self.displays.now == displays::Displays::Beside && !self.tagging()) && !ctx.wants_keyboard_input() {
             use tools_column::Page;
             let was = self.page();
-            for (key, page) in [(egui::Key::R, Page::Crop), (egui::Key::E, Page::Remove), (egui::Key::K, Page::Masks), (egui::Key::L, Page::Looks), (egui::Key::V, Page::Versions)] {
-                if ctx.input(|i| !i.modifiers.any() && i.key_pressed(key)) {
-                    self.toggle_page(page);
-                }
-            }
-            // Heal: Q switches the tool on and off, Esc deselects then leaves it, Delete removes
-            // the selected spot, H hides the circles.
-            let (q, esc, delete, h) = ctx.input(|i| {
+            self.tool_openers(ctx);
+            // Heal: Esc deselects then leaves it, Delete removes the selected spot, H hides the
+            // circles.
+            let (esc, delete, h) = ctx.input(|i| {
                 let plain = !i.modifiers.any();
                 (
-                    plain && i.key_pressed(egui::Key::Q),
                     i.key_pressed(egui::Key::Escape),
                     i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
                     plain && i.key_pressed(egui::Key::H),
                 )
             });
-            if q {
-                self.toggle_page(Page::Heal);
-            }
             if esc && matches!(was, Page::Crop | Page::Looks | Page::Versions) && self.page() == was {
                 self.set_page(Page::Adjust);
             }
-            // W: white balance eyedropper; Esc cancels it.
-            let w = ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::W));
-            if w {
-                self.set_page(Page::Adjust);
-                self.set_wb_pick(!self.wb_pick);
-            } else if esc && self.wb_pick {
+            // (Esc cancels the white balance eyedropper.)
+            if esc && self.wb_pick {
                 self.wb_pick = false;
             }
             if self.guide_tool && esc {
@@ -10086,14 +10136,6 @@ impl App {
                 }
             }
         }
-        let export_key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
-        if ctx.input_mut(|i| i.consume_shortcut(&export_key)) && self.loaded.is_some() && (!self.tagging() || !self.export_targets().is_empty()) {
-            self.export_open = true;
-        }
-        self.export_window(ctx);
-        self.move_windows(ctx);
-        self.share_windows(ctx);
-        self.upload_windows(ctx);
         if let (Some(show), Some(path)) = (self.screenshot_show.clone(), self.loaded.as_ref().map(|l| l.path.clone())) {
             self.screenshot_show = None;
             if show.contains("settings") {
@@ -10123,10 +10165,9 @@ impl App {
                 self.delete_test_yes = show.contains("deleteyes");
             }
         }
-        self.quick_windows(ctx);
-        self.sharing_window(ctx);
-        self.delete_window(ctx);
-        self.look_ask_window(ctx);
+        if self.windows_here() {
+            self.small_windows(ctx);
+        }
         self.poll_export(ctx);
         self.advance_batch(ctx);
         if (ctx.zoom_factor() - self.ui_size).abs() > 0.001 && std::env::var_os("DEVELOP_ZOOM").is_none() {
@@ -10138,7 +10179,7 @@ impl App {
                 let _ = std::fs::write(file, format!("{}\n", self.ui_size));
             }
         }
-        if self.remember && !ctx.input(|i| i.pointer.any_down()) {
+        if self.remember && !self.pressing(ctx) {
             self.presets.save_if_changed(&self.export);
         }
 
@@ -10182,7 +10223,7 @@ impl App {
                 let result = self.auto_white_balance(skin_only).map_or_else(|| serde_json::json!({"error": "the photo could not be measured"}), |o| o.to_json());
                 let _ = std::fs::write(&path, result.to_string());
                 if self.pending_export.is_none() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
             }
         }
@@ -10195,7 +10236,7 @@ impl App {
                 self.quit_after_export = true;
                 self.start_export(path, ctx);
                 if self.export_job.is_none() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
             }
         }

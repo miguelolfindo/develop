@@ -1118,7 +1118,7 @@ impl Filmstrip {
     /// The bar above the photos: which photos these are on the left; sorting, the filter and the
     /// thumbnails' size on the right. `list`, `details` and `one` are the panels at the sides
     /// and the large photo, which it switches on and off.
-    pub fn header(&mut self, ui: &mut egui::Ui, current: Option<&Path>, store: &Store, list: &mut bool, details: &mut bool, one: &mut bool) {
+    pub fn header(&mut self, ui: &mut egui::Ui, current: Option<&Path>, store: &Store, list: &mut bool, details: &mut bool, mut one: Option<&mut bool>) {
         use crate::theme;
         use crate::ui::{self, Icon, Look};
         self.read_automatic();
@@ -1150,13 +1150,16 @@ impl Filmstrip {
                 if ui::button(ui, "Details", egui::vec2(0.0, 24.0), look(*details), theme::font(11.5), None).on_hover_text("How the photo was taken, its keywords and the people in it  (])").clicked() {
                     *details = !*details;
                 }
-                if ui::button(ui, "One photo", egui::vec2(0.0, 24.0), look(*one), theme::font(11.5), None).on_hover_text("Look at one photo at a time, large, and go on with the arrow keys  (Space)").clicked() {
-                    *one = !*one;
+                // (Not where the photo shows beside these.)
+                if let Some(one) = &mut one {
+                    if ui::button(ui, "One photo", egui::vec2(0.0, 24.0), look(**one), theme::font(11.5), None).on_hover_text("Look at one photo at a time, large, and go on with the arrow keys  (Space)").clicked() {
+                        **one = !**one;
+                    }
                 }
                 if ui::icon_button(ui, Icon::Refresh, 22.0, Look::ghost()).on_hover_text("Read the folder again").clicked() {
                     self.rescan();
                 }
-                if !*one && wide > 640.0 {
+                if !one.as_ref().is_some_and(|o| **o) && wide > 640.0 {
                     ui.spacing_mut().slider_width = 90.0;
                     ui.scope(|ui| {
                         theme::amber_slider(ui);

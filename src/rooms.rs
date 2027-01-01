@@ -14,6 +14,16 @@ pub enum Room {
     Tag,
 }
 
+/// Which part of the bar at the top: all of it, or that of the photos or of Edit when both show.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bar {
+    Whole,
+    /// Beside Edit, and in the window of its own.
+    Library,
+    LibraryWindow,
+    Photo,
+}
+
 /// Heights of the bar at the top, the bars above and under the photos.
 pub const TOP: f32 = 46.0;
 pub const BAR: f32 = 42.0;
@@ -75,11 +85,14 @@ impl App {
         if self.tagging() {
             return false;
         }
-        self.one_photo || self.loaded.as_ref().is_some_and(|l| self.filmstrip.in_sight(&l.path, &self.store))
+        self.split() || self.one_photo || self.loaded.as_ref().is_some_and(|l| self.filmstrip.in_sight(&l.path, &self.store))
     }
 
     /// Go to `room`. Tools are left as Done leaves them; a person's page stays open in Tag.
     pub fn go_to(&mut self, room: Room) {
+        if self.split() {
+            return self.go_to_split(room);
+        }
         match room {
             Room::Choose | Room::Tag => {
                 self.set_page_quietly(Page::Adjust);
@@ -124,13 +137,15 @@ impl App {
             return;
         }
         if !self.editing() {
-            let (left, right) = ctx.input(|i| (i.key_pressed(egui::Key::OpenBracket), i.key_pressed(egui::Key::CloseBracket)));
+            // (Beside Edit a tool may be open, and these keys are for its brush then.)
+            let tool = self.split() && (self.spot_tool || self.mask_tool || self.remove.on) && self.windows_here();
+            let (left, right) = ctx.input(|i| (!tool && i.key_pressed(egui::Key::OpenBracket), !tool && i.key_pressed(egui::Key::CloseBracket)));
             self.show_left ^= left;
             if right && (self.choosing() || self.on_person() || (self.tagging() && self.place_of_words())) {
                 self.switch_details(ctx.screen_rect().width());
             }
             // (Space presses the button that has the keyboard, when one has.)
-            if self.choosing() && ctx.memory(|m| m.focused().is_none()) && plain(egui::Key::Space) {
+            if self.choosing() && !self.split() && ctx.memory(|m| m.focused().is_none()) && plain(egui::Key::Space) {
                 self.one_photo = !self.one_photo;
             }
         }
@@ -144,22 +159,41 @@ impl App {
         }
     }
 
-    /// The bar at the top: the rooms, then the search (Choose) or the open photo (Edit).
+    /// The bar at the top of the window.
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
         freeze::step("top bar");
+        match self.displays.now {
+            displays::Displays::One => self.top_bar_part(ui, Bar::Whole),
+            displays::Displays::Beside => self.beside_bar(ui),
+            displays::Displays::Two => self.in_room(Room::Edit, |app| app.top_bar_part(ui, Bar::Photo)),
+        }
+    }
+
+    /// The bar at the top, or a part: the rooms, then the search (Choose) or the open photo (Edit).
+    pub fn top_bar_part(&mut self, ui: &mut egui::Ui, part: Bar) {
         let width = ui.available_width();
         let choosing = self.choosing();
+        let beside = self.displays.now == displays::Displays::Beside;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(icon) = &self.icon {
-                ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(18.0, 18.0)));
+            if !(part == Bar::Photo && beside) {
+                if let Some(icon) = &self.icon {
+                    ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(18.0, 18.0)));
+                }
+                if width > if part == Bar::Library { 620.0 } else { 1000.0 } {
+                    ui.label(egui::RichText::new("Develop").font(theme::bold(14.0)).color(theme::TEXT_BRIGHT));
+                }
             }
-            if width > 1000.0 {
-                ui.label(egui::RichText::new("Develop").font(theme::bold(14.0)).color(theme::TEXT_BRIGHT));
+            if part == Bar::Photo && !beside {
+                ui.add_space(10.0);
             }
-            if self.remember {
+            if self.remember && part != Bar::Photo {
                 ui.add_space(4.0);
                 for (room, name, hint) in [(Room::Choose, "Choose", "Find and pick photos  (G)"), (Room::Edit, "Edit", "Work on one photo  (G)"), (Room::Tag, "Tag", "Say who is in the photos  (T)")] {
+                    // (Edit shows already.)
+                    if room == Room::Edit && part != Bar::Whole {
+                        continue;
+                    }
                     let look = if self.room == room { ui::Look::teal() } else { ui::Look::bordered() };
                     if ui::button(ui, name, egui::vec2(66.0, 28.0), look, theme::font(13.0), None).on_hover_text(hint).clicked() {
                         self.go_to(room);
@@ -169,13 +203,19 @@ impl App {
                 ui.add_space(12.0);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Settings (Ctrl+, or Cmd+,).
-                let shortcut = if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," };
-                if ui::icon_button(ui, ui::Icon::Gear, 26.0, ui::Look::ghost()).on_hover_text(format!("Settings ({shortcut})")).clicked() {
-                    self.toggle_settings();
+                if part != Bar::Library {
+                    // Settings (Ctrl+, or Cmd+,).
+                    let shortcut = if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," };
+                    if ui::icon_button(ui, ui::Icon::Gear, 26.0, ui::Look::ghost()).on_hover_text(format!("Settings ({shortcut})")).clicked() {
+                        self.toggle_settings();
+                    }
+                }
+                if self.remember && matches!(part, Bar::Whole | Bar::Photo) {
+                    self.displays_button(ui, width > 1200.0);
                 }
                 if self.editing() {
-                    let count = self.export_targets().len();
+                    // (Beside the photos it is for the one being edited; the picked ones have their own.)
+                    let count = if self.split() { 1 } else { self.export_targets().len() };
                     let label = if count > 1 { format!("Export {count} photos…") } else { "Export…".to_owned() };
                     let clicked = ui
                         .add_enabled_ui(self.loaded.is_some(), |ui| ui::button(ui, &label, egui::vec2(0.0, 28.0), ui::Look::primary(), theme::bold(13.0), None))
@@ -186,7 +226,9 @@ impl App {
                         self.export_open = true;
                     }
                 }
-                self.jobs(ui);
+                if matches!(part, Bar::Whole | Bar::Photo) {
+                    self.jobs(ui);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if choosing {
                         let room = (ui.available_width() - 130.0).clamp(120.0, 340.0);
@@ -243,7 +285,7 @@ impl App {
             if let (Some(at), count) = self.filmstrip.place(Some(&path), &self.store) {
                 ui.label(ui::dim(format!("{at} of {count}"), 12.0));
             }
-            let targets = self.filmstrip.targets(Some(&path));
+            let targets = self.at_hand();
             let hint = match targets.len() {
                 0 | 1 => "Click a star to rate, the same one again to take the rating off  (1 to 5, 0)".to_owned(),
                 n => format!("Rates the {n} picked photos  (1 to 5, 0)"),
@@ -639,7 +681,7 @@ impl App {
                 self.face_naming = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.remember && button(ui, if wide { "Filmstrip" } else { "Strip" }, self.layout.strip, "The other photos, in a strip under this one") {
+                if self.remember && !self.split() && button(ui, if wide { "Filmstrip" } else { "Strip" }, self.layout.strip, "The other photos, in a strip under this one") {
                     self.layout.strip = !self.layout.strip;
                 }
                 if ui::button(ui, "Reset", egui::vec2(0.0, 26.0), ui::Look::ghost(), theme::font(12.0), None).on_hover_text("Everything back to how the photo came: sliders, crop, tools").clicked() {
@@ -658,119 +700,155 @@ impl App {
         });
     }
 
-    /// The panels of the window for the room that shows, and what was asked for in them.
-    /// `settled` says whether a panel has finished sliding in, so its width can be remembered.
+    /// The panels of the window for the room that shows, or the two, and what was asked for in them.
     pub fn draw_room(&mut self, ctx: &egui::Context, current: Option<&Path>) {
-        let settled = |id: &str| ctx.animate_bool(egui::Id::new(id).with("animation"), true) >= 1.0;
-        let panel = egui::Frame::none().fill(theme::PANEL);
-        let can_paste = self.clipboard.is_some();
-        self.filmstrip.set_grid(self.choosing() && !self.one_photo);
-        let mut action = None;
-        if self.editing() {
-            egui::SidePanel::right("tools").exact_width(tools_column::WIDTH - 8.0).resizable(false).frame(panel.inner_margin(egui::Margin::symmetric(4.0, 6.0))).show(ctx, |ui| self.tools_column(ui));
-            let right = egui::SidePanel::right("controls")
-                .resizable(true)
-                .default_width(if self.remember { self.layout.right_width.clamp(260.0, 600.0) } else { 300.0 })
-                .width_range(260.0..=600.0)
-                .frame(panel)
-                .show_animated(ctx, self.show_right, |ui| self.edit_panel(ui));
-            if let Some(r) = right.filter(|_| self.remember && self.show_right && settled("controls")) {
-                self.layout.right_width = r.response.rect.width().round();
+        self.filmstrip.set_grid(self.library_room() == Room::Choose && !self.one_photo);
+        let action = match self.displays.now {
+            displays::Displays::Beside => self.draw_beside(ctx, current),
+            displays::Displays::Two => {
+                let action = self.draw_library_window(ctx, current);
+                let edit = self.in_room(Room::Edit, |app| app.draw_edit(ctx, current));
+                action.or(edit)
             }
-        }
-        self.sync_profile();
-        self.feed_scopes();
-        if !self.editing() {
-            let tagging = self.tagging();
-            if tagging && self.sharing.is_none() {
-                self.tag_update(ctx);
+            displays::Displays::One if self.editing() => self.draw_edit(ctx, current),
+            displays::Displays::One => {
+                self.sync_profile();
+                self.feed_scopes();
+                egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::CANVAS)).show(ctx, |ui| self.draw_library(ui, current)).inner
             }
-            // (While faces are dragged, the list is there to drop them on.)
-            let list_shown = self.show_left || (tagging && egui::DragAndDrop::has_payload_of_type::<DragFace>(ctx));
-            let left = egui::SidePanel::left("explorer")
-                .resizable(true)
-                .default_width(self.layout.left_width.clamp(180.0, 560.0))
-                .width_range(180.0..=560.0)
-                .frame(panel.inner_margin(egui::Margin::symmetric(8.0, 6.0)))
-                .show_animated(ctx, list_shown, |ui| {
-                    if tagging {
-                        self.tag_list(ui);
-                        return None;
-                    }
-                    self.list_panel(ui)
-                });
-            if let Some(r) = left {
-                if self.show_left && settled("explorer") {
-                    self.layout.left_width = r.response.rect.width().round();
-                }
-                if let Some(folder) = r.inner {
-                    self.filmstrip.set_folder(Some(&folder));
-                }
-            }
-            let width = ctx.screen_rect().width();
-            let details = self.details_shown(width) && (!tagging || self.on_person() || self.place_of_words());
-            let right = egui::SidePanel::right("details")
-                .resizable(true)
-                .default_width(self.layout.details_width.clamp(200.0, 500.0))
-                .width_range(200.0..=500.0)
-                .frame(panel.inner_margin(egui::Margin::symmetric(12.0, 8.0)))
-                .show_animated(ctx, details, |ui| self.details_panel(ui));
-            if let Some(r) = right.filter(|_| details && settled("details")) {
-                self.layout.details_width = r.response.rect.width().round();
-            }
-            let canvas = egui::Frame::none().fill(theme::CANVAS);
-            if self.on_person() {
-                egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show(ctx, |ui| self.person_view_ui(ui));
-            } else if tagging {
-                egui::TopBottomPanel::bottom("tag_bar").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| self.tag_bar(ui));
-                egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show(ctx, |ui| self.tag_page(ui));
-            } else {
-                egui::TopBottomPanel::bottom("picked").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| {
-                    action = self.picked_bar(ui);
-                });
-                let (mut list, mut show, mut one) = (self.show_left, details, self.one_photo);
-                egui::TopBottomPanel::top("photos_head").exact_height(BAR).frame(canvas.inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| {
-                    self.filmstrip.header(ui, current, &self.store, &mut list, &mut show, &mut one);
-                });
-                self.show_left = list;
-                self.one_photo = one;
-                if show != details {
-                    self.switch_details(width);
-                }
-                if self.filmstrip.grid() {
-                    egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(12.0, 0.0))).show(ctx, |ui| {
-                        if let Some(a) = self.filmstrip.show(ui, current, &self.store, can_paste) {
-                            action = Some(a);
-                        }
-                    });
-                } else {
-                    action = self.strip_panel(ctx, current, can_paste).or(action);
-                    egui::CentralPanel::default().frame(canvas).show(ctx, |ui| self.viewport(ui));
-                }
-            }
-        } else {
-            if self.remember && self.layout.strip {
-                action = self.strip_panel(ctx, current, can_paste);
-            }
-            egui::TopBottomPanel::bottom("photo_bar").exact_height(BAR).frame(egui::Frame::none().fill(theme::CANVAS).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui));
-            egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::CANVAS)).show(ctx, |ui| self.viewport(ui));
-        }
+        };
         // (A batch export is switching photos by itself.)
         if let Some(action) = action.filter(|_| self.batch.is_none()) {
             self.apply_action(action, ctx);
         }
     }
 
+    /// Edit: the tools at the right, the photo with its bar, and the filmstrip (which the photos
+    /// beside it take the place of).
+    pub fn draw_edit(&mut self, ctx: &egui::Context, current: Option<&Path>) -> Option<filmstrip::Action> {
+        // A panel's width is remembered once it has finished sliding in.
+        let settled = |id: &str| ctx.animate_bool(egui::Id::new(id).with("animation"), true) >= 1.0;
+        let panel = egui::Frame::none().fill(theme::PANEL);
+        let can_paste = self.clipboard.is_some();
+        let mut action = None;
+        egui::SidePanel::right("tools").exact_width(tools_column::WIDTH - 8.0).resizable(false).frame(panel.inner_margin(egui::Margin::symmetric(4.0, 6.0))).show(ctx, |ui| self.tools_column(ui));
+        let right = egui::SidePanel::right("controls")
+            .resizable(true)
+            .default_width(if self.remember { self.layout.right_width.clamp(260.0, 600.0) } else { 300.0 })
+            .width_range(260.0..=600.0)
+            .frame(panel)
+            .show_animated(ctx, self.show_right, |ui| self.edit_panel(ui));
+        if let Some(r) = right.filter(|_| self.remember && self.show_right && settled("controls")) {
+            self.layout.right_width = r.response.rect.width().round();
+        }
+        self.sync_profile();
+        self.feed_scopes();
+        if self.remember && self.layout.strip && !self.split() {
+            action = self.strip_panel_under(ctx, current, can_paste);
+        }
+        egui::TopBottomPanel::bottom("photo_bar").exact_height(BAR).frame(egui::Frame::none().fill(theme::CANVAS).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show(ctx, |ui| self.photo_bar(ui));
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::CANVAS)).show(ctx, |ui| self.viewport(ui));
+        action
+    }
+
+    /// Choose or Tag: the list at the left, the photos or people, the details at the right.
+    pub fn draw_library(&mut self, ui: &mut egui::Ui, current: Option<&Path>) -> Option<filmstrip::Action> {
+        let ctx = ui.ctx().clone();
+        let all = ui.available_width();
+        let split = self.split();
+        let settled = |id: &str| ctx.animate_bool(egui::Id::new(id).with("animation"), true) >= 1.0;
+        let panel = egui::Frame::none().fill(theme::PANEL);
+        let can_paste = self.clipboard.is_some();
+        let mut action = None;
+        let tagging = self.tagging();
+        if tagging && self.sharing.is_none() {
+            self.tag_update(&ctx);
+        }
+        // (While faces are dragged, the list is there to drop them on.)
+        let list_shown = self.show_left || (tagging && egui::DragAndDrop::has_payload_of_type::<DragFace>(&ctx));
+        let left = egui::SidePanel::left("explorer")
+            .resizable(true)
+            .default_width(self.layout.left_width.clamp(180.0, 560.0))
+            .width_range(180.0..=560.0)
+            .frame(panel.inner_margin(egui::Margin::symmetric(8.0, 6.0)))
+            .show_animated_inside(ui, list_shown, |ui| {
+                if tagging {
+                    self.tag_list(ui);
+                    return None;
+                }
+                self.list_panel(ui)
+            });
+        if let Some(r) = left {
+            if self.show_left && settled("explorer") {
+                self.layout.left_width = r.response.rect.width().round();
+            }
+            if let Some(folder) = r.inner {
+                self.filmstrip.set_folder(Some(&folder));
+            }
+        }
+        let width = all;
+        let details = self.details_shown(width) && (!tagging || self.on_person() || self.place_of_words());
+        let right = egui::SidePanel::right("details")
+            .resizable(true)
+            .default_width(self.layout.details_width.clamp(200.0, 500.0))
+            .width_range(200.0..=500.0)
+            .frame(panel.inner_margin(egui::Margin::symmetric(12.0, 8.0)))
+            .show_animated_inside(ui, details, |ui| self.details_panel(ui));
+        if let Some(r) = right.filter(|_| details && settled("details")) {
+            self.layout.details_width = r.response.rect.width().round();
+        }
+        let canvas = egui::Frame::none().fill(theme::CANVAS);
+        if self.on_person() {
+            egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show_inside(ui, |ui| self.person_view_ui(ui));
+        } else if tagging {
+            egui::TopBottomPanel::bottom("tag_bar").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show_inside(ui, |ui| self.tag_bar(ui));
+            egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(16.0, 0.0))).show_inside(ui, |ui| self.tag_page(ui));
+        } else {
+            egui::TopBottomPanel::bottom("picked").exact_height(BAR + 2.0).frame(panel.fill(theme::ELEVATED).inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show_inside(ui, |ui| {
+                action = self.picked_bar(ui);
+            });
+            let (mut list, mut show, mut one) = (self.show_left, details, self.one_photo);
+            egui::TopBottomPanel::top("photos_head").exact_height(BAR).frame(canvas.inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_separator_line(false).show_inside(ui, |ui| {
+                self.filmstrip.header(ui, current, &self.store, &mut list, &mut show, (!split).then_some(&mut one));
+            });
+            self.show_left = list;
+            self.one_photo = one;
+            if show != details {
+                self.switch_details(width);
+            }
+            if self.filmstrip.grid() {
+                egui::CentralPanel::default().frame(canvas.inner_margin(egui::Margin::symmetric(12.0, 0.0))).show_inside(ui, |ui| {
+                    if let Some(a) = self.filmstrip.show(ui, current, &self.store, can_paste) {
+                        action = Some(a);
+                    }
+                });
+            } else {
+                action = self.strip_panel(ui, current, can_paste).or(action);
+                egui::CentralPanel::default().frame(canvas).show_inside(ui, |ui| self.viewport(ui));
+            }
+        }
+        action
+    }
+
     /// The filmstrip under the photo, with its height remembered.
-    fn strip_panel(&mut self, ctx: &egui::Context, current: Option<&Path>, can_paste: bool) -> Option<filmstrip::Action> {
+    fn strip_panel(&mut self, ui: &mut egui::Ui, current: Option<&Path>, can_paste: bool) -> Option<filmstrip::Action> {
+        let strip = self.strip_frame().show_inside(ui, |ui| self.filmstrip.show(ui, current, &self.store, can_paste));
+        self.layout.strip_height = strip.response.rect.height().round();
+        strip.inner
+    }
+
+    fn strip_panel_under(&mut self, ctx: &egui::Context, current: Option<&Path>, can_paste: bool) -> Option<filmstrip::Action> {
+        let strip = self.strip_frame().show(ctx, |ui| self.filmstrip.show(ui, current, &self.store, can_paste));
+        self.layout.strip_height = strip.response.rect.height().round();
+        strip.inner
+    }
+
+    fn strip_frame(&self) -> egui::TopBottomPanel {
         let height = if self.layout.strip_height > 0.0 { self.layout.strip_height } else { filmstrip::PANEL_HEIGHT };
-        let strip = egui::TopBottomPanel::bottom("filmstrip")
+        egui::TopBottomPanel::bottom("filmstrip")
             .resizable(true)
             .default_height(height.clamp(filmstrip::MIN_HEIGHT, filmstrip::MAX_HEIGHT))
             .height_range(filmstrip::MIN_HEIGHT..=filmstrip::MAX_HEIGHT)
             .frame(egui::Frame::none().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10.0, 0.0)))
-            .show(ctx, |ui| self.filmstrip.show(ui, current, &self.store, can_paste));
-        self.layout.strip_height = strip.response.rect.height().round();
-        strip.inner
     }
 }

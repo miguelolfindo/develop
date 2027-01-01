@@ -1243,6 +1243,12 @@ pub struct Layout {
     pub details_width: f32,
     /// How the Tag room was left (see `Tag::kept`).
     pub tag: [f32; TAG_KEPT],
+    /// One room at a time, two side by side, or two windows; how wide the photos are beside
+    /// Edit (0: not dragged yet), and where the two windows were.
+    pub displays: crate::displays::Displays,
+    pub library_width: f32,
+    pub main_place: crate::displays::Place,
+    pub library_place: crate::displays::Place,
     written: String,
 }
 
@@ -1262,6 +1268,10 @@ impl Layout {
             details: value("details", 1.0) > 0.5,
             details_width: value("details_width", 262.0),
             tag: std::array::from_fn(|i| value(&format!("tag_{i}"), TAG_FIRST[i])),
+            displays: crate::displays::Displays::from_kept(value("displays", 0.0)),
+            library_width: value("library_width", 0.0),
+            main_place: std::array::from_fn(|i| value(&format!("main_place_{i}"), 0.0)),
+            library_place: std::array::from_fn(|i| value(&format!("library_place_{i}"), 0.0)),
             written: String::new(),
             file,
         };
@@ -1276,6 +1286,12 @@ impl Layout {
         );
         for (i, v) in self.tag.iter().enumerate() {
             text += &format!("tag_{i}\t{v}\n");
+        }
+        text += &format!("displays\t{}\nlibrary_width\t{:.0}\n", self.displays as u8, self.library_width);
+        for (name, place) in [("main_place", self.main_place), ("library_place", self.library_place)] {
+            for (i, v) in place.iter().enumerate() {
+                text += &format!("{name}_{i}\t{v:.0}\n");
+            }
         }
         text
     }

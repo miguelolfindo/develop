@@ -58,7 +58,15 @@ pub fn pro_slider_with(
     let value_rect = Rect::from_min_max(egui::pos2(rect.right() - value_w, rect.top()), rect.max);
     let typing_id = id.with("typing");
     let mut typing: Option<String> = ui.data(|d| d.get_temp(typing_id));
-    let format = move |v: f32| if min < 0.0 && v > 0.0 { format!("+{v:.decimals$}") } else { format!("{v:.decimals$}") };
+    let format = move |v: f32| {
+        // (Never "-0.00".)
+        let v = if v.abs() * 10f32.powi(decimals as i32) < 0.5 { 0.0 } else { v };
+        if min < 0.0 && v > 0.0 {
+            format!("+{v:.decimals$}")
+        } else {
+            format!("{v:.decimals$}")
+        }
+    };
     let snap = |v: f32| ((v / step).round() * step).clamp(min, max);
 
     if response.double_clicked() {
@@ -488,6 +496,7 @@ pub enum Icon {
     Sparkle,
     Stack,
     Check,
+    Screens,
 }
 
 /// Points along an arc; angles in radians, clockwise from the positive x axis (screen y down).
@@ -614,6 +623,14 @@ pub fn draw_icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32
                 vec![egui::pos2(l, t), egui::pos2(l + tab * 0.8, t), egui::pos2(l + tab, t + lip), egui::pos2(rt, t + lip), egui::pos2(rt, b), egui::pos2(l, b)],
                 Stroke::new(1.2_f32, color),
             ));
+        }
+        // Two displays, one in front of the other.
+        Icon::Screens => {
+            let (w, h) = (r * 1.25, r * 0.95);
+            let back = Rect::from_min_size(c + egui::vec2(-r, -r * 0.8), egui::vec2(w, h));
+            let front = Rect::from_min_size(c + egui::vec2(r - w, r * 0.8 - h), egui::vec2(w, h));
+            painter.add(Shape::line(vec![egui::pos2(front.left() - r * 0.2, back.bottom()), back.left_bottom(), back.left_top(), back.right_top(), egui::pos2(back.right(), front.top() - r * 0.2)], stroke));
+            painter.rect_stroke(front, 1.0, stroke);
         }
         Icon::Check => {
             painter.add(Shape::line(vec![c + egui::vec2(-r * 0.7, 0.0), c + egui::vec2(-r * 0.2, r * 0.5), c + egui::vec2(r * 0.75, -r * 0.55)], stroke));

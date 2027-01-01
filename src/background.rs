@@ -624,6 +624,12 @@ impl Standby {
         }
     }
 
+    /// The main window, as the system knows it.
+    #[cfg(windows)]
+    pub fn window(&self) -> isize {
+        self.window
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.hidden.is_some()
     }
