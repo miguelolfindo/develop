@@ -1203,7 +1203,8 @@ struct Batch {
     dir: PathBuf,
     total: usize,
     done: usize,
-    failed: Vec<String>,
+    /// Those that could not be done, and why: in a few words, then the details on further lines.
+    failed: Vec<(PathBuf, String)>,
     /// The photo being worked on, and whether its export has been started.
     current: Option<PathBuf>,
     exporting: bool,
@@ -1214,6 +1215,28 @@ struct Batch {
     look: Option<looks::Look>,
     /// The photo whose new AI Denoise setting shows once it is opened again.
     stale: Option<PathBuf>,
+}
+
+impl Batch {
+    /// An export of `targets` into `dir`, going back to `return_to` at the end.
+    fn export(targets: Vec<PathBuf>, dir: PathBuf, return_to: Option<PathBuf>) -> Self {
+        Self { total: targets.len(), queue: targets.into(), dir, done: 0, failed: Vec::new(), current: None, exporting: false, return_to, quit: false, look: None, stale: None }
+    }
+}
+
+/// What an export came to, for the window that says so: its own copy, so that it stays until it
+/// is closed, whatever photo opens behind it.
+struct ExportResult {
+    message: Result<String, String>,
+    /// Of an export of several photos: where they went, and those that failed and why.
+    dir: PathBuf,
+    failed: Vec<(PathBuf, String)>,
+}
+
+impl From<Result<String, String>> for ExportResult {
+    fn from(message: Result<String, String>) -> Self {
+        Self { message, dir: PathBuf::new(), failed: Vec::new() }
+    }
 }
 
 /// The open photo for Auto: its sliders, and drawing it.
@@ -1246,6 +1269,12 @@ impl auto::Canvas for App {
 }
 
 /// `stem.ext` in `dir`, or `stem-2.ext`, `stem-3.ext`... if that name is taken.
+/// Whether the two are one file, also when written differently (`A.JPG` and `a.jpg`, on most
+/// drives).
+fn one_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 fn free_name(dir: &std::path::Path, stem: &str, ext: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
@@ -1348,10 +1377,15 @@ struct App {
     preset_name: String,
     batch: Option<Batch>,
     /// Folder tree on the left, and the folder and photo to come back to on the next start.
-    /// AI denoise: whether the open photo has it, a switch waiting to be applied on the next
+    /// AI denoise: whether it is on for the open photo (also while its raw is still being read,
+    /// and when it could not run, see `denoise_failed`), a switch waiting to be applied on the next
     /// load (the checkbox, a paste, or `--denoise 1`), and a request to load the photo again.
     denoise: bool,
     denoise_override: Option<bool>,
+    /// What the photo was opened with: the switch is saved as it was set, whatever came of it.
+    denoise_asked: bool,
+    /// Why AI denoise, though on, is not in the picture.
+    denoise_failed: Option<String>,
     reload: bool,
     /// Zoom and position to restore after a reload (so a denoise switch can be compared).
     keep_view: Option<(Option<f32>, egui::Vec2)>,
@@ -1421,6 +1455,8 @@ struct App {
     pending_version: Option<(PathBuf, usize)>,
     /// Export the photo once `pending_version` is open ("Export this version…").
     pending_version_export: bool,
+    /// The version is only opened again (AI denoise): its undo history stays.
+    version_again: bool,
     /// The version being edited (photo, version name): the sliders change that version, not
     /// the photo's main edit, and save to it as they go.
     editing_version: Option<(PathBuf, String)>,
@@ -1523,6 +1559,8 @@ struct App {
     regroup_undo: bool,
     /// Closing while faces are being read: the question is showing, or the user said quit.
     quit_asked: bool,
+    /// Closed while exporting: it closes once that is done.
+    close_when_done: bool,
     quit_ok: bool,
     /// Photos picked in the People view (click, Ctrl-click, Shift-click), to drag or take out
     /// together, and the one Shift-click counts from.
@@ -1615,9 +1653,9 @@ struct App {
     /// `--export <file>`: export as soon as the picture is ready, then quit.
     pending_export: Option<PathBuf>,
     quit_after_export: bool,
-    /// Show the "Export complete" window for the export that just finished, and the file or
-    /// folder it went to.
-    export_popup: bool,
+    /// The "Export complete" window for the export that just finished, and the file or folder it
+    /// went to.
+    export_popup: Option<ExportResult>,
     export_last: Option<PathBuf>,
     /// A Convert to DNG run: its events, how far it is (done, total, current file), and the
     /// switch that stops it.
@@ -1779,6 +1817,8 @@ impl App {
             reload: false,
             keep_view: None,
             can_denoise: true,
+            denoise_asked: false,
+            denoise_failed: None,
             input_mode: 0,
             file_baseline: None,
             maker_baseline: 0.0,
@@ -1809,6 +1849,7 @@ impl App {
             compare: None,
             pending_version: None,
             pending_version_export: false,
+            version_again: false,
             editing_version: None,
             ui_size: 1.0,
             settings_win: None,
@@ -1868,6 +1909,7 @@ impl App {
             sharing_open: false,
             move_result: None,
             quit_asked: false,
+            close_when_done: false,
             quit_ok: false,
             person_selected: Default::default(),
             person_anchor: None,
@@ -1934,7 +1976,7 @@ impl App {
                 args.iter().position(|a| a == "--export").and_then(|i| args.get(i + 1)).map(PathBuf::from)
             },
             quit_after_export: false,
-            export_popup: false,
+            export_popup: None,
             export_last: None,
             dng_job: None,
             dng_progress: (0, 0, String::new()),
@@ -2264,12 +2306,18 @@ impl App {
     /// Open `path` and leave the filmstrip as it is (a batch export goes through photos of many
     /// folders; following each would read every one of them and lose what was showing).
     fn load_photo(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.load_photo_from(path, self.batch.is_some(), ctx);
+    }
+
+    /// The same; with `raw_only`, never on the server's working copy first (a batch needs the raw).
+    fn load_photo_from(&mut self, path: PathBuf, raw_only: bool, ctx: &egui::Context) {
         if self.loading.is_some() {
             return;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.loading_path = Some(path.clone());
-        self.editing_version = None;
+        // (A version being edited stays so until the photo is in: until then the sliders are its,
+        // and would be saved as the main edit.)
         self.store.save_soon();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -2280,13 +2328,24 @@ impl App {
             }
         }
         let remembered = self.remember && self.store.get(&path).is_some_and(|s| s.denoise);
+        // (A version about to be edited has its own.)
+        let remembered = match self.pending_version.as_ref().filter(|(p, _)| *p == path) {
+            Some((_, n)) => self.store.versions(&path).get(*n).map_or(remembered, |v| v.saved.denoise),
+            None => remembered,
+        };
         let denoise = self.denoise_override.take().unwrap_or(remembered);
+        self.denoise_asked = denoise;
+        self.denoise_failed = None;
         // AI Denoise's amount: as set now when the photo is opened again for it, else as kept.
         let again_for_amount = self.loaded.as_ref().is_some_and(|l| l.path == path);
         let amount = match (again_for_amount, self.remember.then(|| self.store.get(&path)).flatten()) {
             (true, _) => self.denoise_amount,
             (false, Some(s)) => s.denoise_amount,
             (false, None) => settings::DENOISE_AMOUNT_DEFAULT,
+        };
+        let amount = match self.pending_version.as_ref().filter(|(p, _)| !again_for_amount && *p == path) {
+            Some((_, n)) => self.store.versions(&path).get(*n).map_or(amount, |v| v.saved.denoise_amount),
+            None => amount,
         };
         self.denoise_amount_used = amount;
         // A raw opens on its working copy when the server has one ready (it holds the same
@@ -2298,7 +2357,7 @@ impl App {
         self.stand_in = false;
         self.export_after_full = None;
         let again = self.loaded.as_ref().is_some_and(|l| l.path == path);
-        if prefs::flag("open_on_copy", true) && develop_engine::files::is_raw(&path) && !again && self.batch.is_none() && self.pending_export.is_none() && self.overrides.is_empty() {
+        if prefs::flag("open_on_copy", true) && develop_engine::files::is_raw(&path) && !again && !raw_only && self.pending_export.is_none() && self.overrides.is_empty() {
             let (quick_tx, quick_rx) = mpsc::channel();
             let (path, ctx) = (path.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -2394,7 +2453,8 @@ impl App {
             1 => denoise::model_path(denoise::Model::Linear).is_some(),
             _ => false,
         };
-        self.denoise = image.denoised;
+        // (The switch is already as it was set.)
+        self.denoise_failed = image.denoise_note.clone().filter(|_| !image.denoised);
         self.stand_in = false;
         self.render_key = None;
         timing(&format!("raw swapped in for the working copy after {seconds:.1} s"), Instant::now());
@@ -2425,6 +2485,7 @@ impl App {
 
         match result {
             Ok((image, path, seconds)) => {
+                self.editing_version = None;
                 {
                     let rs = &self.render_state;
                     let mut renderer = rs.renderer.write();
@@ -2869,7 +2930,10 @@ impl App {
                         self.look = Some(look);
                     }
                 }
-                self.denoise = image.denoised;
+                // On as it was asked for, also while only the working copy shows or when it could
+                // not run: off would be saved with the photo. (A finished picture never has it.)
+                self.denoise = image.denoised || self.denoise_asked && (self.stand_in || image.denoise_note.is_some());
+                self.denoise_failed = image.denoise_note.clone().filter(|_| !image.denoised);
                 if self.exposure_shift != 0.0 {
                     self.adjust.exposure = (self.adjust.exposure + std::mem::take(&mut self.exposure_shift)).clamp(-5.0, 5.0);
                     self.render_key = None;
@@ -3286,6 +3350,7 @@ impl App {
                 self.store.set_versions(&path, versions);
                 if self.editing_version.as_ref().is_some_and(|(p, n)| *p == path && *n == name) {
                     self.restore_snapshot(&saved);
+                    self.denoise_as(&saved);
                 }
             }
             Action::ExportVersion(path, n) => {
@@ -4093,6 +4158,7 @@ impl App {
             ctx.request_repaint();
         });
         self.export_status = None;
+        self.export_popup = None;
         self.export_job = Some(rx);
         if self.batch.is_none() {
             self.export_last = Some(path_for_reveal);
@@ -4108,9 +4174,9 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => Err("The export stopped unexpectedly.".to_owned()),
         };
         self.export_job = None;
-        self.export_status = Some(result);
+        self.export_status = Some(result.clone());
         if self.batch.is_none() && !self.quit_after_export {
-            self.export_popup = true;
+            self.export_popup = Some(result.into());
         }
         if self.quit_after_export {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4142,19 +4208,8 @@ impl App {
         if let Some(dir) = dialog.pick_folder() {
             self.presets.last_dir = Some(dir.clone());
             self.export_status = None;
-            self.batch = Some(Batch {
-                total: targets.len(),
-                queue: targets.into(),
-                dir,
-                done: 0,
-                failed: Vec::new(),
-                current: None,
-                exporting: false,
-                return_to: self.loaded.as_ref().map(|l| l.path.clone()),
-                quit: false,
-                look: None,
-                stale: None,
-            });
+            self.export_popup = None;
+            self.batch = Some(Batch::export(targets, dir, self.loaded.as_ref().map(|l| l.path.clone())));
         }
     }
 
@@ -4224,10 +4279,18 @@ impl App {
         });
     }
 
+    fn why_not_exported(&self) -> String {
+        match &self.export_status {
+            Some(Err(e)) => format!("couldn't be exported\n{e}"),
+            _ => "couldn't be exported".to_owned(),
+        }
+    }
+
     /// One step of a batch export; called every frame while one is running.
     fn advance_batch(&mut self, ctx: &egui::Context) {
         freeze::step("advance batch");
-        if self.loading.is_some() || self.export_job.is_some() {
+        // (The photo that was open when it began may still show its working copy: its raw first.)
+        if self.loading.is_some() || self.export_job.is_some() || (self.stand_in && self.full_loading.is_some()) {
             return;
         }
         let Some(mut batch) = self.batch.take() else { return };
@@ -4240,14 +4303,15 @@ impl App {
             None => match batch.queue.pop_front() {
                 Some(next) => {
                     if open.as_ref() != Some(&next) {
-                        self.load_photo(next.clone(), ctx);
+                        // (Said here: `self.batch` is taken out while this runs.)
+                        self.load_photo_from(next.clone(), true, ctx);
                     }
                     batch.current = Some(next);
                     batch.exporting = false;
                 }
                 None if batch.look.is_some() => {
                     if !batch.failed.is_empty() {
-                        self.error = Some(format!("Auto could not open: {}", batch.failed.join(", ")));
+                        self.error = Some(format!("Auto could not open: {}", batch.failed.iter().map(|(p, _)| name_of(p)).collect::<Vec<_>>().join(", ")));
                     }
                     if batch.quit {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4261,14 +4325,15 @@ impl App {
                 }
                 None => {
                     let mut message = format!("Exported {} of {} photos to\n{}", batch.done, batch.total, batch.dir.display());
-                    if !batch.failed.is_empty() {
-                        message.push_str(&format!("\nFailed: {}", batch.failed.join(", ")));
-                    }
-                    self.export_status = Some(if batch.failed.is_empty() { Ok(message) } else { Err(message) });
                     if !batch.quit {
                         self.export_last = Some(batch.dir.clone());
-                        self.export_popup = true;
+                        let message = if batch.failed.is_empty() { Ok(message.clone()) } else { Err(message.clone()) };
+                        self.export_popup = Some(ExportResult { message, dir: batch.dir.clone(), failed: batch.failed.clone() });
                     }
+                    if !batch.failed.is_empty() {
+                        message.push_str(&format!("\nFailed: {}", batch.failed.iter().map(|(p, _)| name_of(p)).collect::<Vec<_>>().join(", ")));
+                    }
+                    self.export_status = Some(if batch.failed.is_empty() { Ok(message) } else { Err(message) });
                     if batch.quit {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     } else if let Some(back) = batch.return_to.filter(|p| open.as_ref() != Some(p)) {
@@ -4279,8 +4344,9 @@ impl App {
             },
             // The photo has finished opening: export it.
             Some(photo) if !batch.exporting => {
-                if open.as_ref() != Some(&photo) {
-                    batch.failed.push(name_of(&photo)); // it could not be opened
+                if open.as_ref() != Some(&photo) || self.stand_in {
+                    // It, or its raw, could not be opened.
+                    batch.failed.push((photo, format!("couldn't be opened\n{}", self.error.as_deref().unwrap_or_default())));
                     batch.current = None;
                 } else if self.removals_waiting() {
                     // What was removed is being filled in: in a moment.
@@ -4303,7 +4369,7 @@ impl App {
                     if self.export_job.is_some() {
                         batch.exporting = true;
                     } else {
-                        batch.failed.push(name_of(&photo));
+                        batch.failed.push((photo, self.why_not_exported()));
                         batch.current = None;
                     }
                 }
@@ -4312,7 +4378,7 @@ impl App {
             Some(photo) => {
                 match &self.export_status {
                     Some(Ok(_)) => batch.done += 1,
-                    _ => batch.failed.push(name_of(&photo)),
+                    _ => batch.failed.push((photo, self.why_not_exported())),
                 }
                 batch.current = None;
             }
@@ -4349,12 +4415,16 @@ impl App {
         }
         let mut dialog = rfd::FileDialog::new()
             .set_title("Export")
-            .set_file_name(format!("{stem}.{}", format.extension()))
             .add_filter(format.label(), &[format.extension()]);
+        let mut name = format!("{stem}.{}", format.extension());
         if let Some(dir) = self.presets.last_dir.as_deref().or(loaded.path.parent()) {
+            // Never the photo's own name beside it.
+            if one_file(&dir.join(&name), &loaded.path) {
+                name = free_name(dir, &stem, format.extension()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+            }
             dialog = dialog.set_directory(dir);
         }
-        if let Some(mut path) = dialog.save_file() {
+        if let Some(mut path) = dialog.set_file_name(name).save_file() {
             self.presets.last_dir = path.parent().map(PathBuf::from);
             // Make sure the name carries the right extension for the chosen format.
             let ok = path.extension().and_then(|e| e.to_str()).and_then(export::Format::from_extension) == Some(format);
@@ -4363,8 +4433,11 @@ impl App {
                 name.push(format!(".{}", format.extension()));
                 path.set_file_name(name);
             }
-            if path == loaded.path {
-                self.export_status = Some(Err("Refusing to overwrite the raw file.".to_owned()));
+            if one_file(&path, &loaded.path) {
+                let why = Err("Not exported: that is the photo itself, which Develop never writes over. Choose another name or folder.".to_owned());
+                self.export_last = None;
+                self.export_status = Some(why.clone());
+                self.export_popup = Some(why.into());
                 return;
             }
             self.start_export(path, ctx);
@@ -4652,16 +4725,22 @@ impl App {
     /// change wins. The open photo shows them at once, and Undo brings back what it had.
     fn take_outside_changes(&mut self, ctx: &egui::Context) {
         freeze::step("take outside changes");
-        let Some(watch) = &mut self.folder_watch else { return };
-        let settled = watch.settled(ctx);
-        let dir = watch.dir().to_path_buf();
-        self.outside.extend(settled.photos);
-        if settled.everything {
-            self.outside.extend(self.store.photos_in(&dir));
+        // Files that had more in them than was known, and folders that could not be read.
+        self.outside.extend(self.store.to_read_again());
+        if self.store.reading_again() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        // Photos added or removed outside Develop: the filmstrip lists the folder again.
-        if settled.files || settled.everything {
-            self.filmstrip.refresh();
+        if let Some(watch) = &mut self.folder_watch {
+            let settled = watch.settled(ctx);
+            let dir = watch.dir().to_path_buf();
+            self.outside.extend(settled.photos);
+            if settled.everything {
+                self.outside.extend(self.store.photos_in(&dir));
+            }
+            // Photos added or removed outside Develop: the filmstrip lists the folder again.
+            if settled.files || settled.everything {
+                self.filmstrip.refresh();
+            }
         }
         // Not while a photo is opening: its settings are put on it when it is ready.
         if self.outside.is_empty() || self.loading.is_some() {
@@ -4669,12 +4748,29 @@ impl App {
         }
         let open = self.loaded.as_ref().map(|l| l.path.clone());
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input();
+        // (Each is read from the disk or the network: a few at a time, so the window never waits
+        // for a whole folder of them.)
+        let started = Instant::now();
+        let mut lost: Option<PathBuf> = None;
         for photo in std::mem::take(&mut self.outside) {
+            if started.elapsed().as_millis() >= 12 {
+                self.outside.insert(photo);
+                ctx.request_repaint();
+                continue;
+            }
             if busy && open.as_ref() == Some(&photo) {
                 self.outside.insert(photo);
                 continue;
             }
+            // Its folder just went out of reach: the store finds these again once it is back.
+            if lost.is_some() && lost.as_deref() == photo.parent() {
+                continue;
+            }
+            let reached = !self.store.out_of_reach(&photo);
             if !self.store.reload_sidecar(&photo) {
+                if reached && self.store.out_of_reach(&photo) {
+                    lost = photo.parent().map(Path::to_path_buf);
+                }
                 continue;
             }
             ctx.request_repaint();
@@ -4695,13 +4791,8 @@ impl App {
             if theirs == self.storable(self.snapshot()) {
                 continue; // only the rating or versions changed
             }
-            if theirs.denoise != self.denoise {
-                // AI denoise is part of opening the photo: open it again with the new switch.
-                self.denoise = theirs.denoise;
-                self.denoise_override = Some(theirs.denoise);
-                self.reload = true;
-            }
             self.restore_snapshot(&theirs);
+            self.denoise_as(&theirs);
             self.outside_note = Some((photo, Instant::now()));
             ctx.request_repaint_after(OUTSIDE_NOTE_TIME);
         }
@@ -4821,6 +4912,8 @@ impl App {
     /// it is complete, with the way to the exported files.
     fn export_windows(&mut self, ctx: &egui::Context) {
         freeze::step("export windows");
+        const CLOSING: &str = "Develop closes when this is done.";
+        let closing = self.close_when_done;
         // Convert to DNG: take in its progress; when it is done, the completion window below
         // shows the result.
         if let Some(rx) = &self.dng_job {
@@ -4834,8 +4927,8 @@ impl App {
             if let Some(result) = finished {
                 self.dng_job = None;
                 self.dng_cancel = None;
-                self.export_status = Some(result);
-                self.export_popup = true;
+                self.export_status = Some(result.clone());
+                self.export_popup = Some(result.into());
             }
         }
         if self.dng_job.is_some() {
@@ -4848,6 +4941,10 @@ impl App {
                 ui.add_space(6.0);
                 ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).show_percentage().desired_width(360.0));
                 ui.add_space(6.0);
+                if closing {
+                    ui.label(egui::RichText::new(CLOSING).font(theme::font(11.5)).color(theme::FADED));
+                    ui.add_space(4.0);
+                }
                 if ui::button(ui, "Cancel", egui::vec2(0.0, 26.0), ui::Look::bordered(), theme::font(12.5), None).on_hover_text("Stop after the photo being converted").clicked() {
                     cancel = true;
                 }
@@ -4880,6 +4977,10 @@ impl App {
                     ui.label(egui::RichText::new(format!("To {}", batch.dir.display())).font(theme::font(11.5)).color(theme::FADED));
                 }
                 ui.add_space(4.0);
+                if closing {
+                    ui.label(egui::RichText::new(CLOSING).font(theme::font(11.5)).color(theme::FADED));
+                    ui.add_space(4.0);
+                }
                 let hint = if auto { "Stop after this photo. Photos already done keep their look" } else { "Stop after the photo being exported" };
                 if ui::button(ui, "Cancel", egui::vec2(0.0, 26.0), ui::Look::bordered(), theme::font(12.5), None).on_hover_text(hint).clicked() {
                     cancel = true;
@@ -4901,22 +5002,20 @@ impl App {
                 ui.label(egui::RichText::new(file).font(theme::font(12.0)).color(theme::FADED));
                 ui.add_space(6.0);
                 ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(360.0).text("Saving…"));
+                if closing {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(CLOSING).font(theme::font(11.5)).color(theme::FADED));
+                }
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if !self.export_popup {
-            return;
-        }
-        let Some(status) = self.export_status.clone() else {
-            self.export_popup = false;
-            return;
-        };
-        let (title, message, ok) = match status {
+        let Some(result) = &self.export_popup else { return };
+        let (title, message, ok) = match &result.message {
             Ok(message) => ("Export complete", message, true),
             Err(message) => ("Export finished with problems", message, false),
         };
-        let mut close = false;
+        let (mut close, mut again) = (false, false);
         window(title).show(ctx, |ui| {
             ui.set_min_width(360.0);
             ui.horizontal(|ui| {
@@ -4926,6 +5025,20 @@ impl App {
             });
             ui.add_space(4.0);
             ui.label(egui::RichText::new(message).font(theme::font(12.0)).color(theme::TEXT));
+            if !result.failed.is_empty() {
+                ui.add_space(6.0);
+                // (About eight lines, so the buttons stay in reach.)
+                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                    ui.set_min_width(360.0);
+                    for (photo, why) in &result.failed {
+                        let (why, more) = why.split_once('\n').unwrap_or((why, ""));
+                        let line = ui.label(egui::RichText::new(format!("{}: {why}", name_of(photo))).font(theme::font(12.0)).color(theme::FADED));
+                        if !more.is_empty() {
+                            line.on_hover_text(more);
+                        }
+                    }
+                });
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui::button(ui, "OK", egui::vec2(72.0, 28.0), ui::Look::primary(), theme::bold(13.0), None).clicked() {
@@ -4937,10 +5050,16 @@ impl App {
                         close = true;
                     }
                 }
+                if !result.failed.is_empty() {
+                    again = ui::button(ui, "Try these again", egui::vec2(0.0, 28.0), ui::Look::bordered(), theme::font(12.5), None).on_hover_text("Export only the photos listed here, to the same folder").clicked();
+                }
             });
         });
-        if close {
-            self.export_popup = false;
+        if close || again {
+            if let Some(result) = self.export_popup.take().filter(|_| again) {
+                let photos = result.failed.into_iter().map(|f| f.0).collect();
+                self.batch = Some(Batch::export(photos, result.dir, self.loaded.as_ref().map(|l| l.path.clone())));
+            }
         }
     }
 
@@ -6078,9 +6197,22 @@ impl App {
     /// it. Undo starts afresh, so it never brings back the other edit's settings.
     fn edit_version(&mut self, path: &Path, n: usize) {
         let Some(v) = self.store.versions(path).get(n).cloned() else { return };
-        self.history.remove(path);
+        if !std::mem::take(&mut self.version_again) {
+            self.history.remove(path);
+        }
         self.restore_snapshot(&v.saved);
         self.editing_version = Some((path.to_path_buf(), v.name));
+        self.denoise_as(&v.saved);
+    }
+
+    /// AI denoise as in `saved`, just put on the open photo: it is part of opening the photo, which
+    /// is opened again when it differs.
+    fn denoise_as(&mut self, saved: &settings::Saved) {
+        if saved.denoise != self.denoise {
+            self.denoise = saved.denoise;
+            self.denoise_override = Some(saved.denoise);
+            self.reload = true;
+        }
     }
 
     /// Back to the open photo's main edit from a version.
@@ -6090,6 +6222,7 @@ impl App {
         let main = self.store.get(&path).cloned().or_else(|| self.defaults.clone().map(|d| self.storable(d)));
         if let Some(main) = main {
             self.restore_snapshot(&main);
+            self.denoise_as(&main);
         }
     }
 
@@ -6100,22 +6233,28 @@ impl App {
         if self.loaded.as_ref().map(|l| &l.path) != Some(&path) || self.loading.is_some() {
             return;
         }
-        let mut versions = self.store.versions(&path).to_vec();
-        let Some(i) = versions.iter().position(|v| v.name == name) else {
+        if !self.store.versions(&path).iter().any(|v| v.name == name) {
             // Deleted meanwhile (here or elsewhere): back to the main edit.
             self.edit_main();
-            return;
-        };
+        } else if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_version(&path, &name);
+        }
+    }
+
+    /// Put the sliders in the version `name` of the open photo, when they differ.
+    fn save_version(&mut self, path: &Path, name: &str) {
+        let mut versions = self.store.versions(path).to_vec();
+        let Some(i) = versions.iter().position(|v| v.name == name) else { return };
         let current = self.storable(self.snapshot());
-        if self.storable(versions[i].saved.clone()) == current || ctx.input(|i| i.pointer.any_down()) {
+        if self.storable(versions[i].saved.clone()) == current {
             return;
         }
-        if let Some(file) = settings::version_thumb_file(&settings::version_key(&path, &versions[i])) {
+        if let Some(file) = settings::version_thumb_file(&settings::version_key(path, &versions[i])) {
             let _ = std::fs::remove_file(file);
         }
         versions[i].saved = current;
         versions[i].time = settings::now_seconds();
-        self.store.set_versions(&path, versions);
+        self.store.set_versions(path, versions);
     }
 
     fn versions_panel(&mut self, ui: &mut egui::Ui) {
@@ -7156,10 +7295,31 @@ impl App {
         }
     }
 
+    /// Whether photos are being exported, converted or given an Auto look.
+    fn at_an_export(&self) -> bool {
+        self.export_job.is_some() || self.dng_job.is_some() || (self.export_after_full.is_some() && self.full_loading.is_some()) || self.batch.as_ref().is_some_and(|b| !b.quit)
+    }
+
     /// Closing the window while faces are still being read asks first. Quitting keeps what is
     /// done; the rest is read the next time Develop opens.
     fn quit_guard(&mut self, ctx: &egui::Context) {
         freeze::step("quit guard");
+        // Closed in the middle of an export: what is being made is finished first.
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        // (Closed a second time: it closes.)
+        if asked && !self.quit_ok && !self.quit_after_export && !self.close_when_done && self.at_an_export() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_when_done = true;
+            return;
+        }
+        if self.close_when_done && !self.at_an_export() {
+            self.close_when_done = false;
+            // (When something went wrong the window that says so stays.)
+            if self.export_popup.as_ref().map_or(true, |r| r.message.is_ok()) {
+                self.export_popup = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         // Asked to stay when closed (Settings > Phones): only the window goes. What it did for
         // phones is done without it from now on.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok && self.remember && background::hides() {
@@ -8661,6 +8821,11 @@ impl App {
                     self.reload = true;
                 }
             }
+            if self.denoise && self.stand_in {
+                ui.label(ui::dim("Applied once the full photo has loaded.", 11.5));
+            } else if let Some(why) = self.denoise_failed.as_ref().filter(|_| self.denoise && has_model) {
+                ui.label(ui::dim("Not applied: it could not run on this photo.", 11.5)).on_hover_text(why);
+            }
             if !has_model {
                 ui.label(ui::dim("Model files not found (models/rawnind_bayer.onnx, rawnind_linear.onnx).", 11.5));
             }
@@ -9602,6 +9767,7 @@ impl App {
                 // Opening it failed or another photo was opened meanwhile.
                 self.pending_version = None;
                 self.pending_version_export = false;
+                self.version_again = false;
             }
         }
 
@@ -9634,7 +9800,15 @@ impl App {
             self.reload = false;
             if let Some(path) = self.loaded.as_ref().map(|l| l.path.clone()) {
                 self.look_kept = self.look.map(|look| (path.clone(), look, self.snapshot()));
-                if self.remember {
+                // Saved with the switch as it will be: the photo may be left before it is ready.
+                self.denoise = self.denoise_override.unwrap_or(self.denoise);
+                if let Some((_, name)) = self.editing_version.clone().filter(|(p, _)| self.remember && *p == path) {
+                    // A version is being edited: it is what changed, and it is gone back to. The
+                    // main edit stays as it is.
+                    self.save_version(&path, &name);
+                    self.pending_version = self.store.versions(&path).iter().position(|v| v.name == name).map(|n| (path.clone(), n));
+                    self.version_again = self.pending_version.is_some();
+                } else if self.remember {
                     if let Some(defaults) = &self.defaults {
                         let current = self.storable(self.snapshot());
                         let defaults = self.storable(defaults.clone());

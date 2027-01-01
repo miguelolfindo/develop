@@ -312,6 +312,11 @@ fn read_waiting(text: &str) -> Vec<PhoneEdit> {
     list.iter().filter_map(|e| Some(PhoneEdit { photo: words(&e["photo"])?, text: words(&e["text"])?, by: words(&e["by"])?, saved: e["saved"].as_u64()? })).collect()
 }
 
+/// Whether a photo that can't be found is so because its folder can't be either.
+fn out_of_reach(photo: &Path) -> bool {
+    !photo.is_file() && !photo.parent().is_some_and(Path::is_dir)
+}
+
 /// Fetch the edits made on the phone, every minute, into the settings folder's `phone-edits`
 /// (one folder per server, under each photo's path in the library). Using them in the library
 /// waits for the phone's edit format to be settled.
@@ -336,6 +341,10 @@ fn fetch_phone_edits(joined: &helper::Joined, controls: &Controls, own_stop: &At
                 // The photo here: the server's path through the folders matched when joining.
                 let Some(photo) = local_photo(joined, &edit.photo) else { continue };
                 if !photo.is_file() {
+                    // Out of reach just now (its drive is off): later. Else it is gone.
+                    if out_of_reach(&photo) {
+                        waiting.push(edit);
+                    }
                     continue;
                 }
                 match crate::settings::apply_phone_edit(&photo, &edit.text, &edit.by, edit.saved) {
@@ -638,6 +647,14 @@ fn server_place(joined: &helper::Joined, folder: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_is_out_of_reach_only_with_its_folder() {
+        let here = std::env::current_exe().unwrap();
+        assert!(!out_of_reach(&here));
+        assert!(!out_of_reach(&here.with_file_name("no such photo.ARW")));
+        assert!(out_of_reach(&here.parent().unwrap().join("no such folder").join("a.ARW")));
+    }
 
     #[test]
     fn places_here_and_on_the_server() {

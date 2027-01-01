@@ -325,6 +325,66 @@ pub fn is_removed_line(line: &str) -> bool {
     line.starts_with(REMOVED)
 }
 
+/// What goes together in an edit file: of the lines in one group, all are kept from one side.
+fn group(line: &str) -> String {
+    let mut fields = line.split('\t');
+    let kind = fields.next().unwrap_or("");
+    match kind {
+        "rating" | "rated" | "checks" => "stars".to_owned(),
+        "settings" | "named" | "phone" => "edit".to_owned(),
+        // (A removal's line starts with the version it belongs to, none for the edit itself.)
+        "removed" | "version" => match fields.next().unwrap_or("") {
+            "" => "edit".to_owned(),
+            name => format!("version\t{name}"),
+        },
+        other => other.to_owned(),
+    }
+}
+
+/// `ours`, about to be written over `disk`, with what was put in that file since it was `before`
+/// (the text last read or written here, empty when none was seen) and isn't touched here: an
+/// edit saved by another device, or one that could not be read at the time. Where both changed
+/// the same thing, ours counts. None when there is nothing to take over.
+pub fn with_changes_since(before: &str, ours: &str, disk: &str) -> Option<String> {
+    if disk.trim().is_empty() || disk == before || disk == ours {
+        return None;
+    }
+    let lines = |text: &str| -> Vec<(String, Vec<String>)> {
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for line in text.lines().skip(1).map(str::trim_end).filter(|l| !l.is_empty()) {
+            let id = group(line);
+            match groups.iter_mut().find(|g| g.0 == id) {
+                Some(g) => g.1.push(line.to_owned()),
+                None => groups.push((id, vec![line.to_owned()])),
+            }
+        }
+        groups
+    };
+    let (was, mut here, there) = (lines(before), lines(ours), lines(disk));
+    let of = |groups: &[(String, Vec<String>)], id: &str| groups.iter().find(|g| g.0 == id).map(|g| g.1.clone());
+    let mut changed = false;
+    here.retain_mut(|(id, own)| {
+        let (b, d) = (of(&was, id), of(&there, id));
+        if b.as_ref() != Some(own) || d.as_ref() == Some(own) {
+            return true;
+        }
+        changed = true;
+        *own = d.unwrap_or_default();
+        !own.is_empty()
+    });
+    for (id, theirs) in there {
+        // (Known before and not here any more: taken off here.)
+        if of(&here, &id).is_none() && of(&was, &id).is_none() {
+            here.push((id, theirs));
+            changed = true;
+        }
+    }
+    changed.then(|| {
+        let first = ours.lines().next().unwrap_or(SIDECAR_HEADER);
+        std::iter::once(first.to_owned()).chain(here.into_iter().flat_map(|g| g.1)).map(|l| l + "\n").collect()
+    })
+}
+
 /// What a sidecar holds.
 #[derive(Default)]
 pub struct Sidecar {
@@ -1131,5 +1191,25 @@ mod phone_tests {
         assert_eq!(side.versions.iter().find(|v| v.name == "Pixel").map(|v| &v.saved), Some(&again));
         assert!(!is_edit_file("{\"exposure\": 1}"));
         assert!(is_edit_file(&theirs));
+    }
+
+    #[test]
+    fn what_was_put_in_the_file_meanwhile_is_kept() {
+        let text = |lines: &[&str]| std::iter::once(SIDECAR_HEADER).chain(lines.iter().copied()).map(|l| format!("{l}\n")).collect::<String>();
+        let disk = text(&["settings\t0\t1", "rating\t3", "keywords\tbeach", "version\tV1\t5\t0", "removed\tV1\tx", "later\tthing"]);
+        // Never seen (it could not be read): only the stars given here replace the file's.
+        let out = with_changes_since("", &text(&["rating\t5", "rated\t9\t5"]), &disk).unwrap();
+        assert_eq!(out, text(&["rating\t5", "rated\t9\t5", "settings\t0\t1", "keywords\tbeach", "version\tV1\t5\t0", "removed\tV1\tx", "later\tthing"]));
+        // Seen, and then the keywords changed elsewhere while the edit changed here.
+        let before = text(&["settings\t0\t0", "rating\t3", "keywords\tsea"]);
+        let there = text(&["settings\t0\t0", "rating\t3", "keywords\tsea\tsand"]);
+        assert_eq!(with_changes_since(&before, &text(&["settings\t0\t7", "rating\t3", "keywords\tsea"]), &there).unwrap(), text(&["settings\t0\t7", "rating\t3", "keywords\tsea\tsand"]));
+        // Taken off here: it stays off. Taken off there: off as well.
+        assert_eq!(with_changes_since(&before, &text(&["settings\t0\t0"]), &there).unwrap_or_default(), "");
+        assert_eq!(with_changes_since(&before, &text(&["settings\t0\t7", "rating\t3", "keywords\tsea"]), &text(&["settings\t0\t0", "rating\t3"])).unwrap(), text(&["settings\t0\t7", "rating\t3"]));
+        // Changed in both places: ours. Nothing changed there, or no file: nothing to do.
+        assert_eq!(with_changes_since(&before, &text(&["settings\t0\t7", "rating\t3", "keywords\tsea"]), &text(&["settings\t0\t9", "rating\t3", "keywords\tsea"])), None);
+        assert_eq!(with_changes_since(&before, &text(&["rating\t1"]), &before), None);
+        assert_eq!(with_changes_since(&before, &text(&["rating\t1"]), ""), None);
     }
 }

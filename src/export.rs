@@ -200,7 +200,23 @@ pub struct Saved {
 }
 
 /// Resize, encode and write. `rgb` is sRGB-encoded 16-bit RGB, `width` x `height`, row-major.
+/// Written beside `path` under another name first, so a file by that name is only replaced by a
+/// whole one, and nothing cut off is left behind when it goes wrong.
 pub fn save(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Settings, meta: &PhotoMeta) -> Result<Saved, String> {
+    let mut name = path.file_name().ok_or("The file has no name.")?.to_os_string();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    let saved = write(&part, rgb, width, height, settings, meta).and_then(|saved| {
+        std::fs::rename(&part, path).map_err(|e| format!("Could not create the file: {e}"))?;
+        Ok(saved)
+    });
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    saved
+}
+
+fn write(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Settings, meta: &PhotoMeta) -> Result<Saved, String> {
     let image: ImageBuffer<Rgb<u16>, Vec<u16>> =
         ImageBuffer::from_raw(width, height, rgb).ok_or("Rendered image has the wrong size.")?;
     let (tw, th) = target_size(settings, width, height);
@@ -214,7 +230,7 @@ pub fn save(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Sett
     let sixteen = settings.sixteen_bit && settings.format.supports_16_bit();
     let exif = build_exif(settings, meta, tw, th);
     let file = File::create(path).map_err(|e| format!("Could not create the file: {e}"))?;
-    let writer = BufWriter::new(file);
+    let mut writer = BufWriter::new(file);
     let failed = |e: image::ImageError| format!("Could not write the image: {e}");
 
     let samples: &[u16] = image.as_raw();
@@ -222,7 +238,7 @@ pub fn save(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Sett
 
     match settings.format {
         Format::Jpeg => {
-            let mut encoder = JpegEncoder::new_with_quality(writer, settings.quality.clamp(1, 100));
+            let mut encoder = JpegEncoder::new_with_quality(&mut writer, settings.quality.clamp(1, 100));
             encoder.set_pixel_density(PixelDensity::dpi(settings.ppi.max(1)));
             if let Some(exif) = exif {
                 let _ = encoder.set_exif_metadata(exif);
@@ -243,14 +259,13 @@ pub fn save(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Sett
                 encoder.write_image(&eight_bit(), tw, th, ExtendedColorType::Rgb8).map_err(failed)?;
             }
             insert_png_resolution(&mut encoded, settings.ppi);
-            let mut writer = writer;
-            writer.write_all(&encoded).and_then(|_| writer.flush()).map_err(|e| format!("Could not write the file: {e}"))?;
+            writer.write_all(&encoded).map_err(|e| format!("Could not write the file: {e}"))?;
         }
         Format::Tiff => {
             // Written with the TIFF library directly so resolution and the plain text tags
             // (camera, artist, copyright, date) can go in. TIFF gets no exposure details.
             let failed = |e: tiff::TiffError| format!("Could not write the image: {e}");
-            let mut encoder = tiff::encoder::TiffEncoder::new(writer).map_err(failed)?;
+            let mut encoder = tiff::encoder::TiffEncoder::new(&mut writer).map_err(failed)?;
             let ppi = tiff::encoder::Rational { n: settings.ppi.max(1) as u32, d: 1 };
             let all = settings.metadata == Metadata::All;
             let tags: Vec<(tiff::tags::Tag, String)> = [
@@ -283,6 +298,9 @@ pub fn save(path: &Path, rgb: Vec<u16>, width: u32, height: u32, settings: &Sett
         }
     }
 
+    // (Said here, or a full disk would pass for a finished file.)
+    writer.flush().map_err(|e| format!("Could not write the file: {e}"))?;
+    drop(writer);
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     Ok(Saved { width: tw, height: th, bytes })
 }
@@ -601,5 +619,36 @@ impl Presets {
             let _ = std::fs::rename(&temp, file);
         }
         self.written = Some((current.clone(), self.last_dir.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_only_replaced_by_a_whole_one() {
+        let dir = std::env::temp_dir().join(format!("develop-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = |dir: &Path| std::fs::read_dir(dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        for format in [Format::Jpeg, Format::Png, Format::Tiff] {
+            let path = dir.join(format!("a.{}", format.extension()));
+            std::fs::write(&path, b"older").unwrap();
+            let settings = Settings { format, ..Default::default() };
+            let saved = save(&path, vec![30000; 64 * 48 * 3], 64, 48, &settings, &PhotoMeta::default()).unwrap();
+            assert_eq!(saved.bytes, std::fs::metadata(&path).unwrap().len());
+            assert_eq!(image::open(&path).unwrap().width(), 64);
+            // The wrong size: the file made before stays, and nothing else is left.
+            assert!(save(&path, vec![0; 3], 64, 48, &settings, &PhotoMeta::default()).is_err());
+            assert_eq!(saved.bytes, std::fs::metadata(&path).unwrap().len());
+            assert_eq!(names(&dir).len(), 1);
+            std::fs::remove_file(&path).unwrap();
+        }
+        // One that can't be put in place (a folder has its name) leaves nothing behind.
+        std::fs::create_dir(dir.join("b.jpg")).unwrap();
+        assert!(save(&dir.join("b.jpg"), vec![30000; 64 * 48 * 3], 64, 48, &Settings::default(), &PhotoMeta::default()).is_err());
+        assert_eq!(names(&dir), ["b.jpg"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

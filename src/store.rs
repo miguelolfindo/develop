@@ -233,7 +233,13 @@ pub fn change_group(top: &Path, add: &[PathBuf], remove: &[PathBuf]) -> Result<(
     }
     let place = Place { photos: Some(top.to_path_buf()), data: top.join(SHARED_DIR) };
     let file = place.data.join(GROUP_FILE);
-    let mut list: Vec<String> = std::fs::read_to_string(&file).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
+    let failed = |e: std::io::Error| format!("Could not write in {}: {e}", place.data.display());
+    // (A list that can't be read just now is not an empty one.)
+    let listed = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+        text => text.unwrap_or_default(),
+    };
+    let mut list: Vec<String> = listed.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
     let gone: Vec<String> = remove.iter().map(|f| place.written(f).to_lowercase()).collect();
     list.retain(|l| !gone.contains(&l.to_lowercase()));
     for f in add {
@@ -246,7 +252,6 @@ pub fn change_group(top: &Path, add: &[PathBuf], remove: &[PathBuf]) -> Result<(
         return Ok(());
     }
     list.sort();
-    let failed = |e: std::io::Error| format!("Could not write in {}: {e}", place.data.display());
     std::fs::create_dir_all(&place.data).map_err(failed)?;
     let tmp = place.data.join(format!("{GROUP_FILE}.{}.tmp", instance()));
     std::fs::write(&tmp, list.iter().map(|l| format!("{l}\n")).collect::<String>()).map_err(failed)?;

@@ -58,7 +58,30 @@ pub struct Store {
     early: HashMap<PathBuf, develop_engine::dvlp::Sidecar>,
     /// See `take_kept_aside`.
     kept_aside: Vec<PathBuf>,
+    late: Late,
 }
+
+/// What is on the disk and not here yet (see `Store::to_read_again`).
+#[derive(Default)]
+struct Late {
+    /// Photos whose file had something this store didn't know when it was written.
+    photos: HashSet<PathBuf>,
+    /// Folders that could not be read, or not all of their edit files.
+    folders: HashSet<PathBuf>,
+    looking: Option<std::sync::mpsc::Receiver<FolderRead>>,
+    looked: Option<Instant>,
+}
+
+impl Late {
+    fn add(&mut self, folder: PathBuf) {
+        // (A look at it begun before this says nothing about now.)
+        self.looking = None;
+        self.folders.insert(folder);
+    }
+}
+
+/// How often a folder that can't be read is tried again.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 /// A sidecar to write (or, with no text, to remove) on the writer's thread.
 struct WriteJob {
@@ -75,18 +98,33 @@ struct Wrote {
     ok: bool,
     /// There was an edit file Develop can't read: what it is called now.
     kept: Option<PathBuf>,
+    /// The file had something new in it, which is in there still.
+    more: bool,
 }
 
 impl WriteJob {
     /// Write or remove the sidecar. One that can't be read (damaged, or from a newer Develop) is
     /// never lost: it is given another name first, or left alone when there is nothing to write.
     fn write(&self) -> Wrote {
+        let _turn = turn(&self.photo);
         let unreadable = |file: &Path| develop_engine::dvlp::read_file(file).is_err();
+        // One that won't open just now (a network drive's hiccup, another device writing it).
+        for _ in 0..5 {
+            match std::fs::File::open(&self.sidecar) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(200)),
+                _ => break,
+            }
+        }
+        // What was put in the file since it was last read here stays in it.
+        let nothing = format!("{SIDECAR_HEADER}\n");
+        let there = develop_engine::dvlp::read_file(&self.sidecar).ok().flatten().unwrap_or_default();
+        let whole = develop_engine::dvlp::with_changes_since(self.before.as_deref().unwrap_or(""), self.text.as_deref().unwrap_or(&nothing), &there);
+        let more = whole.is_some();
         let mut kept = None;
-        let ok = match &self.text {
+        let ok = match whole.as_ref().or(self.text.as_ref()) {
             Some(text) => {
                 if unreadable(&self.sidecar) {
-                    let Some(name) = keep_aside(&self.sidecar) else { return Wrote { ok: false, kept: None } };
+                    let Some(name) = keep_aside(&self.sidecar) else { return Wrote { ok: false, kept: None, more: false } };
                     kept = Some(name);
                 }
                 write_whole(&self.sidecar, text)
@@ -103,7 +141,7 @@ impl WriteJob {
         if ok && !unreadable(&self.legacy) {
             let _ = std::fs::remove_file(&self.legacy);
         }
-        Wrote { ok, kept }
+        Wrote { ok, kept, more }
     }
 }
 
@@ -393,6 +431,9 @@ pub struct FolderRead {
     sidecars: Vec<(PathBuf, String, bool)>,
     /// Every file in the folder.
     files: HashSet<PathBuf>,
+    /// The folder could not be read; or the photos in it whose edit file could not.
+    failed: bool,
+    unread: Vec<PathBuf>,
 }
 
 /// Read a folder's sidecars. Only reads the disk, so it can run on any thread.
@@ -410,7 +451,9 @@ const PART_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 /// so often to `part` (photo, text), in name order, so the filmstrip can show stars and marks
 /// while the rest is read. The whole folder comes back at the end, to be taken in as before.
 pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, String)>)) -> FolderRead {
-    let mut files: HashSet<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let listed = std::fs::read_dir(dir);
+    let (failed, mut unread) = (listed.is_err(), Vec::new());
+    let mut files: HashSet<PathBuf> = listed.into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).collect();
     if let Some(own) = develop_engine::apart::dir() {
         // Edits kept apart count as if they were beside the photos.
         files.extend(std::fs::read_dir(develop_engine::apart::edits_of(own, dir)).into_iter().flatten().filter_map(|e| Some(dir.join(e.ok()?.file_name()))));
@@ -435,14 +478,23 @@ pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, Strin
     let mut waiting: Vec<(PathBuf, String)> = Vec::new();
     let mut handed = Instant::now();
     let reads: Vec<PathBuf> = wanted.iter().map(|w| w.1.clone()).collect();
-    let mut ahead = crate::workers::Ahead::new(reads, crate::workers::in_flight_most(), |path: PathBuf| std::fs::read_to_string(path).ok());
+    let mut ahead = crate::workers::Ahead::new(reads, crate::workers::in_flight_most(), |path: PathBuf| std::fs::read_to_string(path).map_err(|e| e.kind()));
     for (photo, path, legacy) in wanted {
         // A read the threads could not do is done here.
         let text = match ahead.next() {
-            Some(Some(text)) => text,
-            _ => std::fs::read_to_string(&path).ok(),
+            Some(Some(Ok(text))) => Ok(text),
+            _ => std::fs::read_to_string(&path).map_err(|e| e.kind()),
         };
-        let Some(text) = text else { continue };
+        let text = match text {
+            Ok(text) => text,
+            Err(why) => {
+                // (A damaged one never can be.)
+                if why != std::io::ErrorKind::InvalidData {
+                    unread.push(photo);
+                }
+                continue;
+            }
+        };
         if !legacy {
             waiting.push((photo.clone(), text.clone()));
         }
@@ -452,14 +504,14 @@ pub fn read_folder_in_parts(dir: &Path, mut part: impl FnMut(Vec<(PathBuf, Strin
             handed = Instant::now();
         }
     }
-    FolderRead { dir: dir.to_path_buf(), sidecars, files }
+    FolderRead { dir: dir.to_path_buf(), sidecars, files, failed, unread }
 }
 
 impl Store {
     /// A store with no central file (for tests).
     #[cfg(test)]
     pub fn kept_nowhere() -> Self {
-        Self { file: None, photos: HashMap::new(), ratings: HashMap::new(), rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central: Default::default(), central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
+        Self { file: None, photos: HashMap::new(), ratings: HashMap::new(), rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central: Default::default(), central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new(), late: Late::default() }
     }
 
     /// The folders whose sidecars have been read.
@@ -489,7 +541,7 @@ impl Store {
             }
         }
         let central = photos.keys().chain(ratings.keys()).cloned().collect();
-        Self { file, photos, ratings, rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new() }
+        Self { file, photos, ratings, rated: HashMap::new(), versions: HashMap::new(), keywords: HashMap::new(), people: HashMap::new(), phone: HashMap::new(), star: HashMap::new(), checks: HashMap::new(), other: HashMap::new(), central, central_changed: false, folders: HashSet::new(), dirty: HashSet::new(), changed: None, known: HashMap::new(), writer: Writer::default(), early: HashMap::new(), kept_aside: Vec::new(), late: Late::default() }
     }
 
     /// Read the sidecars of a folder (once), and move any settings the central file still
@@ -518,6 +570,9 @@ impl Store {
         }
         let dir = read.dir;
         self.folders.insert(dir.clone());
+        if read.failed || !read.unread.is_empty() {
+            self.late.add(dir.clone());
+        }
         self.early.retain(|p, _| p.parent() != Some(dir.as_path()));
         for (photo, text, legacy) in read.sidecars {
             // An old-style sidecar is written out as `.dvlp` (and removed) on the next save.
@@ -570,7 +625,19 @@ impl Store {
         if self.writer.busy.contains_key(photo) {
             return false;
         }
-        let text = std::fs::read_to_string(sidecar_path(photo)).unwrap_or_default();
+        let text = match std::fs::read_to_string(sidecar_path(photo)) {
+            Ok(text) => text,
+            // Gone, with the folder still there: it was removed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && (!self.known.contains_key(photo) || photo.parent().is_some_and(Path::is_dir)) => String::new(),
+            // Damaged, or out of reach for now: what is known stays.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return false,
+            Err(_) => {
+                if let Some(dir) = photo.parent() {
+                    self.late.add(dir.to_path_buf());
+                }
+                return false;
+            }
+        };
         // No sidecar and none known: nothing was removed (a photo kept in the central file
         // because its folder cannot be written has none).
         if self.known.get(photo) == Some(&text) || (text.is_empty() && !self.known.contains_key(photo)) {
@@ -596,6 +663,52 @@ impl Store {
             self.changed = Some(Instant::now());
         }
         changed
+    }
+
+    /// Whether `photo`'s folder can't be read just now.
+    pub fn out_of_reach(&self, photo: &Path) -> bool {
+        !self.late.folders.is_empty() && photo.parent().is_some_and(|d| self.late.folders.contains(d))
+    }
+
+    /// Photos to read again (`reload_sidecar`): their file had something new when it was written,
+    /// or their folder could not be read and now can. Called often; a folder is tried every few
+    /// seconds, on another thread.
+    pub fn to_read_again(&mut self) -> Vec<PathBuf> {
+        // (A change made here since goes first; the file's own is still in there after it.)
+        let (wait, mut photos): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.late.photos).into_iter().partition(|p| self.dirty.contains(p) || self.writer.busy.contains_key(p));
+        self.late.photos.extend(wait);
+        if let Some(rx) = &self.late.looking {
+            match rx.try_recv() {
+                Ok(read) => {
+                    self.late.looking = None;
+                    if !read.failed {
+                        if read.unread.is_empty() {
+                            self.late.folders.remove(&read.dir);
+                        }
+                        let there: HashMap<PathBuf, String> = read.sidecars.into_iter().map(|(p, text, _)| (p, text)).collect();
+                        photos.extend(there.iter().filter(|(p, text)| self.known.get(*p) != Some(*text)).map(|(p, _)| p.clone()));
+                        photos.extend(self.known.iter().filter(|(p, text)| !text.is_empty() && p.parent() == Some(read.dir.as_path()) && !there.contains_key(*p) && !read.unread.contains(p)).map(|(p, _)| p.clone()));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.late.looking = None,
+            }
+        } else if self.late.looked.map_or(true, |at| at.elapsed() >= LOOK_AGAIN) {
+            if let Some(dir) = self.late.folders.iter().next().cloned() {
+                self.late.looked = Some(Instant::now());
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(read_folder(&dir));
+                });
+                self.late.looking = Some(rx);
+            }
+        }
+        photos
+    }
+
+    /// Whether `to_read_again` has more to do in a moment.
+    pub fn reading_again(&self) -> bool {
+        !self.late.photos.is_empty() || !self.late.folders.is_empty()
     }
 
     /// Read a folder's sidecars, and read again any that changed since (for the MCP server,
@@ -1021,8 +1134,11 @@ impl Store {
         }
     }
 
-    fn written(&mut self, (job, Wrote { ok, kept }): (WriteJob, Wrote)) {
+    fn written(&mut self, (job, Wrote { ok, kept, more }): (WriteJob, Wrote)) {
         self.kept_aside.extend(kept);
+        if ok && more {
+            self.late.photos.insert(job.photo.clone());
+        }
         if let Some(n) = self.writer.busy.get_mut(&job.photo) {
             *n -= 1;
             if *n == 0 {
@@ -1588,6 +1704,7 @@ people	Talia	Miguel
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         // Develop's own save is not a change.
         let mut mine = sample();
@@ -1648,6 +1765,7 @@ rating	4
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         // Naming someone in 800 photos: the window only hands the files over.
         let photos: Vec<PathBuf> = (0..800).map(|i| dir.join(format!("DSC{i:05}.ARW"))).collect();
@@ -1710,6 +1828,7 @@ rating	4
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         // Rated while its folder is still being read in the background.
         store.set_rating(&photo, 4);
@@ -1775,6 +1894,7 @@ rating	4
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         std::fs::write(sidecar_path(&photo), newer).unwrap();
         // Nothing to save: the file is not removed.
@@ -1830,6 +1950,7 @@ rating	4
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         store.take_folder(read_folder(&dir));
         store.set_rating(&photo, 2);
@@ -1874,6 +1995,7 @@ rating	4
             writer: Writer::default(),
             early: HashMap::new(),
             kept_aside: Vec::new(),
+            late: Late::default(),
         };
         for part in parts {
             store.take_early(&dir, part);
@@ -1886,4 +2008,53 @@ rating	4
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+
+    #[test]
+    fn an_edit_that_could_not_be_read_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("develop-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("DSC00001.ARW");
+        let side = sidecar_path(&photo);
+        let edit = "Develop settings\t1\nrating\t3\nkeywords\tbeach\nversion\tV1\t5\t1\t2\n";
+        // The folder can't be reached when it is looked at, then it comes back; stars are given.
+        let mut store = Store::kept_nowhere();
+        let gone = dir.with_extension("gone");
+        std::fs::rename(&dir, &gone).unwrap();
+        store.load_folder(&dir);
+        assert_eq!(store.rating(&photo), 0);
+        std::fs::rename(&gone, &dir).unwrap();
+        std::fs::write(&side, edit).unwrap();
+        store.set_rating(&photo, 5);
+        store.flush(true);
+        let now = parse_sidecar(&std::fs::read_to_string(&side).unwrap());
+        assert_eq!((now.rating, now.keywords), (5, vec!["beach".to_owned()]));
+        assert!(std::fs::read_to_string(&side).unwrap().contains("version\tV1"));
+        // What the file had is taken in by itself.
+        let again = store.to_read_again();
+        assert_eq!(again, vec![photo.clone()]);
+        assert!(store.reload_sidecar(&photo));
+        assert_eq!(store.keywords(&photo), ["beach".to_owned()]);
+        // Seen, then out of reach: what is known stays, and nothing counts as taken off.
+        std::fs::rename(&dir, &gone).unwrap();
+        assert!(!store.reload_sidecar(&photo));
+        assert_eq!((store.rating(&photo), store.keywords(&photo).len()), (5, 1));
+        std::fs::rename(&gone, &dir).unwrap();
+        // The folder is looked at again until it can be read, and what differs comes in.
+        std::fs::write(&side, edit).unwrap();
+        let started = Instant::now();
+        let again = loop {
+            let again = store.to_read_again();
+            if !again.is_empty() || started.elapsed().as_secs() > 20 {
+                break again;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(again, vec![photo.clone()]);
+        // Really removed: gone here too.
+        std::fs::remove_file(&side).unwrap();
+        assert!(store.reload_sidecar(&photo));
+        assert_eq!(store.rating(&photo), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

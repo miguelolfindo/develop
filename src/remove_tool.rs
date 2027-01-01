@@ -919,4 +919,176 @@ mod tests {
         d.until(|a| !a.removals_waiting() && !a.remove.busy());
         assert!(d.pixels().0 == again.0 && settings.join("fills").is_dir());
     }
+
+    /// Exporting several photos, and AI Denoise staying on, with a server that has the photos'
+    /// small copies ready. Ignored: needs a graphics card, a running server (`DEVELOP_SERVER`) and a
+    /// scratch copy of a folder of raws that is in its library and in the scratch settings'
+    /// (`DEVELOP_COPY_FOLDER`).
+    #[test]
+    #[ignore]
+    fn exports_and_ai_denoise_with_a_servers_small_copies() {
+        let dir = PathBuf::from(std::env::var_os("DEVELOP_COPY_FOLDER").expect("DEVELOP_COPY_FOLDER"));
+        let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path()).filter(|p| develop_engine::files::is_raw(p)).collect();
+        photos.sort();
+        assert!(photos.len() >= 3);
+        let duties = crate::phone_helper::Duties { copies: true, quick: false, rest: false };
+        let _helper = crate::phone_helper::PhoneHelper::start(vec![dir.clone()], crate::phone_helper::To::Others, duties);
+        let started = Instant::now();
+        while !photos.iter().all(|p| crate::phone_helper::working_copy(p, Duration::from_secs(5)).is_some()) {
+            assert!(started.elapsed() < Duration::from_secs(60), "the server has no small copies");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        println!("small copies ready after {:.0} s", started.elapsed().as_secs_f32());
+        let mut d = Driver::open(&photos[0]);
+        let mut wrong = Vec::new();
+
+        // Several photos, from the one that is open.
+        let batch = |photos: &[PathBuf], out: &Path| crate::Batch {
+            total: photos.len(),
+            queue: photos.iter().cloned().collect(),
+            dir: out.to_owned(),
+            done: 0,
+            failed: Vec::new(),
+            current: None,
+            exporting: false,
+            return_to: None,
+            quit: false,
+            look: None,
+            stale: None,
+        };
+        d.app.export.resize = crate::export::Resize::LongEdge;
+        d.app.export.resize_value = 800.0;
+        for (what, out) in [("all ready", "out-1"), ("the open one still on its small copy", "out-2")] {
+            let out = dir.parent().unwrap().join(out);
+            if what != "all ready" {
+                let ctx = d.ctx.clone();
+                d.app.load_photo(photos[1].clone(), &ctx);
+                d.until(|a| a.loading.is_none());
+                println!("on its small copy: {}", d.app.stand_in);
+            }
+            let first = if what == "all ready" { 0 } else { 1 };
+            d.app.batch = Some(batch(&photos[first..], &out));
+            d.until(|a| a.batch.is_none());
+            let made = std::fs::read_dir(&out).map_or(0, |f| f.count());
+            println!("{what}: {made} of {} exported; {:?}", photos.len() - first, d.app.export_status);
+            if made != photos.len() - first {
+                wrong.push(format!("{what}: {made} exported"));
+            }
+            d.until(|a| a.loading.is_none() && !a.stand_in);
+        }
+
+        // One that can't be read, and back to the photo that was open: the result stays up.
+        let back = d.app.loaded.as_ref().unwrap().path.clone();
+        let broken = dir.join("BROKEN01.ARW");
+        std::fs::write(&broken, b"not a raw").unwrap();
+        let mut list: Vec<PathBuf> = photos.iter().filter(|p| **p != back).cloned().collect();
+        list.insert(1, broken.clone());
+        let out = dir.parent().unwrap().join("out-3");
+        d.app.batch = Some(crate::Batch { return_to: Some(back.clone()), ..batch(&list, &out) });
+        d.until(|a| a.batch.is_none());
+        d.until(|a| a.loading.is_none() && !a.stand_in);
+        d.frames(100);
+        let made = std::fs::read_dir(&out).map_or(0, |f| f.count());
+        let failed = d.app.export_popup.as_ref().map(|r| r.failed.clone()).unwrap_or_default();
+        println!("failed: {failed:?}");
+        let (up, open) = (failed.len() == 1 && failed[0].0 == broken && !failed[0].1.is_empty(), d.app.loaded.as_ref().unwrap().path == back);
+        println!("one unreadable: {made} of {} exported, back at the open photo {open}, result still up {up}", list.len());
+        if made != list.len() - 1 || !up || !open {
+            wrong.push(format!("one unreadable: {made} exported, result up {up}"));
+        }
+        std::fs::remove_file(&broken).unwrap();
+
+        // AI Denoise on, then off to another photo before the raw is in.
+        d.app.denoise_override = Some(true);
+        d.app.reload = true;
+        d.frames(2);
+        d.until(|a| a.loading.is_none());
+        d.frames(3);
+        let photo = d.app.loaded.as_ref().unwrap().path.clone();
+        let other = photos.iter().find(|p| **p != photo).unwrap().clone();
+        let saved = |d: &Driver| d.app.store.get(&photo).is_some_and(|s| s.denoise);
+        println!("switched on: ran {}, saved {}", d.app.denoise, saved(&d));
+        for round in 1..=2 {
+            let ctx = d.ctx.clone();
+            d.app.load_photo(other.clone(), &ctx);
+            d.until(|a| a.loading.is_none());
+            d.app.load_photo(photo.clone(), &ctx);
+            d.until(|a| a.loading.is_none());
+            d.frames(5);
+            println!("opened again ({round}): on its small copy {}, switch {}, saved {}", d.app.stand_in, d.app.denoise, saved(&d));
+            if !d.app.denoise || !saved(&d) {
+                wrong.push(format!("AI Denoise off when opened again ({round})"));
+            }
+        }
+        d.until(|a| a.loading.is_none() && !a.stand_in);
+        d.frames(3);
+        println!("raw in: switch {}, saved {}; {}", d.app.denoise, saved(&d), d.app.loaded.as_ref().unwrap().info.replace('\n', " | "));
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// AI Denoise in a version and in the main edit, each its own. Ignored: needs a graphics card
+    /// and `DEVELOP_COPY_FOLDER` (see above).
+    #[test]
+    #[ignore]
+    fn versions_and_the_main_edit_keep_their_own_ai_denoise() {
+        let dir = PathBuf::from(std::env::var_os("DEVELOP_COPY_FOLDER").expect("DEVELOP_COPY_FOLDER"));
+        let photo = dir.join("VERSION1.ARW");
+        let first = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path()).find(|p| develop_engine::files::is_raw(p)).unwrap();
+        std::fs::copy(first, &photo).unwrap();
+        let mut d = Driver::open(&photo);
+        d.app.adjust.exposure = 1.0;
+        d.frames(3);
+        let base = d.app.snapshot();
+        let version = settings::Version { name: "Night".into(), time: 1, saved: settings::Saved { values: { let mut v = crate::Adjust::from_array(base.values); v.exposure = -2.0; v.to_array() }, ..base.clone() } };
+        d.app.store.set_versions(&photo, vec![version]);
+        let main = d.app.store.get(&photo).unwrap().clone();
+        let settle = |d: &mut Driver| {
+            d.frames(3);
+            d.until(|a| !a.reload && a.loading.is_none() && a.pending_version.is_none());
+            d.frames(3);
+        };
+        let exposure = |s: &settings::Saved| crate::Adjust::from_array(s.values).exposure;
+        d.app.edit_version(&photo, 0);
+        settle(&mut d);
+        let dark = exposure(&d.app.store.versions(&photo)[0].saved);
+        assert_eq!((dark, exposure(&main)), (-2.0, 1.0));
+        // On in the version: it is still the one edited, and the main edit is as it was.
+        d.app.denoise_override = Some(true);
+        d.app.reload = true;
+        settle(&mut d);
+        assert_eq!(d.app.store.get(&photo), Some(&main), "the main edit changed");
+        assert!(d.app.editing_version.as_ref().is_some_and(|(_, n)| n == "Night"));
+        let v = d.app.store.versions(&photo)[0].saved.clone();
+        assert!(v.denoise && d.app.denoise && exposure(&v) == dark, "{} {} {}", v.denoise, d.app.denoise, exposure(&v));
+        // Back to the main edit, and to the version again.
+        d.app.edit_main();
+        settle(&mut d);
+        assert!(!d.app.denoise && d.app.editing_version.is_none());
+        assert_eq!(d.app.store.get(&photo), Some(&main));
+        assert!(d.app.store.versions(&photo)[0].saved.denoise, "the version lost it");
+        d.app.edit_version(&photo, 0);
+        settle(&mut d);
+        assert!(d.app.denoise && d.app.store.versions(&photo)[0].saved.denoise);
+        assert_eq!(d.app.store.get(&photo), Some(&main));
+        // The version opened from another photo.
+        let other = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path()).find(|p| develop_engine::files::is_raw(p) && *p != photo).unwrap();
+        let ctx = d.ctx.clone();
+        d.app.load_photo(other, &ctx);
+        settle(&mut d);
+        assert_eq!(d.app.store.get(&photo), Some(&main), "leaving the version changed the main edit");
+        // One that can't be opened: the version is still the one edited.
+        d.app.load_photo(photo.clone(), &ctx);
+        settle(&mut d);
+        d.app.edit_version(&photo, 0);
+        settle(&mut d);
+        d.app.load_photo(dir.join("MISSING.ARW"), &ctx);
+        settle(&mut d);
+        assert!(d.app.editing_version.is_some());
+        assert_eq!(d.app.store.get(&photo), Some(&main));
+        d.app.apply_action(crate::filmstrip::Action::OpenVersion(photo.clone(), 0), &ctx);
+        settle(&mut d);
+        assert!(d.app.denoise && d.app.editing_version.is_some());
+        assert_eq!(d.app.store.get(&photo), Some(&main));
+        std::fs::remove_file(&photo).unwrap();
+    }
 }
